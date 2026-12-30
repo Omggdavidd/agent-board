@@ -86,7 +86,8 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
   // Only the first parents are the log. A merge commit could keep the old entries as ancestors and still hide them.
   const line = (tip) => run(['rev-list', '--first-parent', tip, '--']).out.split('\n').filter(Boolean);
   const contains = (tip, commit) => line(tip).includes(commit);
-  const remoteTip = (ms) => run(['ls-remote', remote, ref], { allow: true, ms }).out.split(/\s/)[0] || null;
+  /** The newest entry's commit on the remote, or null for none. Not being able to ask is an error, never "none". */
+  const remoteTip = (ms) => run(['ls-remote', remote, ref], { ms }).out.split(/\s/)[0] || null;
 
   /** Every entry, oldest first. An oversized one is never read, so it can't slow everyone down. */
   function entries(tip) {
@@ -134,7 +135,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       const board = read(tip);
       const entry = decide(board, make(board), now());
       const commit = write(tip, entry, latest.all);
-      const pushed = push(commit);
+      const pushed = push(commit, tip ?? '');
       if (pushed.ok && elsewhere()) {
         const there = fetch();
         if (!there || !contains(there, commit)) throw new BoardError(FORKED);
@@ -161,8 +162,12 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     throw new BoardError('Too many agents are writing at once. Nothing was written; try again.');
   }
 
-  const push = (commit) =>
-    run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', remote, `${commit}:${ref}`], { allow: true, late: true });
+  /**
+   * `expect` is the entry that has to be the newest there, or '' for no board at all. Without it, a push that arrives just
+   * after the board moved away would start it again in the old place.
+   */
+  const push = (commit, expect) =>
+    run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', ...(expect === undefined ? [] : [`--force-with-lease=${ref}:${expect}`]), remote, `${commit}:${ref}`], { allow: true, late: true });
 
   /** Whether git pushes somewhere other than where it reads, as with a fork. */
   function elsewhere() {
@@ -313,7 +318,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
 }
 
 // "fetch first" and "non-fast-forward" come from this side; the rest is the other side when two pushes land together.
-const LOST_RACE = /fetch first|non-fast-forward|cannot lock ref|failed to update ref|reference already exists|incorrect old value|failed to lock/i;
+const LOST_RACE = /fetch first|stale info|non-fast-forward|cannot lock ref|failed to update ref|reference already exists|incorrect old value|failed to lock/i;
 
 const VERBS = { add: 'added', claim: 'claimed', note: 'left notes on', stuck: 'is stuck on', say: 'wrote on', release: 'handed back', done: 'finished', confirm: 'confirmed', reject: 'sent back' };
 const headline = (entry) =>

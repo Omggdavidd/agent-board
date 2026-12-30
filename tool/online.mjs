@@ -9,13 +9,19 @@ const MINUTE = 60_000;
 const ROOM = 150_000;
 const SHOWN = { trouble: 30, check: 30, working: 30, open: 40, done: 10, findings: 15, events: 15, notes: 5 };
 
-/** Someone's words as plain text: nothing in them can become a link, a picture, a heading or a tag. */
+/**
+ * Someone's words as plain text: nothing in them can become a link, a picture, a heading or a tag. GitHub links email
+ * and web addresses even when they're escaped, so an empty comment splits them. Tried on GitHub itself.
+ */
 export const plain = (text, max = 300) =>
   clean(text, max)
     .replace(/[\\`*_{}[\]()#+\-.!|~:@/=^$]/g, '\\$&')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
+    .replaceAll('>', '&gt;')
+    .replaceAll('\\@', '<!-- -->@')
+    .replaceAll('\\:\\/', '\\:<!-- -->\\/')
+    .replace(/(www)(\\\.)/gi, '$1<!-- -->$2');
 
 const at = (time) => {
   const date = new Date(time);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -64,7 +65,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     const waiting = git(remote, 'show', 'agent-board:README.md');
     assert.match(waiting, /## Waiting for a check \(1\)/);
     assert.match(waiting, /https:\/\/github\.com\/acme\/app\/activity\?ref=agent-board/);
-    assert.doesNotMatch(waiting, /<img|<h1>|[^\\]\]\(https:\/\/evil|[^\\]@everyone/);
+    assert.doesNotMatch(waiting, /<img|<h1>|[^\\]\]\(https:\/\/evil|[^>]@everyone/);
     assert.equal(waiting.match(/<\/details>/g).length, 1, 'only our own');
     await confirm(sam, 'api/limits', { ...env, ...codex });
     assert.match(git(remote, 'show', 'agent-board:README.md'), /## Done \(1\)[\s\S]*checked by Sam\\\/Codex/);
@@ -80,7 +81,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     await confirm(sam, 'a', { ...env, ...codex });
     record(['alex-gh', 'alex-gh', 'alex-gh', 'sam-gh']);
     const honest = await exec(alex, ['accounts'], { env });
-    assert.match(honest.out, /^Alex: @alex-gh \(3\)\nSam: @sam-gh \(1\)/);
+    assert.match(honest.out, /^Alex: @alex-gh \(2\)\nSam: @sam-gh \(1\)\n1 entry has no account on record/);
     assert.doesNotMatch(honest.out, /Look at this/);
     assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by Sam\/Codex#\w+ \(@sam-gh\)/);
     record(['alex-gh']);
@@ -100,12 +101,12 @@ describe('on GitHub', { concurrency: 4 }, () => {
       { before: ids[0], after: ids[2], actor: { login: 'mover' } },
       { before: ids[0], after: 'f'.repeat(40), actor: { login: 'other' } },
       { before: ids[0], after: ids[1], actor: { login: 'bad name\u001b[2J' } },
-      { before: '0'.repeat(40), after: ids[0], actor: { login: 'alex-gh' } },
+      { before: '0'.repeat(40), after: ids[0], actor: { login: 'first-or-mover' } },
       null,
     ]));
     process.env.PATH = `${bin}:${process.env.PATH}`;
     const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
-    assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], [[ids[0], 'alex-gh']]);
+    assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], []);
   });
 
   it("reads GitHub's record page by page, and goes on where it stopped", async () => {
@@ -134,12 +135,25 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     };
     add(9); // ten entries with the first
     assert.deepEqual(look(4), [6, true, [10, 7, 4, 4]], 'stopped halfway');
-    assert.deepEqual(look(0), [10, false, [10, 4, 1]], 'only what was missing');
+    assert.deepEqual(look(0), [9, false, [10, 4, 1]], 'only what was missing');
     add(5);
-    assert.deepEqual(look(12), [13, true, [15, 12, 12]], 'stopped among the new ones');
-    assert.deepEqual(look(0), [15, false, [15, 12, 9]], 'and none of those are lost');
+    assert.deepEqual(look(12), [12, true, [15, 12, 12]], 'stopped among the new ones');
+    assert.deepEqual(look(0), [14, false, [15, 12, 9]], 'and none of those are lost');
     add(1);
-    assert.deepEqual(look(0), [16, false, [16, 13]]);
+    assert.deepEqual(look(0), [15, false, [16, 13]]);
+  });
+
+  it("forgets who pushed what when the board's repository changes", async () => {
+    const { env, record, clones: [alex] } = await onGitHub();
+    await exec(alex, ['claim', 'a'], { env });
+    record(['alex-gh']);
+    assert.match((await exec(alex, ['accounts'], { env })).out, /@alex-gh/);
+    const remote = git(alex, 'ls-remote', '--get-url', 'origin');
+    git(alex, 'config', `url.${remote}.insteadOf`, 'https://github.com/acme/copy.git');
+    git(alex, 'remote', 'set-url', 'origin', 'https://github.com/acme/copy.git');
+    record(['sam-gh']);
+    const { out } = await exec(alex, ['accounts'], { env });
+    assert.match(out, /^Alex: @sam-gh \(1\)/);
   });
 
   it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
@@ -154,14 +168,37 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.match((await exec(alex, ['accounts'], { env })).err, /gh said: gh: Server Error \(HTTP 502\)/, 'asked again, and says what went wrong');
     record(['alex-gh']);
     writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ -f "${bin}/once" ]; then printf 'HTTP/2.0 200 OK\\r\\n\\r\\n'; cat "${bin}/rows"; else touch "${bin}/once"; exit 1; fi\n`, { mode: 0o755 });
-    assert.match((await exec(alex, ['accounts'], { env })).out, /^Alex: @alex-gh \(2\)/, 'one bad answer is tried again');
+    assert.match((await exec(alex, ['accounts'], { env })).out, /^Alex: @alex-gh \(1\)/, 'one bad answer is tried again');
   });
 
   it("knows GitHub's address in every form git takes, and nobody else's", () => {
     const at = (url) => place({ remote: 'origin', config: () => url, git: () => ({ out: url }) })?.path ?? null;
-    for (const url of ['https://github.com/a/b', 'https://github.com/a/b.git/', 'https://x:y@github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@github.com/a/b.git', 'ssh://git@github.com:22/a/b']) assert.equal(at(url), 'a/b', url);
+    for (const url of ['https://github.com/a/b', 'https://github.com/a/b.git/', 'https://x:y@github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@github.com/a/b.git', 'ssh://git@github.com:22/a/b', 'ssh://git@ssh.github.com:443/a/b.git']) assert.equal(at(url), 'a/b', url);
     for (const url of ['https://gitlab.com/a/b', 'https://github.com.evil.test/a/b', 'https://evil.test/github.com/a/b', '/srv/github.com/a/b', 'git@evil.test:github.com/a/b', 'https://github.com/a']) assert.equal(at(url), null, url);
     assert.equal(online({ remote: '.', ref: BRANCH }), null);
+  });
+
+  it("asks ssh what an alias for GitHub really is", async () => {
+    const { bin } = await onGitHub();
+    writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\n[ "$3" = github.com-work ] && echo "hostname github.com" || echo "hostname $3"\n', { mode: 0o755 });
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    const at = (url) => place({ remote: 'origin', config: () => url, git: () => ({ out: url }) })?.path ?? null;
+    assert.equal(at('git@github.com-work:a/b.git'), 'a/b');
+    assert.equal(at('git@github.com-other:a/b.git'), null);
+    assert.equal(at('git@-oProxyCommand=x:a/b.git'), null);
+  });
+
+  it('says when an older copy left the page empty', async () => {
+    const { remote, env, clones: [alex] } = await onGitHub();
+    const tip = git(remote, 'rev-parse', 'agent-board');
+    const json = JSON.stringify({ v: 1, type: 'add', at: Date.now(), who: { person: 'Alex' }, task: 'x' });
+    const tree = git(remote, 'rev-parse', `${tip}^{tree}`);
+    const empty = execFileSync('git', ['mktree'], { cwd: remote, input: '', encoding: 'utf8' }).trim();
+    assert.notEqual(tree, empty);
+    git(remote, 'update-ref', BRANCH, git(remote, '-c', 'user.name=x', '-c', 'user.email=x@example.test', 'commit-tree', empty, '-p', tip, '-m', `x\n\n${json}`));
+    assert.match((await exec(alex, ['online'], { env })).out, /older copy of the board/);
+    await exec(alex, ['claim', 'a'], { env });
+    assert.doesNotMatch((await exec(alex, ['online'], { env })).out, /older copy/);
   });
 
   it('join checks this computer can write, and says what is left to do', async () => {
@@ -170,7 +207,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     const before = git(remote, 'rev-parse', 'agent-board');
     const { out, code } = await exec(sam, ['join', '--name', 'Sammy'], { env: { ...env, PATH: `${bin}:/usr/bin:/bin:${path.dirname(process.execPath)}` } });
     assert.equal(code, 0);
-    assert.match(out, /on the board as Sammy\. This computer can read and write it/);
+    assert.match(out, /on the board as Sammy\. This computer can read it, and origin lets it push/);
     assert.match(out, /Your team's page: https:\/\/github\.com\/acme\/app\/tree\/agent-board/);
     assert.match(out, /grok: In Grok: .*\/hooks-trust/);
     assert.equal(git(remote, 'rev-parse', 'agent-board'), before, 'it only looks');
@@ -182,8 +219,9 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
 
 describe('the online page', () => {
   it('escapes everything Markdown or HTML gives a meaning', () => {
-    assert.equal(plain('a <b> & [x](y) `c` | ~d~ #1 @me'), 'a &lt;b&gt; &amp; \\[x\\]\\(y\\) \\`c\\` \\| \\~d\\~ \\#1 \\@me');
+    assert.equal(plain('a <b> & [x](y) `c` | ~d~ #1 @me'), 'a &lt;b&gt; &amp; \\[x\\]\\(y\\) \\`c\\` \\| \\~d\\~ \\#1 <!-- -->@me');
     assert.equal(plain('one\n\n# two\u202e'), 'one \\# two');
+    assert.equal(plain('https://a.test WWW.a.test'), 'https\\:<!-- -->\\/\\/a\\.test WWW<!-- -->\\.a\\.test');
   });
 
   it('stays a size GitHub will show, however big the board', () => {

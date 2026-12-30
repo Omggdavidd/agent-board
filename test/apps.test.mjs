@@ -52,6 +52,30 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     }
   });
 
+  it('say once that the board is out of reach, and stop waiting for it', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const agy = read(alex, FILES.antigravity)['agent-board'].PreInvocation[0].command;
+    const call = (n) => run(alex, agy, { conversationId: 'c', workspacePaths: [alex], invocationNum: n });
+    const age = (ms) => writeFileSync(path.join(alex, '.git/agent-board/looked'), JSON.stringify({ ...read(alex, '.git/agent-board/looked'), at: Date.now() - ms }));
+    const { fails } = (call(0), read(alex, '.git/agent-board/looked'));
+    assert.equal(fails, 0);
+    const url = git(alex, 'remote', 'get-url', 'origin');
+    git(alex, 'remote', 'set-url', 'origin', path.join(dir, 'gone.git'));
+    age(30_000);
+    assert.match(call(1).injectSteps[0].systemMessage.systemMessage, /couldn't be reached/);
+    age(30_000);
+    call(2);
+    assert.equal(read(alex, '.git/agent-board/looked').fails, 1, 'not asked again so soon');
+    age(130_000);
+    assert.equal(call(3), null, 'asked again, and not said twice');
+    assert.equal(read(alex, '.git/agent-board/looked').fails, 2);
+    git(alex, 'remote', 'set-url', 'origin', url);
+    age(700_000);
+    assert.equal(call(4), null);
+    assert.equal(read(alex, '.git/agent-board/looked').fails, 0);
+  });
+
   it("don't use up their own news when they run Claude's hook as well", async () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'a'], { env: claude });
@@ -88,16 +112,41 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.equal(git(alex, 'status', '--porcelain'), '');
   });
 
-  it("won't replace something of the same name that isn't ours", async () => {
-    for (const [file, text] of [[FILES.grok, '{"hooks":{}}'], [FILES.copilot, '{"version":1}'], [FILES.antigravity, '{"agent-board":{"Stop":[]}}']]) {
-      const { clones: [alex] } = repo({ people: ['Alex'] });
-      mkdirSync(path.dirname(path.join(alex, file)), { recursive: true });
-      writeFileSync(path.join(alex, file), text);
-      const { code, err } = await exec(alex, ['init']);
-      assert.equal(code, 1);
-      assert.match(err, /the board didn't put it there\. Nothing was changed/);
-      assert.equal(readFileSync(path.join(alex, file), 'utf8'), text);
+  it("never lose a hook someone else put in the board's own files", async () => {
+    const theirs = { type: 'command', command: 'make mine', bash: 'make mine' };
+    const cases = [
+      [FILES.grok, (v) => v.hooks, 'SessionStart', { hooks: [theirs] }],
+      [FILES.grok, (v) => v.hooks, 'PostToolUse', { matcher: 'x', hooks: [theirs] }],
+      [FILES.copilot, (v) => v.hooks, 'userPromptSubmitted', theirs],
+      [FILES.copilot, (v) => v.hooks, 'sessionStart', theirs],
+      [FILES.antigravity, (v) => v['agent-board'], 'Stop', theirs],
+    ];
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    for (const [file, hooks, event, item] of cases) {
+      await exec(alex, ['init']);
+      const value = read(alex, file);
+      (hooks(value)[event] ??= []).push(item);
+      writeFileSync(path.join(alex, file), JSON.stringify(value, null, 2));
+      const board = path.join(alex, '.agent-board/board.json');
+      writeFileSync(board, readFileSync(board, 'utf8').replace(/"id": "\w+"/, `"id": "${'0'.repeat(12)}"`)); // so init has something to update
+      assert.equal((await exec(alex, ['init'])).code, 0);
+      const updated = hooks(read(alex, file));
+      assert.deepEqual(updated[event].at(event === 'PostToolUse' || event === 'sessionStart' ? 0 : -1), item, `${file} ${event} after init`);
+      assert.equal(JSON.stringify(updated).match(/: agent-board;/g).length, 1);
+      assert.equal((await exec(alex, ['uninstall', '--yes'])).code, 0);
+      assert.deepEqual(hooks(read(alex, file)), { [event]: [item] }, `${file} ${event} after uninstall`);
+      execFileSync('rm', [path.join(alex, file)]);
     }
+  });
+
+  it('join a file of the same name that was there first', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    mkdirSync(path.join(alex, '.github/hooks'), { recursive: true });
+    writeFileSync(path.join(alex, FILES.copilot), '{"version":1,"hooks":{"sessionEnd":[{"type":"command","bash":"x"}]}}');
+    await exec(alex, ['init']);
+    assert.deepEqual(Object.keys(read(alex, FILES.copilot).hooks), ['sessionEnd', 'sessionStart']);
+    await exec(alex, ['uninstall', '--yes']);
+    assert.deepEqual(read(alex, FILES.copilot), { version: 1, hooks: { sessionEnd: [{ type: 'command', bash: 'x' }] } });
   });
 
   it('are left out with --apps, remembered at the next init, and added back by naming them', async () => {

@@ -46,7 +46,7 @@ Each teammate pulls, then runs this once:
 node .agent-board/board.mjs join
 ```
 
-It checks that this computer can read and write the board, and says what each agent app on it still needs. That's usually one approval, which only you can give: no program should approve hooks for you.
+It checks that this computer can read the board and may push, and says what each agent app on it still needs. That's usually one approval, which only you can give: no program should approve hooks for you.
 
 | App | Follows the rules | Is told what others changed |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 
 **Forks:** the board has to be on the one repository everybody reads and may push to, not on each person's fork. Name that remote with `init --remote upstream`. A clone that calls it something else says so with `git config agentboard.remote origin`.
 
-**Updating:** run `init` again from the newer copy, and commit.
+**Updating:** run `init` again from the newer copy, commit, and have everyone pull. Until they do, an entry from an older copy leaves the team's page empty; the next one from a newer copy brings it back.
 
 ## What an agent does
 

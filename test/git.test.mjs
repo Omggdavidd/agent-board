@@ -127,6 +127,28 @@ describe('the log in git', () => {
 });
 
 describe('what is on the remote, not what git said', () => {
+  it("doesn't start the board again in a place it was just taken away from", () => {
+    const { clones: [alex, sam], remote } = team(2);
+    log(alex).append(() => ({ type: 'claim', who: { person: 'Alex' }, task: 'a' }), { create: true });
+    const late = log(sam);
+    // Sam has read the board and decided; before the push arrives, Alex takes the board away.
+    assert.throws(() => late.append(() => {
+      git(remote, 'update-ref', '-d', REF);
+      return { type: 'claim', who: { person: 'Sam' }, task: 'b' };
+    }), /was deleted from origin, or someone moved it/);
+    assert.equal(git(remote, 'for-each-ref', REF), '');
+  });
+
+  it("never takes a dropped connection for a board that's gone", () => {
+    const { clones: [alex] } = team(1);
+    const mine = log(alex);
+    mine.append(() => ({ type: 'claim', who: { person: 'Alex' }, task: 'a' }), { create: true });
+    const tip = mine.remoteTip();
+    git(alex, 'remote', 'set-url', 'origin', '/nowhere/at/all.git');
+    assert.throws(() => mine.close(tip), BoardError);
+    assert.throws(() => mine.remoteTip(), BoardError);
+  });
+
   it("won't call a task yours when it was pushed somewhere nobody reads", () => {
     const { remote, clones } = team(2);
     log(clones[0]).append(claim('Alex', 'a'), { create: true });

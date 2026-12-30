@@ -7,6 +7,7 @@ import { brief, runFrom, update } from './text.mjs';
 import { whoami } from './who.mjs';
 
 const FRESH = 20_000; // agents on one machine share a clone, so one look at the remote serves them all for this long
+const QUIET = [FRESH, 120_000, 600_000]; // longer after each look that failed: some apps run this at every step
 const NETWORK = 4_000;
 const TOTAL = 7_000; // the apps give up at 10 s, and would tell the person so
 const APPS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity', copilot: 'Copilot' };
@@ -51,14 +52,18 @@ export function hook(open, { app, input = readInput() }) {
 
   let note = '';
   let tip = log.known();
-  const looked = log.recall('looked')?.at ?? 0;
-  if (!tip || now - looked > FRESH || start) {
-    log.remember('looked', { at: now });
+  const looked = log.recall('looked') ?? {};
+  let fails = looked.fails ?? 0;
+  if (!tip || now - (looked.at ?? 0) > (QUIET[fails] ?? QUIET.at(-1)) || start) {
+    log.remember('looked', { at: now, fails: fails + 1 }); // so another agent doesn't wait for the same thing meanwhile
     try {
       if (!tip || log.remoteTip(NETWORK) !== tip) tip = log.fetch(NETWORK);
+      fails = 0;
     } catch {
+      fails += 1;
       note = "The shared board couldn't be reached just now, so this may be out of date.";
     }
+    log.remember('looked', { at: now, fails });
     if (log.rewritten()) note = "The board's shared history was rewritten since this computer last read it. Tell the person you work for.";
   }
   if (log.deleted()) note = `${log.missing()}. Ask the person you work for first.`;
@@ -72,10 +77,12 @@ export function hook(open, { app, input = readInput() }) {
   const parent = session ?? 'none';
   const key = at.sub ? `${parent}/${at.sub}` : parent;
   const from = (seen[key] ?? seen[parent])?.id;
+  // Once is enough, until it's back.
+  if (fails && !start && seen[key]?.offline) note = '';
   const known = from && board.events.some((entry) => entry.id === from);
   const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });
-  log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded } }));
+  log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded, ...(fails ? { offline: true } : {}) } }));
   if (!at.sub) {
     // What didn't fit has to stay unread, or nobody would ever see it.
     const unread = log.recall('unread') ?? {};

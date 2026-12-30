@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -309,6 +310,30 @@ describe('init', { concurrency: 4 }, () => {
     assert.equal(git(remote, 'ls-tree', '--name-only', 'refs/agent-board/log'), 'vercel.json');
     assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
     assert.equal(git(remote, 'ls-tree', '--name-only', 'agent-board'), 'README.md\nvercel.json', 'and the page is there at once');
+  });
+
+  it("won't start a second board for a clone that hasn't pulled the move", async () => {
+    const { remote, clones: [alex, sam] } = repo();
+    await exec(alex, ['init', '--branch']);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-q', '-m', 'board');
+    git(alex, 'push', '-q', 'origin', 'HEAD:main');
+    git(sam, 'pull', '-q', 'origin', 'main'); // and never looks at the board
+    assert.equal((await exec(alex, ['init', '--hidden'])).code, 0);
+    assert.match((await exec(sam, ['init'])).err, /may have moved there\. Pull first/);
+    assert.equal(git(remote, 'for-each-ref', 'refs/heads/agent-board'), '');
+  });
+
+  it('keeps going when a move did not get its page', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    // The first push to the branch gets in. The one after it, with the page, doesn't.
+    put(remote, 'hooks/update', '#!/bin/sh\n[ "$1" = refs/heads/agent-board ] && [ "$2" != 0000000000000000000000000000000000000000 ] && exit 1\nexit 0\n');
+    execFileSync('chmod', ['+x', at(remote, 'hooks/update')]);
+    const { code, out } = await exec(alex, ['init', '--branch']);
+    assert.equal(code, 0);
+    assert.match(out, /Its page comes with the next entry/);
+    assert.match((await exec(alex, ['status'])).out, /Being worked on \(1\)/);
   });
 
   it('can keep its rules short, remembers that, and goes back when asked', async () => {

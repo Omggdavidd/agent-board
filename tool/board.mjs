@@ -281,8 +281,14 @@ async function wait(ctx, _args, { minutes = '5' }) {
   const end = Date.now() + limit * 60_000;
   while (Date.now() < end) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, Math.max(0, end - Date.now()))));
-    if (ctx.log.remoteTip() === tip) continue;
-    const fresh = news(current(ctx), ctx.me, from);
+    let fresh;
+    try {
+      if (ctx.log.remoteTip() === tip) continue;
+      fresh = news(current(ctx), ctx.me, from);
+    } catch (error) {
+      if (ctx.log.deleted()) throw error;
+      continue; // the connection dropped; it may be back at the next look
+    }
     if (fresh.length) return say(fresh.map((e) => `- ${change(e)}`).join('\n'));
   }
   say(`Nothing new in ${ago(limit * 60_000)}.`);
@@ -340,7 +346,8 @@ function init(options) {
   if (!tip && !old && log.deleted() && !options.restore && !options.fresh) throw new BoardError(log.missing());
   // Two names for one remote. Nothing moves, and nothing may be taken away.
   const same = !!old && old === tip && existing.ref === ref;
-  if ((options.restore || options.fresh) && !tip && !old) {
+  if (!tip && !old) {
+    // Someone may have moved the board, and this clone hasn't pulled that yet. A second one would split the team.
     const other = REFS.find((name) => name !== ref);
     if (openLog({ ref: other, remote }).remoteTip()) throw new BoardError(`There is something at ${other} on ${where(remote)}, so the board may have moved there. Pull first, then try: ${TOOL} status`);
   }
@@ -383,7 +390,13 @@ function move(from, to, tip) {
       tip = from.fetch() ?? tip;
     }
   } catch (error) {
-    if (from.remoteTip() && to.remoteTip() === tip) to.close(tip);
+    let there;
+    try {
+      there = from.remoteTip();
+    } catch {
+      throw new BoardError(`The connection dropped while the board was moving. It's safe: run the same init again to finish. (${error.message})`);
+    }
+    if (there && to.remoteTip() === tip) to.close(tip);
     throw error;
   }
   to.close(to.remoteTip());
@@ -477,6 +490,10 @@ async function main([name, ...argv]) {
 
 function showOnline(ctx) {
   const address = online(ctx.log);
+  if (address) {
+    const tip = ctx.log.fetch();
+    if (tip && !ctx.log.git(['cat-file', '-e', `${tip}:README.md`], { allow: true }).ok) say('The newest entry came from an older copy of the board, so the page is empty until someone writes with this version. Ask your team to pull.\n');
+  }
   if (address) return say(`${address}\nEveryone who can open the repository can open it. It's as private as the repository is.`);
   if (!place(ctx.log)) throw new Refused('This needs a board on GitHub. For a page on this computer: page');
   throw new Refused(`This board is off the branch list, and GitHub only shows branches. To move it to one: ${TOOL} init --branch`);
@@ -508,7 +525,7 @@ function join(ctx, _args, { name }) {
   const board = current(ctx);
   const wrote = log.remote === '.' ? { ok: true } : log.canPush(board.tip);
   if (!wrote.ok) throw new BoardError(`This computer can read the board but not write to it: ${wrote.why} Ask for write access to the repository, or sign git in as an account that has it.`);
-  say(`You're on the board as ${label({ ...ctx.me, worker: null })}. This computer can read and write it.`);
+  say(`You're on the board as ${label({ ...ctx.me, worker: null })}. This computer can read it, and ${log.remote === '.' ? 'write it' : `${log.remote} lets it push`}.`);
   const address = online(log);
   if (address) say(`Your team's page: ${address}`);
   const { found, missing } = steps(readConfig(log)?.apps, (app) => log.recall(`fired-${app}`)?.at);

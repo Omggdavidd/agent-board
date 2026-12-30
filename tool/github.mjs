@@ -13,10 +13,20 @@ export function place(log) {
   // The address as written, then as git would use it: people shorten GitHub's to things like "gh:".
   const urls = [log.config(`remote.${log.remote}.url`) ?? '', log.git(['ls-remote', '--get-url', log.remote], { allow: true }).out.trim()];
   for (const url of urls) {
-    const [, owner, name] = /^(?:https?:\/\/(?:[^/@]*@)?|ssh:\/\/(?:[^/@]*@)?|(?:[^/@:]+@)?)(?:www\.)?github\.com(?::\d+)?[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/*$/i.exec(url) ?? [];
-    if (owner) return { path: `${owner}/${name}`, web: `https://github.com/${owner}/${name}` };
+    const [, web, ssh, short, owner, name] = ADDRESS.exec(url) ?? [];
+    const host = (web ?? ssh ?? short ?? '').toLowerCase();
+    if (HOSTS.includes(host) || (!web && host && HOSTS.includes(realHost(host)))) return { path: `${owner}/${name}`, web: `https://github.com/${owner}/${name}` };
   }
   return null;
+}
+const HOSTS = ['github.com', 'www.github.com', 'ssh.github.com'];
+const ADDRESS = /^(?:https?:\/\/(?:[^/@]*@)?([\w.-]+)(?::\d+)?\/|ssh:\/\/(?:[^/@]*@)?([\w.-]+)(?::\d+)?\/|(?:[^/@:]+@)?(\w[\w.-]*):\/?)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/*$/i;
+
+/** People with two accounts give GitHub another name in their ssh settings. This asks ssh, which only looks it up. */
+const known = new Map();
+function realHost(host) {
+  if (!known.has(host)) known.set(host, /^hostname (\S+)$/m.exec(spawnSync('ssh', ['-G', '--', host], { encoding: 'utf8', timeout: 2_000, windowsHide: true }).stdout ?? '')?.[1]?.toLowerCase() ?? host);
+  return known.get(host);
 }
 
 const branchOf = (log) => (log.ref.startsWith('refs/heads/') ? log.ref.slice('refs/heads/'.length) : null);
@@ -38,7 +48,10 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   if (!at || !branch) return { logins: new Map(), why: at ? 'this board is not on a branch' : 'the board is not on GitHub' };
   const ids = log.order(tip);
   const before = new Map(ids.map((id, i) => [id, ids[i - 1] ?? null]));
-  const saved = log.recall('pushers') ?? {};
+  // An address and a branch: the same entries may sit in two repositories, pushed there by different people.
+  const source = `${at.path} ${branch}`;
+  const last = log.recall('pushers');
+  const saved = last?.source === source ? last : {};
   const logins = new Map(Object.entries(saved.logins ?? {}).filter(([id]) => before.has(id)));
   const age = Date.now() - (saved.at ?? 0);
   if (saved.tip === tip || (!again && saved.tried === tip && age >= 0 && age < AGAIN)) return { logins, why: saved.why ?? null };
@@ -63,7 +76,8 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
       const login = row?.actor?.login;
       if (!before.has(row?.after) || typeof login !== 'string' || !/^[\w.-]+(?:\[bot\])?$/.test(login)) continue;
       const parent = before.get(row.after);
-      if (parent === null ? !/^0+$/.test(row.before ?? '') : row.before !== parent) continue;
+      // The push that made the branch says nothing either: it may have moved a board here.
+      if (!parent || row.before !== parent) continue;
       if (!read.has(row.after)) news += 1;
       read.set(row.after, login);
     }
@@ -80,7 +94,7 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   }
   // Stopped among the new ones: keep none of them, or the next look would take the gap below for something it had read.
   const kept = top ? logins : read;
-  log.remember('pushers', { at: Date.now(), tried: tip, tip: whole && !top && !why && read.has(tip) ? tip : null, whole, next, why, logins: Object.fromEntries(kept) });
+  log.remember('pushers', { source, at: Date.now(), tried: tip, tip: whole && !top && !why && read.has(tip) ? tip : null, whole, next, why, logins: Object.fromEntries(kept) });
   return { logins: read, why };
 }
 

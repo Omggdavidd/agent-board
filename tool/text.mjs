@@ -117,7 +117,7 @@ function changed(settings) {
   const said = Object.entries(rest).map(([key, value]) => `set ${key} to ${value}`);
   if (skip) said.unshift('set aside an entry by a newer version');
   if (check) said.unshift({ off: 'turned checking off for everyone', 'other-agent': 'set checking to: another agent or person', 'other-person': 'set checking to: another person' }[check]);
-  return said.join(', ') || 'started the board';
+  return said.join(', ') || 'set up the board';
 }
 
 const isMe = (who, me) => !!who && label(who).toLowerCase() === label(me).toLowerCase();
