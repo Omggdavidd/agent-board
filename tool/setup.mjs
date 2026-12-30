@@ -21,29 +21,38 @@ const MARK = ': agent-board';
  * into this clone's own folder in .git, and runs that. An edit nobody committed then changes nothing, whatever it keeps
  * hidden from git. A commit does: whoever may commit here, or gets someone to check out their branch, decides what runs,
  * as with every other hook a repository brings.
- * It works from a subfolder, and from a worktree on a branch that doesn't have the board yet. It must be the repository
- * whose hooks were approved, not one an agent cloned into it and then moved to: Claude Code names the project, and the
- * outermost repository that committed this board's id wins, since anyone can copy an id.
+ * It works from a subfolder, and from a worktree on a branch that doesn't have the board yet. Claude Code names the
+ * project; the others only say which folder they are in. Anyone can copy a board's id, so when two repositories around
+ * that folder carry it, nothing here can tell which one the hooks were approved for, and none is run.
+ * An agent can also write a repository's settings, or a folder that says it's a worktree of this one with settings of
+ * its own. So git may fetch nothing while this looks around, and a worktree counts only if git made it.
  * Nothing here may take git's lock: this runs while other sessions commit.
  * Keep these words as they are: Codex asks people to approve a hook again whenever its command changes.
  */
 const command = (app, id) =>
   [
     MARK,
-    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY',
+    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY CDPATH',
     'export GIT_OPTIONAL_LOCKS=0',
-    `has() { git -C "$1" cat-file blob HEAD:${FOLDER}/board.json 2>/dev/null | grep -q '"id": "${id}"'; }`,
-    `p="$(git -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel 2>/dev/null)" || exit 0`,
+    // A file that's "still to be fetched" makes git run what the settings name for that. The second one is for older gits.
+    'g() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git "$@" 2>/dev/null; }',
+    `has() { g -C "$1" cat-file blob HEAD:${FOLDER}/board.json | grep -q '"id": "${id}"'; }`,
+    // The .git folder that a checkout shares with its worktrees, or nothing when git didn't make this one.
+    'own() { ( cd "$1" && a="$(g rev-parse --git-dir)" && b="$(g rev-parse --git-common-dir)" && b="$(cd "$b" && pwd -P)" && cd "$a" && a="$(pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) echo "$b";; esac ); }',
+    `p="$(g -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel)" || exit 0`,
     'd=',
-    'q=',
-    `while [ -n "$p" ] && [ "$p" != "$q" ]; do q="$p"; if has "$p"; then d="$p"; else m="$(git -C "$p" worktree list --porcelain | sed -n '1s/^worktree //p')"; has "$m" && d="$m"; fi; p="$(git -C "$p/.." rev-parse --show-toplevel 2>/dev/null)"; done`,
+    's=',
+    // Upwards only: a repository's settings can say that its files are somewhere else, even back down here.
+    `while [ -n "$p" ]; do x="$p"; has "$x" || x="$(g -C "$p" worktree list --porcelain | sed -n '1s/^worktree //p')"; if [ -n "$x" ] && has "$x"; then r="$(own "$x")"; if [ -n "$r" ]; then [ "\${s:-$r}" = "$r" ] || exit 0; d="$x"; s="$r"; fi; fi; q="$p"; p="$(g -C "$p/.." rev-parse --show-toplevel)"; case "$q" in "$p"/*) ;; *) p=;; esac; done`,
     '[ -n "$d" ] || exit 0',
-    `[ "$(git -C "$d" config --type=bool --get ${OFF} 2>/dev/null)" = true ] && exit 0`,
+    `[ "$(g -C "$d" config --type=bool --get ${OFF})" = true ] && exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
-    `t="$(git -C "$d" rev-parse --verify --quiet HEAD:${FOLDER})" && c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir)/agent-board/run" || exit 0`,
+    `t="$(g -C "$d" rev-parse --verify --quiet HEAD:${FOLDER})" || exit 0`,
+    'c="$s/agent-board/run"',
     // File by file, because git archive leaves out or rewrites what .gitattributes names. Under another name until it's
-    // whole: two sessions may do this at once, and an app may stop one halfway. Older copies stay, as one may be running.
-    `[ -d "$c/$t" ] || { n="$c/new-$$"; mkdir -p "$n/${FOLDER}" && git -C "$d" ls-tree --name-only "$t" | while IFS= read -r f; do case "$f" in *.mjs|board.json) git -C "$d" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; } 2>/dev/null`,
+    // whole: two sessions may do this at once, and an app may stop one halfway. The one that comes second takes its own
+    // away. Older copies stay, as one may be running.
+    `[ -d "$c/$t" ] || { n="$c/new-$$"; rm -rf "$n"; mkdir -p "$n/${FOLDER}" && g -C "$d" ls-tree --name-only "$t" | while IFS= read -r f; do case "$f" in */*|.*) ;; *.mjs|board.json) g -C "$d" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; rm -rf "$n" "$c/$t/new-$$"; } 2>/dev/null`,
     `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$d" || exit 0`,
   ].join('; ');
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));

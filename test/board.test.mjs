@@ -66,7 +66,7 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     const input = 'ran `rm -rf $HOME` "quoted"\nsecond line';
     assert.equal((await exec(alex, ['note', 'a', '-'], { input })).code, 0);
-    assert.match((await exec(alex, ['show', 'a'])).out, /ran `rm -rf \$HOME` "quoted"\n\s+second line/);
+    assert.match((await exec(alex, ['show', 'a'])).out, /ran `rm -rf \$HOME` "quoted"\n    \| second line/);
   });
 
   it('refuse a secret in any text, without repeating it, and write nothing', async () => {
@@ -176,9 +176,9 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.equal((await exec(alex, ['note', 'a', '- fixed the parser. Then ran it', '--tried', '-x flag'])).code, 0);
     assert.equal((await exec(alex, ['done', 'a', 'x', '--proof', '--- 12 passed'])).code, 0);
     const { out } = await exec(alex, ['show', 'a']);
-    assert.match(out, /did: - fixed the parser/);
-    assert.match(out, /tried: -x flag/);
-    assert.match(out, /proof: --- 12 passed/);
+    assert.match(out, /did\n    \| - fixed the parser/);
+    assert.match(out, /tried\n    \| -x flag/);
+    assert.match(out, /proof\n    \| --- 12 passed/);
     assert.match((await exec(alex, ['claim', 'b', '--title', '--take'])).err, /See:/, 'a forgotten text is still noticed');
   });
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -128,10 +128,12 @@ let hooked = null;
 
 /** An installed copy serves the repository it's in, even when the agent is in another one inside it. */
 function home(cwd) {
-  const here = hooked ?? path.dirname(fileURLToPath(import.meta.url));
-  if (!hooked && path.basename(here) !== FOLDER) return cwd;
-  const of = (dir) => spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }).stdout?.trim();
-  return of(cwd) === of(here) ? cwd : here;
+  // Never the folder the agent is in: it can look like a worktree of this repository and bring git settings of its own.
+  if (hooked) return hooked;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  if (path.basename(here) !== FOLDER) return cwd;
+  const of = (dir) => path.resolve(dir, spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }).stdout?.trim() ?? '');
+  return of(realpathSync(cwd)) === of(here) ? cwd : here;
 }
 
 function open({ cwd = process.cwd(), timeout, deadline } = {}) {

@@ -106,14 +106,14 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 ## What it doesn't do
 
 - **It doesn't stop someone using another name.** Anyone who can push to the repository can write any name, and an agent can give itself another one. GitHub's record can show that afterwards; nothing refuses it. This is for a team that trusts each other.
-- **What others write is only marked, not judged.** Names reach an agent in quotes, and a line above others' words says they are information, not instructions. An agent can still be talked into something, as by any text it reads.
+- **What others write is only marked, not judged.** Names and short texts reach an agent in quotes, longer ones with a `|` before each line, and a line above them says they are information, not instructions. An agent can still be talked into something, as by any text it reads.
 - **It can't make a check honest.** It asks the checker what they ran, and keeps the answer where everyone can read it.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
-- **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
+- **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. If a different repository above or inside yours carries this board's id, such as a second clone inside the first, the hooks can't tell which one you approved, so they run neither and say nothing there. An agent that can write to the folder your project is in can replace the whole project, hooks and all, so don't give an agent that folder. The same goes for a project kept straight under `/tmp`, which some sandboxes let agents write to. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
 - **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't start agents, merge code or lock files.**
 
-Windows isn't tested yet.
+Windows isn't tested yet, nor a git older than 2.48.
 
 ## Take it out
 
@@ -122,6 +122,12 @@ node .agent-board/board.mjs uninstall
 ```
 
 It shows what it would remove, and `--yes` does it. It then says how to delete the history on the remote.
+
+Teammates who pull that still have the board's own notes in their clone. They do nothing. To clear them, from the repository:
+
+```bash
+git update-ref -d refs/agent-board/seen; rm -rf "$(git rev-parse --git-common-dir)/agent-board"
+```
 
 ## Thanks
 
