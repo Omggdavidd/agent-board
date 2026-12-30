@@ -28,6 +28,9 @@ const MINUTES = 60_000;
 const MAX_ENTRY = 64 * 1024; // far above what the board writes
 const JUST_READ = 5 * MINUTES; // after this long, somebody has probably written, and asking first is quicker
 
+/** Git leaves out a password when it names an address, but not a token that stands alone in front of the "@". */
+export const withoutLogin = (text) => String(text ?? '').replace(/(https?:\/\/)[^/@\s'"]*@/gi, '$1');
+
 /** No git hook or file watcher of the repository's own: one that lives in its files would run what an agent wrote there. */
 const ALONE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
@@ -46,8 +49,8 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     if (done.error?.code === 'ETIMEDOUT') throw new BoardError(`git took longer than ${Math.round(ms / 1000)} s.`);
     if (done.error) throw new BoardError(`git failed: ${done.error.message}`);
     if (done.status !== 0 && !allow && /not a git repository/i.test(done.stderr) && args[0] === 'rev-parse') throw new BoardError('This folder is not in a git repository. Go to one first, or make one with: git init');
-    if (done.status !== 0 && !allow) throw new BoardError(lastLine(done.stderr) || `git ${args[0]} failed.`);
-    return { ok: done.status === 0, out: done.stdout, err: done.stderr };
+    if (done.status !== 0 && !allow) throw new BoardError(lastLine(withoutLogin(done.stderr)) || `git ${args[0]} failed.`);
+    return { ok: done.status === 0, out: done.stdout, err: withoutLogin(done.stderr) };
   };
 
   /** Every git setting, read once: one command asks for a dozen, and each would be a process of its own. */

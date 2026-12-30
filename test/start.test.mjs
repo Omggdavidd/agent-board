@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { exec, git, repo, team } from './helpers.mjs';
@@ -68,7 +69,7 @@ describe('start', () => {
       assert.equal(state(clone, remote), before);
     };
     put(alex, 'AGENTS.md', 'my own rules, not committed\n');
-    await no(alex, /AGENTS\.md has changes you haven't committed/);
+    await no(alex, /AGENTS\.md has changes of yours that aren't committed/);
     git(alex, 'add', 'AGENTS.md');
     git(alex, 'commit', '-qm', 'rules');
     git(alex, 'switch', '-q', '--detach');
@@ -151,5 +152,151 @@ describe('start', () => {
     assert.equal(existsSync(at(alex, '.agent-board')), false);
     const { clones: [sam] } = await team({ people: ['Sam'] });
     assert.ok(readFileSync(at(sam, '.agent-board/start.mjs'), 'utf8').length);
+  });
+});
+
+describe('start, and what is yours', () => {
+  const yes = async (clone, ...more) => {
+    const got = await exec(clone, ['start', '--yes', ...more]);
+    assert.equal(got.code, 0, got.err);
+    return got.out;
+  };
+  const no = async (clone, why, ...more) => {
+    const { code, out, err } = await exec(clone, ['start', '--yes', ...more]);
+    assert.notEqual(code, 0, out);
+    assert.match(err, why);
+    assert.ok(!out.includes('Done.'), out);
+    return err;
+  };
+  const save = (clone, message) => {
+    git(clone, 'add', '-A');
+    git(clone, 'commit', '-qm', message);
+  };
+
+  it('never commits what you wrote yourself, also once the board is there', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    const before = state(alex, remote).split('\n').slice(1);
+    put(alex, '.agent-board/mine.txt', 'secret');
+    const out = await yes(alex);
+    assert.match(out, /already set up here/);
+    put(alex, 'AGENTS.md', `${readFileSync(at(alex, 'AGENTS.md'), 'utf8')}my private draft\n`);
+    await no(alex, /AGENTS\.md has changes of yours/);
+    assert.deepEqual(state(alex, remote).split('\n').slice(-before.length), before);
+    assert.match(git(alex, 'status', '--porcelain'), /\?\? \.agent-board\/mine\.txt/);
+  });
+
+  it('sees a new file of yours when git is told not to show those', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'config', 'status.showUntrackedFiles', 'no');
+    put(alex, 'AGENTS.md', 'draft\n');
+    const before = state(alex, remote);
+    await no(alex, /AGENTS\.md has changes of yours/);
+    assert.equal(state(alex, remote), before);
+  });
+
+  it('says that a board moves, and how much goes with it', async () => {
+    const { dir, clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    assert.equal((await exec(alex, ['claim', 'early'])).code, 0);
+    git(dir, 'init', '-q', '--bare', '-b', 'main', 'up.git');
+    git(alex, 'remote', 'add', 'up', at(dir, 'up.git'));
+    const { out } = await exec(alex, ['start', '--remote', 'up']);
+    assert.match(out, /move the board from origin \(refs\/agent-board\/log\) to .* on .*up\.git, with all \d+ entries it has, and take it away from the old place/);
+    assert.ok(!out.includes('start the board at'));
+  });
+
+  it('stops when git ignores the board, and does not say it is done', async () => {
+    for (const ignore of ['.agent-board/\n', 'board.json\n']) {
+      const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+      put(alex, '.gitignore', ignore);
+      save(alex, 'ignore');
+      const before = state(alex, remote);
+      await no(alex, /Git is told to ignore .*Take that out of \.gitignore/);
+      assert.equal(state(alex, remote), before);
+    }
+  });
+
+  it('commits the file AGENTS.md is a link to', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, 'CLAUDE.md', 'rules\n');
+    symlinkSync('CLAUDE.md', at(alex, 'AGENTS.md'));
+    save(alex, 'rules');
+    await yes(alex);
+    assert.match(git(remote, 'show', 'main:CLAUDE.md'), /^rules\n[^]*agent-board/);
+    assert.equal(git(alex, 'status', '--porcelain'), '');
+  });
+
+  it('is not done when pushes go to another address', async () => {
+    const { dir, clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    git(dir, 'clone', '-q', '--bare', 'remote.git', 'fork.git');
+    git(alex, 'config', 'remote.origin.pushurl', at(dir, 'fork.git'));
+    await no(alex, /doesn't have the commit[^]*git remote -v/, '--rules', 'short');
+  });
+
+  it('pushes this branch alone, whatever your git settings add', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'config', 'push.followTags', 'true');
+    git(alex, 'tag', '-a', 'private-tag', '-m', 'my note');
+    await yes(alex);
+    assert.equal(git(remote, 'tag'), '');
+  });
+
+  it('counts your commits by what the remote has now, not by what this clone remembers', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'switch', '-qc', 'feat');
+    put(alex, 'a.txt', 'a');
+    save(alex, 'private wip');
+    git(alex, 'push', '-qu', 'origin', 'feat');
+    git(remote, 'update-ref', '-d', 'refs/heads/feat');
+    assert.match((await exec(alex, ['start'])).out, /push feat to .*, with 1 commit of yours that isn't there yet/);
+  });
+
+  it('never prints a token that stands in an address', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    const server = createServer((_, res) => res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"' }).end());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      git(alex, 'remote', 'set-url', 'origin', `http://TOKENuser@127.0.0.1:${server.address().port}/r.git`);
+      const { code, out, err } = await exec(alex, ['start', '--yes'], { env: { GIT_TERMINAL_PROMPT: '0' } });
+      assert.notEqual(code, 0);
+      assert.match(err, /127\.0\.0\.1/);
+      assert.ok(!`${out}${err}`.includes('TOKEN'), err);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('says what is there already when a file cannot be written, and finishes on the next run', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    mkdirSync(at(alex, '.github'));
+    chmodSync(at(alex, '.github'), 0o555);
+    try {
+      const err = await no(alex, /The board is started at .*not all of its files could be written[^]*run this again/);
+      assert.ok(!err.includes('    at '), err);
+    } finally {
+      chmodSync(at(alex, '.github'), 0o755);
+    }
+    assert.match(await yes(alex), /Done\./);
+  });
+
+  it('asks who you are before it starts anything', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'config', 'user.useConfigOnly', 'true');
+    git(alex, 'config', '--unset', 'user.email');
+    const before = state(alex, remote);
+    const { code, err } = await exec(alex, ['start', '--yes'], { env: { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
+    assert.notEqual(code, 0);
+    assert.match(err, /git config user\.email|user\.email/);
+    assert.equal(state(alex, remote), before);
+  });
+
+  it('waits until a revert is finished', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, 'a.txt', 'a');
+    save(alex, 'a');
+    git(alex, 'revert', '--no-commit', 'HEAD');
+    await no(alex, /halfway through a revert/);
   });
 });

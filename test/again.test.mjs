@@ -53,4 +53,25 @@ describe('work that was sent back', () => {
     const { out } = await exec(sam, ['check', 'a'], { env: codex });
     assert.ok(out.includes(`Changed since the result that was sent back (1 file, others' work too): git diff ${old} ${git(alex, 'rev-parse', '--short=10', 'HEAD')}`), out);
   });
+
+  it('fits before a prompt, and says where the rest is when it does not', async () => {
+    const { clones: [alex, sam] } = await team();
+    const names = ['a', 'b', 'c', 'd', 'e'];
+    const why = `${'Told at great length, as some checkers do. '.repeat(44)}THE END`;
+    for (const name of names) {
+      await exec(alex, ['claim', name], { env: claude });
+      await exec(alex, ['done', name, 'x', '--proof', 'y'], { env: claude });
+    }
+    const { tasks } = JSON.parse((await exec(sam, ['status', '--json'])).out);
+    for (const { id, result } of tasks) assert.equal((await exec(sam, ['reject', id, why, '--result', result.id.slice(0, 10)], { env: codex })).code, 0);
+    const { update } = await import('../tool/text.mjs');
+    const { openLog } = await import('../tool/git.mjs');
+    const log = openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' });
+    const board = log.read(log.fetch());
+    const from = board.events.findLast((event) => event.type === 'done').id;
+    const { text } = update(board, { person: 'Alex', agent: 'Claude#1' }, from, Date.now());
+    assert.ok(text.length < 9000, `${text.length}`);
+    assert.equal(text.match(/THE END/g).length, 2);
+    assert.equal(text.match(/All of it: node \.agent-board\/board\.mjs show [a-e]$/gm).length, 3, text);
+  });
 });

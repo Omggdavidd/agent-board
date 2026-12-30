@@ -334,6 +334,7 @@ export function brief(board, me, now, note = '') {
 }
 
 const SHOWN = 8;
+const WORDS = 5_000;
 const REMINDERS = 3;
 
 /**
@@ -345,7 +346,13 @@ export function update(board, me, from, now, { note = '', reminded = [] } = {}) 
   const lost = fresh.filter((event) => isMe(event.lost?.who, me));
   const lines = lost.slice(0, SHOWN).map((event) => `You no longer hold ${quote(event.task)}: ${typed(event.who)} took it${event.lost.quiet >= MINUTE ? ` after ${ago(event.lost.quiet)} without a word from you` : ''}. Stop working on it, or agree it with them: ${TOOL} say ${event.task} "…"`);
   const rest = fresh.filter((event) => !lost.includes(event));
-  lines.push(...rest.slice(0, SHOWN).map((event) => `- ${change(event, { board, me })}`));
+  // An app passes on only so much before a prompt. Past that, a line says where the rest is.
+  let room = WORDS;
+  for (const event of rest.slice(0, SHOWN)) {
+    const [whole, cut] = [change(event, { board, me }), change(event, { board })];
+    room -= whole.length;
+    lines.push(`- ${whole === cut || room >= 0 ? whole : `${cut} All of it: ${TOOL} show ${event.task}`}`);
+  }
   const all = lost.length <= SHOWN && rest.length <= SHOWN;
   if (!all) lines.push(`(${Math.max(0, lost.length - SHOWN) + Math.max(0, rest.length - SHOWN)} more: ${TOOL} unread)`);
   const given = [];

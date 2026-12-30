@@ -251,6 +251,10 @@ function isHome() {
   }
 }
 
+/** The licence goes wherever the code goes. In our own repository it's one folder up; in anyone else's, that's theirs. */
+const from = (name) => [path.join(HERE, name), ...(isHome() ? [path.join(HERE, '..', name)] : [])].find(existsSync);
+const sources = () => [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])];
+
 /** The files `init` would write, as { file, full, text, how }. Reads only. */
 export function plan(root, settings) {
   const changes = [];
@@ -258,10 +262,7 @@ export function plan(root, settings) {
     if (text !== before) changes.push({ file, full, text, how: before === '' ? 'new' : before.includes(OPEN) ? 'update' : 'add to' });
   };
   const target = ownFolder(root);
-  // The licence goes wherever the code goes. In our own repository it's one folder up. In anyone else's, that would be
-  // the licence of their project.
-  const from = (name) => [path.join(HERE, name), ...(isHome() ? [path.join(HERE, '..', name)] : [])].find(existsSync);
-  const names = [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])];
+  const names = sources();
   const ours = written(target);
   for (const name of names) {
     const full = path.join(target, name);
@@ -294,10 +295,37 @@ export function plan(root, settings) {
 
   const agents = inside(root, 'AGENTS.md');
   const before = existsSync(agents) ? readFileSync(agents, 'utf8') : '';
-  const rules = settings.rules === 'short' ? short(settings.apps) : RULES;
-  const bare = strip(before);
-  want('AGENTS.md', agents, before, before.includes(OPEN) ? before.replace(block(before), () => rules) : `${bare}${bare === '' ? '' : bare.endsWith('\n\n') ? '' : bare.endsWith('\n') ? '\n' : '\n\n'}${rules}\n`);
+  want('AGENTS.md', agents, before, withRules(before, settings));
   return changes;
+}
+
+function withRules(text, settings) {
+  const rules = settings.rules === 'short' ? short(settings.apps) : RULES;
+  if (text.includes(OPEN)) return text.replace(block(text), () => rules);
+  const bare = strip(text);
+  return `${bare}${bare === '' ? '' : bare.endsWith('\n\n') ? '' : bare.endsWith('\n') ? '\n' : '\n\n'}${rules}\n`;
+}
+
+/** The files outside our folder that the board writes to, as git knows them: AGENTS.md can be a link to another one. */
+export const shared = (root) => [...new Set(FILES.map((file) => path.relative(realpathSync(root), inside(root, file)).split(path.sep).join('/')))];
+/** The files in our folder that are ours: what this version has, and what the installed one says it wrote. */
+export const inOurs = (root) => [...new Set([...written(ownFolder(root)), ...sources(), 'board.json'])].map((name) => `${FOLDER}/${name}`);
+
+/** Whether a shared file as it is now holds nothing but the last commit's text and our part. Then all of it may be committed. */
+export function onlyOurs(root, file, committed, settings) {
+  const full = path.join(realpathSync(root), file);
+  const now = existsSync(full) ? readFileSync(full, 'utf8') : '';
+  if (now === committed) return true;
+  try {
+    const named = FILES.find((one) => path.relative(realpathSync(root), inside(root, one)).split(path.sep).join('/') === file);
+    const hook = HOOKS.find((one) => one.file === named);
+    if (!hook) return now === withRules(committed, settings);
+    const bare = committed.trim() ? withoutOurs(committed, hook) : committed;
+    if (!chosen(settings.apps).includes(hook)) return now === bare;
+    return now === withOurs(committed, hook, settings.id);
+  } catch {
+    return false; // one of the two can't be read, so nobody can say
+  }
 }
 
 function block(text) {

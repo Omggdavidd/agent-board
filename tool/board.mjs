@@ -17,8 +17,8 @@ import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people,
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
-import { ABOUT_OFF, APPS, FILES, FOLDER, doctor, hookPrint, isOff, lastRan, plan, reach, removal, remove, steps, write } from './setup.mjs';
-import { commit, look, proposal, push, waiting } from './start.mjs';
+import { ABOUT_OFF, APPS, FILES, FOLDER, doctor, hookPrint, inOurs, isOff, lastRan, onlyOurs, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
+import { commit, dirty, look, proposal, push } from './start.mjs';
 import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
@@ -845,7 +845,7 @@ function prepare(options, command = 'init') {
     const other = REFS.find((name) => name !== ref);
     if (openLog({ ref: other, remote }).remoteTip()) throw new BoardError(`There is something at ${other} on ${where(remote)}, so the board may have moved there. Pull first, then try: ${TOOL} status`);
   }
-  return { root: probe.root, remote, ref, apps, existing, moving, changes, log, me, from, old, tip, same, options };
+  return { root: probe.root, remote, ref, apps, existing, moving, config, changes, log, me, from, old, tip, same, options };
 }
 
 function carryOut({ remote, ref, changes, log, me, from, old, tip, same, options }) {
@@ -863,7 +863,12 @@ function carryOut({ remote, ref, changes, log, me, from, old, tip, same, options
   else if (!tip && options.restore && log.deleted()) log.restore(log.deleted());
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
-  write(changes);
+  try {
+    write(changes);
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw error;
+    throw new BoardError(`The board is started at ${ref} on ${where(remote)}, but not all of its files could be written here (${error.message}). Fix that, then run this again: it goes on from here.`);
+  }
 }
 
 function init(options) {
@@ -899,15 +904,27 @@ async function start(options) {
   const names = remotes(probe);
   if (!names.length) throw new BoardError(`This project is only on this computer, so nobody else could see its board. Put it on GitHub or another git host first, then run this again. With GitHub's own command, after your first commit: gh repo create --private --source=. --push\nWorking alone, on this computer only? Then use init instead of start.`);
   // A board that was started before the project had a remote moves there now.
-  const alone = !options.remote && readConfig(probe)?.remote === '.' && names.length === 1;
+  const alone = !options.remote && readConfig(probe)?.remote === '.';
+  if (alone && names.length > 1) throw new BoardError(`This board is on this computer only, and the repository has several remotes: ${names.join(', ')}. Say which one the whole team shares, not your own fork: start --remote <name>`);
   const found = prepare(alone ? { ...options, remote: names[0] } : options, 'start');
-  const { root, remote, ref, apps, changes, log, tip, existing } = found;
-  const git = look(log, remote, changes);
+  const { root, remote, ref, apps, config, changes, log, tip, old, from, same } = found;
+  const others = shared(root);
+  const mine = inOurs(root);
+  const ignored = [...mine, others.at(-1)].filter((file) => log.git(['check-ignore', '-q', '--', file], { allow: true }).ok);
+  if (ignored.length) throw new BoardError(`Git is told to ignore ${ignored.length > 3 ? `${FOLDER}/` : ignored.join(' and ')}, so nobody else would get the board. Take that out of .gitignore, then run this again.`);
+  // The commit takes a file whole. One with something of theirs in it isn't ours to send.
+  const committed = (file) => log.git(['cat-file', 'blob', `HEAD:${file}`], { allow: true }).out;
+  const theirs = dirty(log, others).filter((file) => !onlyOurs(root, file, committed(file), config));
+  if (theirs.length) throw new BoardError(`${theirs.join(' and ')} ${theirs.length === 1 ? 'has' : 'have'} changes of yours that aren't committed, and the board writes in ${theirs.length === 1 ? 'it' : 'them'} too. Commit or undo yours first, then run this again.`);
+  const git = look(log, remote);
   const at = place(log)?.web ?? shareable(log.config(`remote.${remote}.url`) ?? '') ?? remote;
-  const files = waiting(log);
-  const todo = changes.length || files.length || !tip || !git.there || git.ahead;
-  if (todo) {
-    say(proposal({ root, at, ...git }, { changes, files, fresh: !tip, address: ref === REFS[1] ? 'its own branch, agent-board' : ref }));
+  const waiting = (own) => dirty(log, [FOLDER, ...others]).filter((file) => others.includes(file) || own.includes(file));
+  const earlier = waiting(mine).filter((file) => !changes.some((change) => change.file === file || path.relative(realpathSync(root), change.full) === file));
+  if (changes.length || earlier.length || !tip || !git.there || git.ahead) {
+    const to = ref === REFS[1] ? 'its own branch, agent-board' : ref;
+    const entries = old && !same ? from.order(old).length : 0;
+    const board = entries ? `move the board from ${from.remote === '.' ? 'this computer' : `${from.remote} (${from.ref})`} to ${to} on ${at}, with ${entries === 1 ? 'the 1 entry' : `all ${entries} entries`} it has, and take it away from the old place` : tip ? null : `start the board at ${to}`;
+    say(proposal({ root, at, ...git }, { changes, earlier, board }));
     if (!options.yes) {
       // An agent can answer a question on a terminal too, and this one is for the person.
       const person = process.stdin.isTTY && process.stdout.isTTY && !found.me.agent && !found.me.unknown;
@@ -915,8 +932,9 @@ async function start(options) {
       if (!(await agreed('\nGo ahead? [y/N] '))) return say('Nothing was changed.');
     }
     carryOut(found);
-    const now = waiting(log);
-    if (now.length) commit(log, now, `${log.git(['cat-file', '-e', `HEAD:${FOLDER}/board.json`], { allow: true }).ok ? 'Update' : 'Add'} the agent board`);
+    // What an older version had and this one took away is in the first list only.
+    const now = waiting([...mine, ...inOurs(root)]);
+    if (now.length) commit(log, now, `${committed(`${FOLDER}/board.json`) ? 'Update' : 'Add'} the agent board`);
     push(log, remote, git);
     say(`\nDone. The board is on ${at}, and so are the files your team needs.`);
   } else say(`The board is already set up here, and ${at} has all of it.`);
@@ -945,7 +963,7 @@ function agreed(question) {
 /** The commands that give the board to everyone. By what git has yet to commit: an earlier init may have written some of it. */
 function commitLines(log, remote, existing) {
   const ask = (...args) => log.git(args, { allow: true }).out.trim();
-  const files = waiting(log);
+  const files = [FOLDER, ...FILES].filter((file) => dirty(log, [file]).length);
   if (!files.length) return [];
   const alone = remote === '.';
   const branch = ask('symbolic-ref', '--quiet', '--short', 'HEAD');
