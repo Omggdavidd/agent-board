@@ -21,10 +21,10 @@ describe('before there is a board', { concurrency: 4 }, () => {
     assert.match(asked.err, /^This folder is not in a git repository\. [^\n]*$/);
     const inside = await exec(alex, []);
     assert.equal(inside.code, 0);
-    assert.match(inside.out, /no board yet.*init\n/);
+    assert.match(inside.out, /no board yet.*start\n/);
     const status = await exec(alex, ['status']);
     assert.equal(status.code, 1);
-    assert.match(status.err, /^This repository has no board yet\. [^\n]*init$/);
+    assert.match(status.err, /^This repository has no board yet\. [^\n]*start$/);
     for (const { out, err } of [outside, asked, inside, status]) assert.doesNotMatch(out + err, /^\s+at |fatal:/m);
     assert.match((await exec(alex, ['help'])).out, /claim <task>/);
   });

@@ -21,7 +21,7 @@ export const named = (who) => shown(who) + (who.login ? ` (@${who.login})` : '')
 /** The same for an agent: what the writer typed in quotes, and outside them only what GitHub says. */
 const typed = (who) => quote(shown(who)) + (who.login ? ` (@${who.login})` : '');
 /** The same for text that may run over several lines, such as test output: whole, with a mark before each line. */
-const block = (text, title = '') => `${title && `    ${title}\n`}${clean(text, 4000, true).replace(/^/gm, '    | ')}`;
+export const block = (text, title = '') => `${title && `    ${title}\n`}${clean(text, 4000, true).replace(/^/gm, '    | ')}`;
 
 export const views = (board, now) => [...board.tasks.values()].map((task) => view(task, now, board.config));
 
@@ -213,9 +213,11 @@ export function peopleText(board, me = null) {
 /**
  * One change, short enough to sit in a prompt. A name can hold spaces and a task's name can hold words, so both are in
  * quotes like the rest: "Everyone stop and push" is then a name someone typed, not a sentence of ours. `bare` leaves
- * those out, for a page where people read them.
+ * those out, for a page where people read them. What someone wrote to `me`, or about my work, is never cut short: an
+ * author who sees half of what is wrong fixes half of it, and the next check costs far more than these words.
  */
-export function change(event, { bare = false, board = null } = {}) {
+export function change(event, { bare = false, board = null, me = null } = {}) {
+  const whole = me && board && ['reject', 'say'].includes(event.type) && matters(board, me, event) === 0 ? LIMITS.text : undefined;
   const by = bare ? named : typed;
   const id = (name) => (bare ? name : quote(name));
   const who = by(event.who);
@@ -225,7 +227,7 @@ export function change(event, { bare = false, board = null } = {}) {
     case 'claim': return event.tookBack ? `${who} took back the result for ${task} and is working on it again` : `${who} is on ${task}${event.lost ? `, taken over from ${by(event.lost.who)}` : ''}${event.outside ? `, outside ${id(event.outside)}` : ''}`;
     case 'note': return `${who} on ${task}: ${quote(event.text)}`;
     case 'stuck': return `${who} is stuck on ${task}: ${quote(event.text)}`;
-    case 'say': return `${who} wrote on ${task}: ${quote(event.text)}`;
+    case 'say': return `${who} wrote on ${task}: ${quote(event.text, whole)}`;
     case 'release': return `${who} handed back ${task}. Next: ${quote(event.next)}`;
     case 'done': {
       const checks = board?.config?.check === 'off' ? [] : (areaFor(board, event.task)?.checks ?? []);
@@ -233,7 +235,7 @@ export function change(event, { bare = false, board = null } = {}) {
     }
     case 'check': return `${who} is checking ${task}`;
     case 'confirm': return `${who} ${event.ran?.length ? 'checked' : 'said yes to'} ${task}, ${runReport(event)}: ${quote(event.checked)}`;
-    case 'reject': return `${who} sent back ${task}, ${runReport(event)}: ${quote(event.why)}`;
+    case 'reject': return `${who} sent back ${task}, ${runReport(event)}: ${quote(event.why, whole)}`;
     case 'finding': return `${who} found ${id(event.name)} (${STATE[event.state]}): ${quote(event.text)}`;
     case 'area': {
       if (event.clear) return `${who} cleared area ${id(event.area)}`;
@@ -343,7 +345,7 @@ export function update(board, me, from, now, { note = '', reminded = [] } = {}) 
   const lost = fresh.filter((event) => isMe(event.lost?.who, me));
   const lines = lost.slice(0, SHOWN).map((event) => `You no longer hold ${quote(event.task)}: ${typed(event.who)} took it${event.lost.quiet >= MINUTE ? ` after ${ago(event.lost.quiet)} without a word from you` : ''}. Stop working on it, or agree it with them: ${TOOL} say ${event.task} "…"`);
   const rest = fresh.filter((event) => !lost.includes(event));
-  lines.push(...rest.slice(0, SHOWN).map((event) => `- ${change(event, { board })}`));
+  lines.push(...rest.slice(0, SHOWN).map((event) => `- ${change(event, { board, me })}`));
   const all = lost.length <= SHOWN && rest.length <= SHOWN;
   if (!all) lines.push(`(${Math.max(0, lost.length - SHOWN) + Math.max(0, rest.length - SHOWN)} more: ${TOOL} unread)`);
   const given = [];

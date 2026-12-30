@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, fstatSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
@@ -11,13 +12,14 @@ import { localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, doctor, hookPrint, isOff, lastRan, plan, reach, removal, remove, steps, write } from './setup.mjs';
-import { THEIRS, TOOL, areaText, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
+import { commit, look, proposal, push, waiting } from './start.mjs';
+import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
 const HELP = `The board says who is on what, what they found, and whether someone else checked it.
@@ -82,7 +84,9 @@ Adding
 
 Setting up
   join [--name "Sam"]               on a computer that just pulled the board: checks it works, and says what's left
-  init                              adds the board to this repository, or updates it to this version
+  start                             all of it at once: adds the board, commits and pushes that, and gives you a message
+                                    for your teammates. Shows what it will do and asks first; --yes says you agreed
+  init                              only adds the board to this repository, or updates it to this version; you commit
        --apps claude,codex          only sets up live updates for these: claude, codex, antigravity, grok, copilot
        --dry-run                    only shows what it would do
        --rules short                adds a short note to AGENTS.md; --rules full goes back
@@ -139,6 +143,7 @@ const COMMANDS = {
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
   join: { args: [], options: { name: text }, run: join },
+  start: { args: [], options: { yes: flag, apps: text, rules: text, secrets: text, remote: text }, run: start },
   init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
@@ -210,7 +215,7 @@ function home(cwd) {
   return { cwd: ask(cwd, '--git-common-dir') === ask(here, '--git-common-dir') ? cwd : here };
 }
 
-const NO_BOARD = 'This repository has no board yet. If your team has one, pull first. To add one, run this again with: init';
+const NO_BOARD = 'This repository has no board yet. If your team has one, pull first. To add one, run this again with: start';
 
 function open({ cwd = process.cwd(), timeout, deadline } = {}) {
   const at = home(cwd);
@@ -428,6 +433,7 @@ async function check(ctx, { task: id }, { run: commands = [], here: inPlace }) {
     say(`${id} is being checked by ${JSON.stringify(shown(ctx.me))}.`);
     tell(ctx, show(written, written.tasks.get(id), ctx.log.now()));
     if (!work.commit) return say('There is no clean copy: this result names no commit.');
+    sinceSentBack(ctx, written, id, work.commit);
     const again = commands.filter((command) => work.ran?.some((run) => run.command === command && run.code === 0));
     if (again.length) say(`Its author already ran ${again.map((command) => JSON.stringify(command)).join(' and ')} on this commit, and it passed. Something their run leaves out tells you more.`);
     const folder = inPlace ? ctx.log.root : local.copy();
@@ -437,6 +443,16 @@ async function check(ctx, { task: id }, { run: commands = [], here: inPlace }) {
     await runAll({ ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
   } finally { local.unlock(); }
 }
+
+/** A second look need not start over: what changed since the result that was sent back is all that's new. */
+function sinceSentBack({ log }, board, id, commit) {
+  const last = board.events.findLast((event) => event.type === 'reject' && event.task === id);
+  const old = last && board.events.find((event) => event.type === 'done' && event.id.startsWith(last.of))?.commit;
+  if (!old || old === commit || !commitAt(log, old)) return;
+  const files = log.git(['diff', '--name-only', old, commit], { allow: true }).out.split('\n').filter(Boolean);
+  if (files.length) say(`Changed since the result that was sent back (${files.length === 1 ? '1 file' : `${files.length} files`}, others' work too): git diff ${old.slice(0, 10)} ${commit.slice(0, 10)}\nStart there. What passed before and hasn't changed needs no second look.`);
+}
+
 const AFTER = {
   note: (id, board) => `Noted. ${id} stays yours; write again within ${board.config.staleMinutes} minutes.`,
   stuck: (id, board) => `The board shows ${id} needs help. It stays yours; write again within ${board.config.staleMinutes} minutes.`,
@@ -451,6 +467,9 @@ function claim(ctx, { task: id }, options) {
   const taken = board.tasks.get(id);
   const had = before.tasks.get(id)?.holder;
   say(before.tasks.get(id)?.state === 'claimed' && label(before.tasks.get(id).holder) === label(ctx.me) ? `${id} is still yours.` : `${id} is yours.`);
+  // Before all else, and whole: agents often read only the first lines, and half a reason means another round.
+  const { sentBack } = taken;
+  if (sentBack) say(`Sent back by ${quote(shown(sentBack.who))}, who ${runReport(sentBack)}. Fix all of this before you say done.${theirs(ctx)}\n${block(sentBack.why)}`);
   if (taken.outside) {
     const cover = areaFor(board, id);
     if (cover?.doesFrom) say(`Taken outside ${cover.doesFrom} (${cover.does.map((n) => `"${n}"`).join(', ')}).`);
@@ -470,7 +489,7 @@ function claim(ctx, { task: id }, options) {
   const learned = had && label(had) === label(ctx.me) ? [] : lessons(before, id);
   if (learned.length) say(`\nWhy other results here were sent back, so yours isn't.${theirs(ctx)}\n${learned.map((event) => `- ${change(event)}`).join('\n')}`);
   const notes = before.tasks.get(id)?.state === 'to-check' ? taken.notes : notesOf(board, taken); // who takes a result back knows what they tried
-  if (notes.length || taken.sentBack || taken.talk.length || found.length) say(`\nSomeone worked on this before.${theirs(ctx)}\n\n${show(board, taken, ctx.log.now())}`);
+  if (notes.length || taken.talk.length || found.length) say(`\nSomeone worked on this before.${theirs(ctx)}\n\n${show(board, { ...taken, sentBack: null }, ctx.log.now())}`);
   ctx.told = new Set([...team, ...found].map((f) => f.name));
 }
 
@@ -699,7 +718,7 @@ function unread(ctx) {
   }
   const fresh = news(board, ctx.me, from);
   if (!fresh.length) return say('Nothing new.');
-  tell(ctx, fresh.map((e) => `- ${change(e, { board })}`).join('\n'));
+  tell(ctx, fresh.map((e) => `- ${change(e, { board, me: ctx.me })}`).join('\n'));
 }
 
 async function wait(ctx, _args, { minutes = '5', mine = false }) {
@@ -722,7 +741,7 @@ async function wait(ctx, _args, { minutes = '5', mine = false }) {
       if (ctx.log.deleted()) throw error;
       continue; // the connection dropped; it may be back at the next look
     }
-    if (fresh.length) return tell(ctx, fresh.map((e) => `- ${change(e, { board: next })}`).join('\n'));
+    if (fresh.length) return tell(ctx, fresh.map((e) => `- ${change(e, { board: next, me: ctx.me })}`).join('\n'));
   }
   say(`Nothing ${mine ? 'for you' : 'new'} in ${ago(limit * 60_000)}.`);
 }
@@ -783,12 +802,13 @@ async function page(ctx, _args, { port = '4777' }) {
   say(`The board is at ${url} on this computer only.${got === Number(port) || Number(port) === 0 ? '' : ` Port ${Number(port)} is in use.`} Stop it with Ctrl-C.`);
 }
 
-function init(options) {
+/** Everything `init` can find out and refuse, before anything is written here or on the remote. */
+function prepare(options, command = 'init') {
   const probe = openLog({ ref: REFS[0], remote: '.' });
   const existing = readConfig(probe);
   const names = remotes(probe);
   const remote = options.remote ?? existing?.remote ?? (names.length === 0 ? '.' : names.length === 1 ? names[0] : null);
-  if (!remote) throw new BoardError(`This repository has several remotes: ${names.join(', ')}. Say which one the whole team shares, not your own fork: init --remote <name>`);
+  if (!remote) throw new BoardError(`This repository has several remotes: ${names.join(', ')}. Say which one the whole team shares, not your own fork: ${command} --remote <name>`);
   if (remote !== '.' && !names.includes(remote)) throw new BoardError(`There is no remote called ${clean(remote, 60)} here. If this clone has another name for it: git config agentboard.remote <name>`);
   if (options.branch && options.hidden) throw new Refused('Use --branch or --hidden, not both.');
   if (!existing && remote !== '.') notPulled(probe, remote);
@@ -805,9 +825,6 @@ function init(options) {
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
   const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(secrets?.length ? { secrets } : {}) };
   const changes = plan(probe.root, config);
-  const dry = options['dry-run'];
-  const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;
-  if (dry && list) say(`Would write${list}`);
   const log = openLog({ ref, remote });
   const me = whoami(log, options);
   noSecret(label(me), secrets);
@@ -828,7 +845,10 @@ function init(options) {
     const other = REFS.find((name) => name !== ref);
     if (openLog({ ref: other, remote }).remoteTip()) throw new BoardError(`There is something at ${other} on ${where(remote)}, so the board may have moved there. Pull first, then try: ${TOOL} status`);
   }
-  if (dry) return say(tip ? 'The board already exists there.' : old ? `Would move the board to ${ref} on ${where(remote)}.` : `Would start the board at ${ref} on ${where(remote)}.`);
+  return { root: probe.root, remote, ref, apps, existing, moving, changes, log, me, from, old, tip, same, options };
+}
+
+function carryOut({ remote, ref, changes, log, me, from, old, tip, same, options }) {
   // The board first: if the remote says no, the repository is left as it was.
   if (old && !same) {
     move(from, log, old);
@@ -844,32 +864,93 @@ function init(options) {
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
   write(changes);
+}
+
+function init(options) {
+  const found = prepare(options);
+  const { root, remote, ref, apps, existing, moving, changes, log, old, tip, same } = found;
+  const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;
+  if (options['dry-run']) {
+    if (list) say(`Would write${list}`);
+    return say(tip ? 'The board already exists there.' : old ? `Would move the board to ${ref} on ${where(remote)}.` : `Would start the board at ${ref} on ${where(remote)}.`);
+  }
+  carryOut(found);
   if (list) say(`Wrote${list}`);
   say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving && !same ? ' Commit and push this now: until teammates pull it, the board is closed for them.' : ''}`);
   const address = online(log);
   if (tip && !existing) say('It was already there, so a teammate may be about to push these same files. If so, pull theirs and leave these out.');
   if (address) say(`Your team can open it at ${address}`);
   const next = [
-    ...commit(log, remote, existing),
+    ...commitLines(log, remote, existing),
     `If this project has a formatter or linter, tell it to skip ${FOLDER}/. Otherwise it may fail, or reformat files that the next update puts back.`,
     `Each person then runs this once. It checks everything, and says what their agents still need: ${TOOL} join`,
     ...(remote === '.' ? [] : [`Someone new? This gives a message their own agent can follow: ${TOOL} invite`]),
     ...(ref === REFS[1] ? ['This board is a branch. GitHub Actions and Vercel leave it alone. If another service builds every branch, turn that off for "agent-board".'] : []),
-    ...reach(probe.root, log, apps),
+    ...reach(root, log, apps),
     `Check with: ${TOOL} doctor`,
   ];
   say(`\nNext:\n${next.map((step, i) => `  ${i + 1}. ${step}`).join('\n')}`);
 }
 
+/** From nothing to a board the whole team has: looks first, asks once, then does all that `init` leaves to the person. */
+async function start(options) {
+  const probe = openLog({ ref: REFS[0], remote: '.' });
+  if (isOff(probe)) throw new BoardError(ABOUT_OFF);
+  const names = remotes(probe);
+  if (!names.length) throw new BoardError(`This project is only on this computer, so nobody else could see its board. Put it on GitHub or another git host first, then run this again. With GitHub's own command, after your first commit: gh repo create --private --source=. --push\nWorking alone, on this computer only? Then use init instead of start.`);
+  // A board that was started before the project had a remote moves there now.
+  const alone = !options.remote && readConfig(probe)?.remote === '.' && names.length === 1;
+  const found = prepare(alone ? { ...options, remote: names[0] } : options, 'start');
+  const { root, remote, ref, apps, changes, log, tip, existing } = found;
+  const git = look(log, remote, changes);
+  const at = place(log)?.web ?? shareable(log.config(`remote.${remote}.url`) ?? '') ?? remote;
+  const files = waiting(log);
+  const todo = changes.length || files.length || !tip || !git.there || git.ahead;
+  if (todo) {
+    say(proposal({ root, at, ...git }, { changes, files, fresh: !tip, address: ref === REFS[1] ? 'its own branch, agent-board' : ref }));
+    if (!options.yes) {
+      // An agent can answer a question on a terminal too, and this one is for the person.
+      const person = process.stdin.isTTY && process.stdout.isTTY && !found.me.agent && !found.me.unknown;
+      if (!person) return say('\nNothing was changed. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
+      if (!(await agreed('\nGo ahead? [y/N] '))) return say('Nothing was changed.');
+    }
+    carryOut(found);
+    const now = waiting(log);
+    if (now.length) commit(log, now, `${log.git(['cat-file', '-e', `HEAD:${FOLDER}/board.json`], { allow: true }).ok ? 'Update' : 'Add'} the agent board`);
+    push(log, remote, git);
+    say(`\nDone. The board is on ${at}, and so are the files your team needs.`);
+  } else say(`The board is already set up here, and ${at} has all of it.`);
+  const address = online(log);
+  if (address) say(`Your team can open it at ${address}`);
+  const gaps = reach(root, log, apps);
+  const left = [...steps(apps, (app) => lastRan(log, app)).found.filter((line) => !/: ready\./.test(line)), ...gaps];
+  if (left.length) say(`\nOnly you can do these, once:\n${left.map((line) => `  - ${line}`).join('\n')}`);
+  if (!git.isMain) return say(`\nTeammates get the board once ${git.branch} is merged into ${git.main}. After that, this gives you a message for them: ${TOOL} invite`);
+  say('\nWorking with someone? Give them write access to the repository, and send them what is between the lines. They paste it into their own agent.\n\n----------');
+  say(invitation(log));
+  say('----------');
+}
+
+function agreed(question) {
+  const ask = createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => {
+    ask.on('close', () => resolve(false)); // Ctrl-C or Ctrl-D
+    ask.question(question, (answer) => {
+      resolve(/^\s*y(es)?\s*$/i.test(answer));
+      ask.close();
+    });
+  });
+}
+
 /** The commands that give the board to everyone. By what git has yet to commit: an earlier init may have written some of it. */
-function commit(log, remote, existing) {
+function commitLines(log, remote, existing) {
   const ask = (...args) => log.git(args, { allow: true }).out.trim();
-  const waiting = [FOLDER, ...FILES].filter((file) => ask('status', '--porcelain', '--untracked-files=normal', '--', `:(top)${file}`));
-  if (!waiting.length) return [];
+  const files = waiting(log);
+  if (!files.length) return [];
   const alone = remote === '.';
   const branch = ask('symbolic-ref', '--quiet', '--short', 'HEAD');
   const push = branch && ask('rev-parse', '--symbolic-full-name', '@{upstream}') === `refs/remotes/${remote}/${branch}` ? 'git push' : `git push -u ${remote} HEAD`;
-  const lines = [...(branch ? [] : ['git switch -c add-agent-board']), `git add -- ${waiting.join(' ')}`, `git commit -m "${existing ? 'Update' : 'Add'} the agent board"`, ...(alone ? [] : [push])];
+  const lines = [...(branch ? [] : ['git switch -c add-agent-board']), `git add -- ${files.join(' ')}`, `git commit -m "${existing ? 'Update' : 'Add'} the agent board"`, ...(alone ? [] : [push])];
   const from = log.root === realpathSync(process.cwd()) ? '' : ' From the top folder of the repository:';
   const why = alone ? 'commit them. The live updates start then.' : "commit and push them. Until then nobody else has the board, and the live updates don't start.";
   return [`Look at the changes, then ${why}${from}${lines.map((line) => `\n       ${line}`).join('')}`];
@@ -1009,6 +1090,7 @@ async function main([name, ...argv]) {
   if (name === 'hook') return runHook(argv);
   if (!Object.hasOwn(COMMANDS, name)) throw new Refused(`There is no "${clean(name, 40)}" command. See: ${TOOL} help`);
   const { args, options } = readArgs(name, argv);
+  if (name === 'start') return start(options);
   if (name === 'init') return init(options);
   if (name === 'uninstall') return uninstall(options);
   if (name === 'demo') return demo(null, args, options);
@@ -1054,7 +1136,7 @@ function whileYouWorked(ctx) {
   // Less what this command has just shown.
   const fresh = (from ? news(board, me, from) : []).filter((event) => event.type !== 'finding' || !ctx.told?.has(event.name));
   if (fresh.length > 5) say(`\nOthers wrote ${fresh.length} entries since you last wrote: ${TOOL} unread`);
-  else if (fresh.length) say(`\nSince you last wrote.${theirs(ctx)}\n${fresh.map((event) => `- ${change(event)}`).join('\n')}`);
+  else if (fresh.length) say(`\nSince you last wrote.${theirs(ctx)}\n${fresh.map((event) => `- ${change(event, { board, me })}`).join('\n')}`);
   log.remember('unread', { ...seen, [mine]: board.events.at(-1)?.id });
 }
 
@@ -1091,11 +1173,17 @@ function invite(ctx) {
   const others = remotes(log);
   if (log.remote === '.' && others.length) throw new Refused(`This board is on this computer only. To move it to where your team can reach it: ${TOOL} init --remote ${others.length === 1 ? others[0] : '<name>'}`);
   if (log.remote === '.') throw new Refused('This repository has no remote yet, so nobody else can get it. Put it on GitHub or another git host first.');
+  say(invitation(log));
+  if (!ctx.me.agent) process.stderr.write('\nSend them the text above, and give them write access to the repository. They paste it into their agent.\n');
+}
+
+function invitation(log) {
   const url = place(log)?.web ?? shareable(log.config(`remote.${log.remote}.url`) ?? '');
+  if (!url) process.stderr.write("The address isn't filled in, because the one this clone uses may hold a password. Fill in one without it.\n");
   // The board goes by the remote's name, so their clone has to call it the same.
   const { shared } = readConfig(log);
   // Nothing from the board goes in here: this is meant to be obeyed, and anyone who may write there could add to it.
-  say(`Set me up to work with my team. The code is at ${url ?? '<ADDRESS OF THE REPOSITORY>'}
+  return `Set me up to work with my team. The code is at ${url ?? '<ADDRESS OF THE REPOSITORY>'}
 Do these in order. If a step needs me, stop and tell me exactly what to do.
 
 1. Check that git and Node 22 or newer are installed. If one is missing, give me the command to install it, and wait.
@@ -1105,9 +1193,7 @@ Do these in order. If a step needs me, stop and tell me exactly what to do.
    It says if I can write to the board, and what my agent apps still need. Tell me which of those steps are mine.
 5. Run: ${TOOL} status
    Tell me who is on what. Don't take or write anything yet.
-6. Tell me the full path of the folder, and that I should always start you from inside it.`);
-  if (!url) process.stderr.write("\nThe address isn't filled in, because the one this clone uses may hold a password. Fill in one without it.\n");
-  if (!ctx.me.agent) process.stderr.write('\nSend them the text above, and give them write access to the repository. They paste it into their agent.\n');
+6. Tell me the full path of the folder, and that I should always start you from inside it.`;
 }
 
 function join(ctx, _args, { name }) {

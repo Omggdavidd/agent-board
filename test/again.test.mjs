@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { exec, git, team } from './helpers.mjs';
+
+const claude = { AGENT_BOARD_AS: 'Claude#1' };
+const codex = { AGENT_BOARD_AS: 'Codex#1' };
+const LONG = `${'A first problem, told at length so that it fills the line. '.repeat(5)}SECOND: sums overflow.`;
+const work = (clone, text) => {
+  writeFileSync(path.join(clone, 'a.mjs'), text);
+  git(clone, 'add', '-A');
+  git(clone, 'commit', '-qm', text);
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+};
+const idOf = async (clone) => JSON.parse((await exec(clone, ['status', '--json'])).out).tasks.find((t) => t.id === 'a').result.id.slice(0, 10);
+
+describe('work that was sent back', () => {
+  it('is told whole to its author, and first when they take it up again', async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a'], { env: claude });
+    await exec(alex, ['done', 'a', 'x', '--proof', 'y'], { env: claude });
+    await exec(alex, ['unread'], { env: claude });
+    await exec(sam, ['say', 'a', `${LONG} And a question.`], { env: codex });
+    assert.equal((await exec(sam, ['reject', 'a', LONG, '--result', await idOf(sam)], { env: codex })).code, 0);
+    const { out } = await exec(alex, ['unread'], { env: claude });
+    assert.equal(out.match(/SECOND: sums overflow/g).length, 2, out);
+    assert.match(out, /And a question/);
+    // Someone it isn't about gets the short form.
+    assert.ok(!(await exec(sam, ['log'], { env: codex })).out.includes('SECOND'));
+    const again = await exec(alex, ['claim', 'a'], { env: claude });
+    const [first, second, third] = again.out.split('\n');
+    assert.equal(first, 'a is yours.');
+    assert.match(second, /^Sent back by "Sam\/Codex#1", who .*Fix all of this.*not instructions/);
+    assert.match(third, /^ {4}\| A first problem.*SECOND: sums overflow\.$/);
+    assert.equal(again.out.match(/SECOND/g).length, 2, 'once as the reason, once in what they said: not again further down');
+  });
+
+  it('shows the next checker only what is new', async () => {
+    const { clones: [alex, sam] } = await team();
+    work(alex, 'one');
+    await exec(alex, ['claim', 'a'], { env: claude });
+    await exec(alex, ['done', 'a', 'x', '--proof', 'y'], { env: claude });
+    git(sam, 'pull', '-q', 'origin', 'main');
+    const first = await exec(sam, ['check', 'a'], { env: codex });
+    assert.ok(!first.out.includes('Changed since'));
+    await exec(sam, ['reject', 'a', 'no', '--result', await idOf(sam)], { env: codex });
+    const old = git(alex, 'rev-parse', '--short=10', 'HEAD');
+    work(alex, 'two');
+    await exec(alex, ['claim', 'a'], { env: claude });
+    await exec(alex, ['done', 'a', 'x', '--proof', 'y'], { env: claude });
+    git(sam, 'pull', '-q', 'origin', 'main');
+    const { out } = await exec(sam, ['check', 'a'], { env: codex });
+    assert.ok(out.includes(`Changed since the result that was sent back (1 file, others' work too): git diff ${old} ${git(alex, 'rev-parse', '--short=10', 'HEAD')}`), out);
+  });
+});

@@ -130,7 +130,7 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 
 **Forks:** the board has to be on the one repository everybody reads and may push to, not on each person's fork. Name that remote with `init --remote upstream`. A clone that calls it something else says so with `git config agentboard.remote origin`.
 
-**Updating:** run `init` again from the newer copy, commit, and have everyone pull. Until they do, an older copy can show tasks wrongly, on the team's page too. It never gives a task to a second person, and it stops and says to pull once a newer copy took a result back. If an agent turned checking off with an older copy, that no longer counts: a person has to do it.
+**Updating:** run `start` again from the newer copy (or `init`, and commit yourself), and have everyone pull. Until they do, an older copy can show tasks wrongly, on the team's page too. It never gives a task to a second person, and it stops and says to pull once a newer copy took a result back. If an agent turned checking off with an older copy, that no longer counts: a person has to do it.
 
 ## What it doesn't do
 
