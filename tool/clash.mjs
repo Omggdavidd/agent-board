@@ -277,8 +277,12 @@ export async function findClashes({ cwd = process.cwd(), remote = 'origin', boar
     const groups = Array.from({ length: Math.min(4, Math.ceil(list.length / 6)) }, () => []);
     list.forEach((pair, i) => groups[i % groups.length].push(pair));
     await Promise.all(groups.map(async (group) => {
-      const results = await asyncBatch(cwd, group.map(line), deadline);
-      group.forEach((pair, i) => { fresh[name(pair)] = results[i].conflicts; });
+      // The time limit is for a git that hangs, not for many branches on a slow computer. So it's for each few hundred.
+      for (let at = 0; at < group.length; at += 300) {
+        const some = group.slice(at, at + 300);
+        const results = await asyncBatch(cwd, some.map(line), deadline);
+        some.forEach((pair, i) => { fresh[name(pair)] = results[i].conflicts; });
+      }
     }));
   };
   await compare(pairs.filter((pair) => !answer(byTree(pair))), byTree, ({ left, right }) => `${mainTree} -- ${left.tree} ${right.tree}`);
