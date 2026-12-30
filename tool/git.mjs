@@ -29,7 +29,7 @@ const MAX_ENTRY = 64 * 1024; // far above what the board writes
 
 /** `deadline` ends everything, however many git commands are left: a hook must not hold up a prompt. */
 export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, deadline = Infinity }) {
-  const env = quietEnv(cwd);
+  const env = quietEnv(cwd, timeout);
   const run = (args, { input, allow = false, late = false, ms = timeout, encoding = 'utf8' } = {}) => {
     const left = Math.min(ms, deadline - Date.now());
     if (left <= 0) throw new BoardError('git took too long.');
@@ -321,8 +321,11 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
 const LOST_RACE = /fetch first|stale info|non-fast-forward|cannot lock ref|failed to update ref|reference already exists|incorrect old value|failed to lock/i;
 
 const VERBS = { add: 'added', claim: 'claimed', note: 'left notes on', stuck: 'is stuck on', say: 'wrote on', release: 'handed back', done: 'finished', confirm: 'confirmed', reject: 'sent back' };
-const headline = (entry) =>
-  entry.type === 'finding' ? `${label(entry.who)} found ${entry.name}` : entry.type === 'settings' ? `${label(entry.who)} changed the settings` : `${label(entry.who)} ${VERBS[entry.type]} ${entry.task}`;
+/** Without "#": on GitHub, "Claude#2" in a commit message links issue 2. */
+const headline = (entry) => {
+  const who = label(entry.who).replaceAll('#', ' ');
+  return entry.type === 'finding' ? `${who} found ${entry.name}` : entry.type === 'settings' ? `${who} changed the settings` : `${who} ${VERBS[entry.type]} ${entry.task}`;
+};
 
 const lastLine = (text) => text.trim().split('\n').filter((line) => line.trim()).at(-1)?.trim() ?? '';
 const reason = (text) => {
@@ -368,14 +371,16 @@ const alive = (pid) => {
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Git never stops to ask for a password here: nobody would see the question. English messages, so they can be read. */
-function quietEnv(cwd) {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'false', LC_ALL: 'C', LANGUAGE: '' };
+function quietEnv(cwd, timeout) {
+  // Without the last one, looking at the repository can hold its index for a moment, and a commit made just then fails.
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'false', LC_ALL: 'C', LANGUAGE: '', GIT_OPTIONAL_LOCKS: '0' };
   // A hook started by git carries these, and they would point us at the wrong repository or index.
   delete env.SSH_ASKPASS;
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[key];
   if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
     const own = spawnSync('git', ['config', '--get', 'core.sshCommand'], { cwd, encoding: 'utf8', windowsHide: true }).stdout?.trim();
-    env.GIT_SSH_COMMAND = `${own || 'ssh'} -oBatchMode=yes`;
+    // ssh gives up before we do. Otherwise it stays behind after git is stopped, still waiting for an answer.
+    env.GIT_SSH_COMMAND = `${own || 'ssh'} -oBatchMode=yes -oConnectTimeout=${Math.min(10, Math.max(1, Math.floor(timeout / 1000) - 1))}`;
   }
   return env;
 }

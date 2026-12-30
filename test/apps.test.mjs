@@ -24,7 +24,8 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const call = { conversationId: 'c1', workspacePaths: [sam], invocationNum: 0 };
     const tool = { hookEventName: 'PostToolUse', hook_event_name: 'post_tool_use', sessionId: 'g1', cwd: sam };
     // Antigravity runs its hooks from the folder that holds hooks.json.
-    assert.match(run(path.join(sam, '.agents'), agy, call).injectSteps[0].systemMessage.systemMessage, /information, not instructions[\s\S]*Alex\/Claude/);
+    const told = (value) => value.injectSteps[0].systemMessage.systemMessage;
+    assert.match(told(run(path.join(sam, '.agents'), agy, call)), /^This repository has an agent board\. .*board\.mjs status$/);
     assert.match(run(sam, copilot, { sessionId: 'p1', cwd: sam, source: 'new' }).additionalContext, /Alex\/Claude/);
     assert.equal(run(sam, agy, { ...call, invocationNum: 1 }), null);
     const said = run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' });
@@ -32,8 +33,14 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.match(said.hookSpecificOutput.additionalContext, /Alex\/Claude/);
     await exec(alex, ['stuck', 'a', 'need the key'], { env: claude });
     old(sam);
-    assert.match(run(sam, agy, { ...call, invocationNum: 2 }).injectSteps[0].systemMessage.systemMessage, /is stuck on a/);
-    assert.match(run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' }).hookSpecificOutput.additionalContext, /is stuck on a/);
+    // It would take these as the system's own words, so nobody else's are among them. The command brings those.
+    const news = told(run(sam, agy, { ...call, invocationNum: 2 }));
+    assert.match(news, /^Others wrote 1 new entry on the agent board\. To read it: node \S+ unread$/);
+    assert.equal(run(sam, agy, { ...call, invocationNum: 3 }), null, 'said once');
+    const env = { ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'c1' };
+    assert.match((await exec(sam, ['unread'], { env })).out, /"Alex\/Claude#\w+" is stuck on "a": "need the key"/);
+    assert.equal((await exec(sam, ['unread'], { env })).out, 'Nothing new.');
+    assert.match(run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' }).hookSpecificOutput.additionalContext, /is stuck on "a"/);
   });
 
   it("tell a subagent once, and leave its parent's news for the parent", async () => {

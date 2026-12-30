@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { label } from './rules.mjs';
-import { brief, runFrom, update } from './text.mjs';
+import { brief, pointer, runFrom, update } from './text.mjs';
 import { whoami } from './who.mjs';
 
 const FRESH = 20_000; // agents on one machine share a clone, so one look at the remote serves them all for this long
@@ -32,7 +32,7 @@ function moment(app, input) {
   return { event, start: event === 'SessionStart', session: text(input.session_id), sub: text(input.agent_id) };
 }
 
-/** The same words, the way each app wants them. */
+/** The same words, the way each app wants them. Antigravity has no place for a hook's words but the system's own. */
 function answer(app, event, text) {
   if (app === 'antigravity') return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
   if (app === 'copilot') return { additionalContext: text };
@@ -82,6 +82,10 @@ export function hook(open, { app, input = readInput() }) {
   const known = from && board.events.some((entry) => entry.id === from);
   const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });
+  if (app === 'antigravity') {
+    said.text = pointer({ first: fresh, note, ...said });
+    said.all = fresh || !said.count; // it was told where to look, so it's still unread
+  }
   log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded, ...(fails ? { offline: true } : {}) } }));
   if (!at.sub) {
     // What didn't fit has to stay unread, or nobody would ever see it.

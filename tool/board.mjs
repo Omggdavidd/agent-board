@@ -10,7 +10,7 @@ import { BoardError, openLog } from './git.mjs';
 import { doubts, online, place, pushers, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
 import { DEFAULTS, FINDING_STATES, LIMITS, Refused, ago, alike, clean, isName, isTaskId, label, trouble } from './rules.mjs';
-import { findSecret } from './secrets.mjs';
+import { findSecret, isPrefix } from './secrets.mjs';
 import { APPS, FOLDER, doctor, plan, reach, removal, remove, steps, write } from './setup.mjs';
 import { TOOL, change, finding, news, runFrom, show, status, views } from './text.mjs';
 import { whoami } from './who.mjs';
@@ -50,6 +50,7 @@ Setting up
        --apps claude,codex          only sets up live updates for these: claude, codex, antigravity, grok, copilot
        --dry-run                    only shows what it would do
        --rules short                adds two lines to AGENTS.md instead of twelve; --rules full goes back
+       --secrets acme_              refuses text with your own tokens in it: anything that starts like this and is long
        --remote upstream            which remote the team shares; also moves an existing board there
        --branch                     keeps it on a branch called agent-board. On GitHub that gives your team a page to
                                     open, and a record of who pushed what. A new board on GitHub starts this way
@@ -57,6 +58,7 @@ Setting up
   doctor                            what works here and what still needs you
   settings [name=value]             check=other-agent|other-person|off, staleMinutes, checkInMinutes, …
   uninstall [--yes]                 takes out what init put in
+  To turn the live updates off for yourself only: git config agentboard.off true
   demo                              two agents, one task, on a throwaway repository
 
 Use - in place of a text to read it from standard input, which is safest for text with quotes or backticks.
@@ -85,7 +87,7 @@ const COMMANDS = {
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
   join: { args: [], options: { name: text }, run: join },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, remote: text, restore: flag, fresh: flag }, run: init },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -115,7 +117,7 @@ function readConfig(log) {
   if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
   const mine = log.config('agentboard.remote');
   if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
-  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
+  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, secrets: Array.isArray(value.secrets) ? value.secrets.filter(isPrefix) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
@@ -136,11 +138,12 @@ function open({ cwd = process.cwd(), timeout, deadline } = {}) {
 
 /** Adds one entry, after a last look for secrets, and returns the board with it. */
 function put(ctx, entry) {
+  const own = readConfig(ctx.log)?.secrets;
   for (const [key, value] of Object.entries(entry)) {
     if (typeof value !== 'string') continue;
     const max = key === 'title' ? LIMITS.title : LIMITS.text;
     if (value.length > max) throw new Refused(`That is ${value.length} characters; the most is ${max}. Put the rest in a file or a commit and name it.`);
-    const what = findSecret(value);
+    const what = findSecret(value, own);
     if (what) throw new Refused(`That looks like it holds ${what}, and the board keeps everything for good. Nothing was written. Take it out and try again.`);
   }
   const written = ctx.log.append(() => ({ who: ctx.me, ...entry }));
@@ -323,11 +326,13 @@ function init(options) {
   if (unknown) throw new Refused(`--apps takes ${APPS.join(', ')}, separated by commas. Others need no setup: they read AGENTS.md.`);
   if (options.rules !== undefined && !['short', 'full'].includes(options.rules)) throw new Refused('--rules takes short or full.');
   const rules = options.rules ?? existing?.rules;
+  const secrets = options.secrets === undefined ? existing?.secrets : options.secrets.split(/[\s,]+/).filter(Boolean);
+  if (secrets?.some((prefix) => !isPrefix(prefix))) throw new Refused('--secrets takes how your own tokens start, such as acme_ or acme-live-, separated by commas.');
   // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
   const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
   const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}) };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(secrets?.length ? { secrets } : {}) };
   const changes = plan(probe.root, config);
   const dry = options['dry-run'];
   const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;

@@ -83,7 +83,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     const honest = await exec(alex, ['accounts'], { env });
     assert.match(honest.out, /^Alex: @alex-gh \(2\)\nSam: @sam-gh \(1\)\n1 entry has no account on record/);
     assert.doesNotMatch(honest.out, /Look at this/);
-    assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by Sam\/Codex#\w+ \(@sam-gh\)/);
+    assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by "Sam\/Codex#\w+" \(@sam-gh\)/);
     record(['alex-gh']);
     const told = await exec(sam, ['status'], { env });
     assert.match(told.out, /Look at this: a: Alex\/Claude#\w+ and Sam\/Codex#\w+ are different names, but one GitHub account, @alex-gh, pushed both/);

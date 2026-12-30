@@ -72,7 +72,7 @@ const DID = { add: 'added', claim: 'is on', note: 'wrote a note on', stuck: 'is 
 function happened(event) {
   const words = event.type === 'claim' ? (event.lost ? `Taken over from ${named(event.lost.who)}` : '') : (event.checked ?? event.why ?? event.text ?? event.next ?? event.title ?? '');
   const did = DID[event.type];
-  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : event.task, text: clean(words, 300) } : { at: event.at, who: null, did: change(event), what: '', text: '' };
+  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : event.task, text: clean(words, 300) } : { at: event.at, who: null, did: change(event, { bare: true }), what: '', text: '' };
 }
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */

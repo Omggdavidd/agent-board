@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { findSecret } from '../tool/secrets.mjs';
@@ -83,6 +83,43 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.equal(git(remote, 'rev-list', '--count', 'refs/agent-board/log'), count);
   });
 
+  it("refuse a team's own tokens, once it said how they start, and keep that through an update", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const token = `acme_runner_${'aB3dE6gH'.repeat(5)}`;
+    await exec(alex, ['claim', 'a']);
+    assert.equal((await exec(alex, ['init', '--secrets', 'acme_, acme-live-'])).code, 0);
+    for (const _ of [1, 2]) {
+      const { code, err } = await exec(alex, ['done', 'a', 'works', '--proof', `login ok: ${token}`]);
+      assert.equal(code, 2);
+      assert.match(err, /one of your own tokens \(acme_…\)/);
+      assert.ok(!err.includes(token));
+      assert.equal((await exec(alex, ['init'])).code, 0);
+    }
+    assert.equal((await exec(alex, ['note', 'a', 'tokens start with acme_runner_'])).code, 0);
+    assert.match((await exec(alex, ['init', '--secrets', 'acme_.*'])).err, /--secrets takes how your own tokens start/);
+  });
+
+  it("don't take git's lock on the index, so another session can commit meanwhile", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const index = path.join(alex, '.git/index');
+    const { command } = JSON.parse(readFileSync(path.join(alex, '.claude/settings.json'), 'utf8')).hooks.SessionStart[0].hooks[0];
+    const old = new Date(Date.now() - 86_400_000);
+    const looks = {
+      'git status': () => git(alex, 'status'),
+      'the hook': () => execFileSync('/bin/sh', ['-c', command], { cwd: alex, input: '{"hook_event_name":"SessionStart","session_id":"s"}', env: bare }),
+      doctor: () => exec(alex, ['doctor']),
+    };
+    for (const [name, look] of Object.entries(looks)) {
+      // A new time on a file makes git want to write the index again, which is when it takes the lock.
+      old.setSeconds(old.getSeconds() + 5);
+      utimesSync(path.join(alex, '.agent-board/board.mjs'), old, old);
+      const before = readFileSync(index);
+      await look();
+      assert.equal(readFileSync(index).equals(before), name !== 'git status', name);
+    }
+  });
+
   it('say how to use a command that was typed wrong, and change nothing', async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     for (const [args, says] of [
@@ -140,7 +177,7 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     await exec(alex, ['release', 'a', '--tried', 'the wrong file', '--next', 'the other one']);
     const { out } = await exec(sam, ['status']);
-    assert.match(out, /Alex tried: .?the wrong file/);
+    assert.match(out, /"Alex" tried: "the wrong file/);
     assert.doesNotMatch(out, /nobody has tried it/);
   });
 
@@ -151,8 +188,30 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'cache', '--take', '--as', 'me']);
     const { out } = await exec(alex, ['claim', 'cache', '--take'], { env: claude2 });
     assert.match(out, /^cache is yours\.\nAlex had it\./);
-    assert.match(out, /redis-cluster \(dead end/);
+    assert.match(out, /"redis-cluster" \(dead end/);
     assert.equal((await exec(sam, ['claim', 'cache'])).code, 2);
+  });
+
+  it("give ssh less time than git gets, so it doesn't stay behind", async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    const log = path.join(dir, 'ssh-args');
+    git(alex, 'remote', 'set-url', 'origin', 'git@git.example.test:team/app.git');
+    git(alex, 'config', 'core.sshCommand', `sh -c 'echo "$@" >> ${log}; exit 255' ssh`);
+    await exec(alex, ['status']);
+    await exec(alex, ['hook', '--app', 'claude'], { input: '{"hook_event_name":"SessionStart","session_id":"s"}' });
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    assert.match(lines[0], /-oBatchMode=yes -oConnectTimeout=10 /);
+    assert.match(lines.at(-1), /-oConnectTimeout=3 /);
+  });
+
+  it("keep \"#\" out of a commit message, where GitHub would link it to an issue", async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a', '--as', 'Claude#2']);
+    git(alex, 'fetch', '-q', 'origin', 'refs/agent-board/log');
+    const message = git(alex, 'log', '-1', '--format=%B', 'FETCH_HEAD');
+    assert.match(message, /^Alex\/Claude 2 claimed a\n/);
+    assert.ok(!message.includes('#'));
+    assert.match((await exec(sam, ['status'])).out, /"Alex\/Claude#2"/, 'the name itself is kept');
   });
 
   it('say what went wrong over ssh, and what Codex can do about it', async () => {
@@ -168,9 +227,9 @@ describe('the commands', { concurrency: 4 }, () => {
     const { clones: [alex, sam] } = await team();
     assert.match((await exec(sam, ['unread'])).out, /first look/);
     await exec(alex, ['finding', 'orders-api', 'v2 needs a version header', '--state', 'checked']);
-    assert.match((await exec(sam, ['unread'])).out, /Alex found orders-api/);
+    assert.match((await exec(sam, ['unread'])).out, /"Alex" found "orders-api"/);
     assert.equal((await exec(sam, ['unread'])).out, 'Nothing new.');
-    assert.match((await exec(sam, ['findings', 'version header'])).out, /orders-api \(checked, Alex\)/);
+    assert.match((await exec(sam, ['findings', 'version header'])).out, /"orders-api" \(checked, "Alex"\)/);
     assert.equal((await exec(sam, ['findings', 'nothing-like-it'])).out, 'Nothing found.');
   });
 
@@ -194,7 +253,7 @@ describe('the commands', { concurrency: 4 }, () => {
 describe('secrets', () => {
   it("don't take minutes to look for in a long text", () => {
     const from = Date.now();
-    for (const part of ['a-', 'a://', '://a:', 'token', '--key ', 'bearer a']) findSecret(part.repeat(200_000 / part.length));
+    for (const part of ['a-', 'a://', '://a:', 'token', '--key ', 'bearer a', 'acme_', 're_aaaaaaaa', 'sb_secret_']) findSecret(part.repeat(200_000 / part.length), ['acme_']);
     assert.ok(Date.now() - from < 2_000, `${Date.now() - from} ms`);
   });
 
@@ -202,7 +261,7 @@ describe('secrets', () => {
     for (const text of [
       `AKIA${'ABCD1234'.repeat(2)}`, `sk-proj-${'a1b2c3'.repeat(5)}`, `sk_live_${'a1b2'.repeat(6)}`, 'postgres://admin:hunter2pass@db.example.com/x',
       '-----BEGIN OPENSSH PRIVATE KEY-----', 'DB_PASSWORD=correct4horse7battery', 'api_key: "9f8e7d6c5b4a3f2e"', 'Authorization: Bearer abc123def456ghi789jkl012',
-      'DB_PASSWORD_PROD=Xk29dkslq1Zz', 'SECRET_KEY_BASE=abcdef1234567890', 'deploy --password Xk29dkslq1Zz', 'Authorization: Basic YWxhZGRpbjpvcGVu',
+      'DB_PASSWORD_PROD=Xk29dkslq1Zz', 'SECRET_KEY_BASE=abcdef1234567890', 'deploy --password Xk29dkslq1Zz', `key sb_secret_${'a1B2c'.repeat(5)}`, `re_${'a1B2c3D4'}_${'a1B2c'.repeat(5)}`, 'Authorization: Basic YWxhZGRpbjpvcGVu',
       'https://a1b2c3d4e5f6a1b2c3d4@git.example.com/x', 'postgres://app:Hunter/22x@db/x',
     ]) assert.ok(findSecret(text), text);
   });
@@ -211,7 +270,7 @@ describe('secrets', () => {
     for (const text of [
       'npm test: 41 passed in 3.2s', 'the token expires after 15 minutes', 'set API_KEY=$STAGING_KEY first', 'password: <ask Sam>', 'fixed at 3a4760681ab2c3d4e5f60718293a4b5c6d7e8f90',
       'see https://example.com/docs:8080/a@b', 'use process.env.SECRET_KEY', 'postgres://localhost:5432/test', 'https://user:****@host/x', 'max_tokens: 4096',
-      'see https://localhost:5432/a@b', 'the token authentication-v2 test failed', 'password reset2024-flow is broken', 'npm i https://github.com/a/b@v2',
-    ]) assert.equal(findSecret(text), null, text);
+      'see https://localhost:5432/a@b', 'the token authentication-v2 test failed', 'password reset2024-flow is broken', 'npm i https://github.com/a/b@v2', 'the acme_ prefix', 'acme_runner_x', 'set re_export_all in the config', 'xacme_0123456789012345678901',
+    ]) assert.equal(findSecret(text, ['acme_']), null, text);
   });
 });

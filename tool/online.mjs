@@ -58,7 +58,7 @@ export function render(board, now, { activity = null } = {}) {
   if (!board.tasks.size) out.push('Nothing on the board yet.', '');
   const found = [...board.findings.values()].reverse();
   if (found.length) out.push(`## Findings (${found.length})`, '', ...found.slice(0, SHOWN.findings).map((f) => `- **${plain(f.name)}** (${{ untested: 'not checked yet', checked: 'checked', dead: 'dead end' }[f.state]}, ${who(f.who)}): ${plain(f.text)}`), '');
-  if (board.events.length) out.push('## What happened', '', ...board.events.slice(-SHOWN.events).reverse().map((event) => `- ${at(event.at)}: ${plain(change(event))}`), '');
+  if (board.events.length) out.push('## What happened', '', ...board.events.slice(-SHOWN.events).reverse().map((event) => `- ${at(event.at)}: ${plain(change(event, { bare: true }))}`), '');
   return `${out.join('\n').trimEnd()}\n`;
 }
 
