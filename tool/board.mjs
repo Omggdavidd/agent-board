@@ -269,7 +269,7 @@ function showTask(ctx, { task: id }) {
 function findings(ctx, { words = '' }) {
   const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
   const found = [...current(ctx).findings.values()].filter((f) => wanted.every((w) => `${f.name} ${f.text} ${f.task ?? ''}`.toLowerCase().includes(w))).reverse();
-  say(found.length ? found.map(finding).join('\n') : 'Nothing found.');
+  say(found.length ? found.map((f) => finding(f)).join('\n') : 'Nothing found.');
 }
 
 const seenKey = (me) => `me:${label(me)}`;
@@ -280,7 +280,7 @@ function unread(ctx) {
   ctx.log.remember('unread', { ...seen, [seenKey(ctx.me)]: board.events.at(-1)?.id });
   if (!from || !board.events.some((e) => e.id === from)) {
     const found = [...board.findings.values()].reverse();
-    const learned = found.length ? `\n\nFindings (${found.length}), newest first\n${found.slice(0, 10).map((f) => `  ${finding(f)}`).join('\n')}${found.length > 10 ? `\n  and ${found.length - 10} more: ${TOOL} findings` : ''}` : '';
+    const learned = found.length ? `\n\nFindings (${found.length}), newest first\n${found.map((f) => `  ${finding(f)}`).join('\n')}` : '';
     return say(`Your first look, so here is everything.\n\n${status(board, ctx.log.now())}${learned}`);
   }
   const fresh = news(board, ctx.me, from);

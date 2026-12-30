@@ -191,7 +191,7 @@ const RULES = {
       letGo(task, at, config);
     } else if (task.holder && !who.worker && !take) {
       // Nothing tells two sessions with this name apart, so a second claim could be a second session.
-      throw new Refused(`"${label(who)}" already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as ${who.agent ?? 'Name'}#2.`);
+      throw new Refused(`"${label(who)}" already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as "${who.agent ?? 'Name'}#2".`);
     }
     if (title && !task.title) task.title = title;
     if (!task.holder) Object.assign(task, { holder: who, since: at, stuck: null });

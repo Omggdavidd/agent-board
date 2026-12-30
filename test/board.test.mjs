@@ -167,7 +167,7 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a', '--as', 'Claude'], { env: claude });
     assert.match((await exec(alex, ['claim', 'a', '--as', 'Claude'], { env: claude2 })).err, /another session/);
     await exec(alex, ['claim', 'b'], { env: { GEMINI_CLI: '1' } });
-    assert.match((await exec(alex, ['claim', 'b'], { env: { GEMINI_CLI: '1' } })).err, /--as Gemini#2/);
+    assert.match((await exec(alex, ['claim', 'b'], { env: { GEMINI_CLI: '1' } })).err, /--as "Gemini#2"/);
   });
 
   it('take text that starts with a dash', async () => {
@@ -251,6 +251,11 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.equal((await exec(sam, ['unread'])).out, 'Nothing new.');
     assert.match((await exec(sam, ['findings', 'version header'])).out, /"orders-api" \(checked, "Alex"\)/);
     assert.equal((await exec(sam, ['findings', 'nothing-like-it'])).out, 'Nothing found.');
+    for (let i = 0; i < 11; i += 1) await exec(alex, ['finding', `more-${i}`, `the whole text of number ${i} is here`]);
+    for (const args of [['findings'], ['unread', '--as', 'New']]) {
+      const { out } = await exec(sam, args);
+      for (let i = 0; i < 11; i += 1) assert.ok(out.includes(`"the whole text of number ${i} is here"`), `${args[0]} ${i}`);
+    }
   });
 
   it("won't pass a planted ref or remote to git", async () => {

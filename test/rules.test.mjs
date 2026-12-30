@@ -112,7 +112,7 @@ describe('two sessions nobody can tell apart', () => {
   it("aren't both told the task is theirs", () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
-    b.refuse(/already has a.*If that was you, carry on.*--as Claude#2/, 3, alex, 'claim', 'a');
+    b.refuse(/already has a.*If that was you, carry on.*--as "Claude#2"/, 3, alex, 'claim', 'a');
     b.act(4, alex, 'note', 'a', { text: 'still me' });
     const known = { ...alex, worker: 'ab12' };
     b.act(5, known, 'claim', 'b');
