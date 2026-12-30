@@ -136,7 +136,7 @@ Keep your GitHub issues and pull request reviews. This is for the part before a 
 
 - **It can't make anyone honest.** An agent can write under another name, or say it checked something it didn't. The board shows what was said and what was run, and proves neither. It's for people who trust each other and want to catch mistakes.
 - **It doesn't ask you before an agent writes.** Your agents write under your git name. To say no for yourself and your agents: `git config agentboard.off true`.
-- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a key or password, but can't catch every one. Your agents' token counts are on it too, unless you say `git config agentboard.tokens off`.
+- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a key or password, but can't catch every one. Your agents' token counts are on it too, unless you say `git config agentboard.tokens off`, or the team starts the board with `--tokens ask`.
 - **It doesn't start agents, merge code or lock files.**
 - **Its hooks run code from your repository**, from the last commit. Review changes to `.agent-board/` as you would any code.
 

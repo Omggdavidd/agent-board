@@ -1,7 +1,7 @@
 // The files the apps keep are made up here, by how the real ones look. Claude, Codex, Copilot, Antigravity and Grok were
 // also tried for real, against a count made by other code.
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -125,6 +125,33 @@ describe('what Claude used', { concurrency: true }, () => {
     const shown = await ok(alex, ['show', 'a'], me);
     assert.match(shown, /"Sam\/Cursor" not counted; "Alex\/Claude" 40 read, 2 written \(checking\)$/m);
     assert.match(await ok(alex, ['people']), /Counted in full for 0 of 1 results/);
+  });
+
+  test('where the team asks first, only who said yes is counted', async () => {
+    const { clones: [alex] } = await team();
+    await ok(alex, ['init', '--tokens', 'ask']);
+    assert.equal(JSON.parse(readFileSync(path.join(alex, '.agent-board/board.json'), 'utf8')).tokens, 'ask');
+    await ok(alex, ['init']); // an update keeps it
+    const pc = computer();
+    const spent = (id, n) => pc.add(CLAUDE, step(id, n, 0, 2));
+    spent('m0', 1);
+    await ok(alex, ['claim', 'a'], claude(pc)); // nobody told this person anything, and nothing leaves
+    spent('m1', 40);
+    await ok(alex, ['note', 'a', 'x'], claude(pc));
+    git(alex, 'config', 'agentboard.tokens', '');
+    spent('m2', 50);
+    await ok(alex, ['note', 'a', 'y'], claude(pc));
+    assert.deepEqual(usedIn(alex), []);
+    assert.match(await ok(alex, ['join']), /stays off the board\. To add your counts.*agentboard\.tokens on/);
+    git(alex, 'config', 'agentboard.tokens', 'on');
+    assert.match(await ok(alex, ['join']), /goes on the board.*agentboard\.tokens off/);
+    spent('m3', 60);
+    await ok(alex, ['note', 'a', 'z'], claude(pc));
+    spent('m4', 70);
+    await ok(alex, ['done', 'a', 'All', ...DONE], claude(pc));
+    assert.ok(usedIn(alex).length > 0);
+    await ok(alex, ['init', '--tokens', 'count']);
+    assert.equal(JSON.parse(readFileSync(path.join(alex, '.agent-board/board.json'), 'utf8')).tokens, undefined);
   });
 
   test('stays off the board for someone who wants that', async () => {

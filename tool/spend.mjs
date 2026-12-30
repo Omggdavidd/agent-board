@@ -660,7 +660,11 @@ export function reading(log, me, task, board) {
   } catch { /* No count, then. */ }
 }
 
-export const isOff = (log) => /^(off|false|no|0)$/i.test(log.config(OFF) ?? '');
+/** Everyone's own choice, read the way git reads yes and no. Without one it's the board's: count, or ask first. */
+export const isOff = (log) => {
+  const said = log.git(['config', '--bool', '--get', OFF], { allow: true }).out.trim();
+  return said ? said === 'false' : !!log.asksFirst;
+};
 
 /** "52k/8k": what was read and what was written, from someone who knows the number. Null when it isn't that. */
 export function asUsed(value) {

@@ -111,6 +111,15 @@ export function localCheck(log, me, result) {
 }
 
 const runEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+/** What names or holds a key, going by how people name them. No wall: the code can still read this person's files. */
+const PRIVATE = /KEY|TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|AUTH|_PAT$|_PWD$/i;
+const LOGIN = /:\/\/[^/\s:@]*:[^/\s@]+@/;
+/** The environment for someone else's code: without keys, but for the ones this person names. */
+export function guarded(wanted = [], from = runEnv()) {
+  const names = Object.keys(from).filter((name) => PRIVATE.test(name) || LOGIN.test(from[name]));
+  const held = names.filter((name) => !wanted.includes(name)).sort();
+  return { env: Object.fromEntries(Object.entries(from).filter(([name]) => !held.includes(name))), held };
+}
 // Global filters and templates can run programs too. Making the copy runs no project code.
 const gitEnv = () => ({ ...runEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
 
@@ -155,7 +164,7 @@ const WIDE = 300;
  * holds what is being tested: in someone's own folder another agent can change it halfway, and then the run says nothing
  * about the commit. `quiet` is a folder for the output, when it's an agent that reads it.
  */
-export async function runAll({ ran, folder, commands, say, save = () => {}, still, here = false, untracked = false, quiet, all = true }) {
+export async function runAll({ env = runEnv(), ran, folder, commands, say, save = () => {}, still, here = false, untracked = false, quiet, all = true }) {
   let passed = true;
   if (ran.length + commands.length > LIMITS.runs) throw new Refused(`One result can keep at most ${LIMITS.runs} runs.`);
   for (const command of commands) {
@@ -166,7 +175,7 @@ export async function runAll({ ran, folder, commands, say, save = () => {}, stil
     say(`Running your command: ${JSON.stringify(command)}`);
     const words = quiet && output(quiet);
     const ended = await new Promise((resolve) => {
-      const child = spawn(command, { cwd: folder, shell: true, stdio: words?.stdio ?? 'inherit', env: runEnv() });
+      const child = spawn(command, { cwd: folder, shell: true, stdio: words?.stdio ?? 'inherit', env });
       const stop = (signal) => child.kill(signal);
       const interrupt = () => stop('SIGINT');
       const terminate = () => stop('SIGTERM');

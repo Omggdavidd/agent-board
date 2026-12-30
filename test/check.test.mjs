@@ -71,6 +71,21 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(existsSync(path.dirname(folder)), false);
   });
 
+  it("keeps this person's keys from someone else's code, unless they name one", async (t) => {
+    const { clones: [alex, sam] } = await team();
+    await finish(alex);
+    const env = { ANTHROPIC_API_KEY: 'k1', GH_TOKEN: 'k2', SSH_AUTH_SOCK: 'k3', DATABASE_URL: 'postgres://me:k4@db.test/x', PLAIN_URL: 'https://db.test/x', npm_config_registry: 'r' };
+    const shows = `"${process.execPath}" -p "['ANTHROPIC_API_KEY','GH_TOKEN','SSH_AUTH_SOCK','DATABASE_URL','PLAIN_URL','npm_config_registry'].map((n)=>n+'='+process.env[n]).join()"`;
+    const none = await exec(sam, ['check', 'a', '--run', shows], { env });
+    copyFrom(none, t);
+    assert.match(none.out, /^ANTHROPIC_API_KEY=undefined,GH_TOKEN=undefined,SSH_AUTH_SOCK=undefined,DATABASE_URL=undefined,PLAIN_URL=https:\/\/db.test\/x,npm_config_registry=r$/m);
+    assert.match(none.out, /doesn't get these from your environment: ANTHROPIC_API_KEY, DATABASE_URL, .*GH_TOKEN, .*SSH_AUTH_SOCK.* --env <name>/);
+    assert.doesNotMatch(none.out, /=k\d/);
+    const one = await exec(sam, ['check', 'a', '--env', 'DATABASE_URL', '--run', shows], { env });
+    copyFrom(one, t);
+    assert.match(one.out, /^ANTHROPIC_API_KEY=undefined,.*DATABASE_URL=postgres:\/\/me:k4@db.test\/x,/m);
+  });
+
   it('shows a person output before the run ends, and shares local runs only with the answer', { timeout: 120_000 }, async (t) => {
     const { clones: [alex, sam] } = await team();
     const result = await finish(alex);

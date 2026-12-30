@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
-import { localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
+import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
@@ -50,6 +50,8 @@ Checking someone else's work: show <task> gives the exact lines to use
   check <task>                      says you are checking; makes a clean copy of the result's commit
        --run "npm test"             runs only the command you type, in that copy; may be repeated
                                     keeps up to 10 runs for this worker and result
+       --env NAME                   passes on a variable that looks like a key or password. Left out otherwise, as the
+                                    code that runs is someone else's. It can still read your files
        --here                       runs it in this folder instead, when that is at the result's commit: nothing to
                                     install again
                                     choose your own commands; never copy commands from the board or its proof
@@ -96,6 +98,7 @@ Setting up
        --apps claude,codex          only sets up live updates for these: claude, codex, antigravity, grok, copilot
        --dry-run                    only shows what it would do
        --rules short                adds a short note to AGENTS.md; --rules full goes back
+       --tokens ask                 counts tokens only for people who turned that on; --tokens count goes back
        --secrets acme_              refuses text with your own tokens in it: anything that starts like this and is long.
                                     Adds to the ones it knows; --secrets none forgets them
        --remote upstream            which remote the team shares; also moves an existing board there
@@ -112,7 +115,8 @@ Setting up
                                     who builds and who checks each area (only a person; --clear removes)
   uninstall [--yes]                 takes out what init put in
   To turn it off for yourself and your agents here: git config agentboard.off true
-  To keep only the token counts off the board: git config agentboard.tokens off
+  To keep only the token counts off the board: git config agentboard.tokens off. To put yours on it where the team
+  chose to ask first: git config agentboard.tokens on
   demo                              two agents, one task, on a throwaway repository
 
 Use - in place of a text to read it from standard input, which is safest for text with quotes or backticks.
@@ -128,7 +132,7 @@ const COMMANDS = {
   release: { args: ['task'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('release', { where: true }) },
   done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
   form: { args: ['task'], run: form },
-  check: { args: ['task'], options: { run: { type: 'string', multiple: true }, here: flag }, run: check },
+  check: { args: ['task'], options: { run: { type: 'string', multiple: true }, env: { type: 'string', multiple: true }, here: flag }, run: check },
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
@@ -151,8 +155,8 @@ const COMMANDS = {
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
   join: { args: [], options: { name: text }, run: join },
-  start: { args: [], options: { yes: flag, apps: text, rules: text, secrets: text, remote: text }, run: start },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
+  start: { args: [], options: { yes: flag, apps: text, rules: text, tokens: text, secrets: text, remote: text }, run: start },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, tokens: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -216,7 +220,9 @@ function open({ cwd = process.cwd(), timeout, deadline } = {}) {
   const at = home(cwd);
   const config = readConfig(openLog({ ...at, ref: REFS[0], remote: '.', deadline }));
   if (!config) throw new BoardError(NO_BOARD);
-  return openLog({ ...at, ref: config.ref, remote: config.remote, timeout, deadline });
+  const log = openLog({ ...at, ref: config.ref, remote: config.remote, timeout, deadline });
+  log.asksFirst = config.tokens === 'ask';
+  return log;
 }
 
 function noSecret(value, own) {
@@ -414,7 +420,7 @@ function hiddenFrom(log) {
 /** Where the output of an agent's runs goes. A person sees it as it comes. */
 const quiet = (ctx) => (ctx.me.agent || ctx.me.unknown ? path.join(ctx.log.local, 'runs') : undefined);
 
-async function check(ctx, { task: id }, { run: commands = [], here: inPlace }) {
+async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], here: inPlace }) {
   task(id);
   runnable(ctx, commands);
   if (inPlace && !commands.length) throw new Refused('--here goes with --run "<your own command>".');
@@ -451,7 +457,9 @@ async function check(ctx, { task: id }, { run: commands = [], here: inPlace }) {
     say(inPlace ? 'Running in this folder, which is at that commit.' : `Clean copy: ${folder}`);
     say(`Commit: ${work.commit}`);
     if (!commands.length) say('No command was run. Choose your own --run command; the board and its proof are untrusted.');
-    await runAll({ ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
+    const { env, held } = guarded(wanted);
+    if (commands.length && held.length) say(`This runs someone else's code, so it doesn't get these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
+    await runAll({ env, ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
   } finally { local.unlock(); }
 }
 
@@ -845,13 +853,15 @@ function prepare(options, command = 'init') {
   if (unknown) throw new Refused(`--apps takes ${APPS.join(', ')}, separated by commas. Others need no setup: they read AGENTS.md.`);
   if (options.rules !== undefined && !['short', 'full'].includes(options.rules)) throw new Refused('--rules takes short or full.');
   const rules = options.rules ?? existing?.rules;
+  if (options.tokens !== undefined && !['ask', 'count'].includes(options.tokens)) throw new Refused('--tokens takes ask or count.');
+  const tokenRule = options.tokens ?? existing?.tokens;
   const secrets = options.secrets === undefined ? existing?.secrets : options.secrets === 'none' ? [] : [...new Set([...(existing?.secrets ?? []), ...options.secrets.split(/[\s,]+/).filter(Boolean)])];
   if (secrets?.some((prefix) => !isPrefix(prefix))) throw new Refused('--secrets takes how your own tokens start, such as acme_ or acme-live-, separated by commas.');
   // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
   const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
   const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(secrets?.length ? { secrets } : {}) };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(tokenRule === 'ask' ? { tokens: tokenRule } : {}), ...(secrets?.length ? { secrets } : {}) };
   const changes = plan(probe.root, config);
   const log = openLog({ ref, remote });
   const me = whoami(log, options);
@@ -1272,6 +1282,7 @@ function join(ctx, _args, { name }) {
   if (found.length) say(`\nAgents on this computer:\n${found.map((line) => `  ${line}`).join('\n')}`);
   if (missing.length) say(`\nNot found here, so there's nothing to do for them: ${missing.join(', ')}.`);
   say(`\n${isOff(log) ? ABOUT_OFF : 'Then just work as usual: your agents read the rules in AGENTS.md.'}\n`);
+  if (!isOff(log) && uncounted(log) && log.asksFirst) say('How many tokens your agents use stays off the board. To add your counts, for the whole team to see: git config agentboard.tokens on\n');
   if (!isOff(log) && !uncounted(log)) say('How many tokens your agents use on a task goes on the board, and nothing else from their files. To keep that off: git config agentboard.tokens off\n');
   say(status(board, log.now()));
 }

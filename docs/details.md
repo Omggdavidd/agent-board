@@ -35,6 +35,8 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 
 `check <task>` copies the result's commit into a new temporary folder. Your files, branches and index stay as they are. The copy has only what's in git, so a project with dependencies needs them first: `--run "npm ci && npm test"`. To save that, `--here` runs in the checker's own folder, but only when that is at exactly the result's commit with no tracked file changed, and the board says it was done that way. If the folder changes while the test runs, the run counts as unknown. The board never suggests or runs a command it read on the board: only what the checker typed. That command runs with the checker's own rights, on code another agent wrote, just as it would after a `git pull`.
 
+That runs someone else's code with your rights, as running a pull request's tests does. So it doesn't get what looks like a key, token or password in your environment, and says which names it left out. Does an install need one? `--env NPM_TOKEN` passes it on. The code can still read your files. If your agent app has rules that block commands, they may not see a command inside `--run`: in Claude Code they didn't when we tried.
+
 If the last run failed, `confirm` is refused. The copy is deleted after `confirm` or `reject`, and one that was left behind goes at a later check.
 
 A second checker is told that someone is already on it, and may go on.
@@ -117,7 +119,7 @@ Each time an agent writes on the board, the tokens it used since its last entry 
 - When an app doesn't say which of its sessions is asking, there is a count only if just one was active in the last ten minutes. Antigravity, Goose, Kilo and OpenCode need Node 22.13 or newer.
 - The board reads those files only on your own computer, and takes nothing from them but numbers. An agent that another one started under a name of its own isn't counted as the one that started it. The numbers are what each computer reported: anyone who can write on the board can write any.
 
-**Don't want yours on the board?** `git config agentboard.tokens off`, or with `--global` for every repository on this computer. The board notices when an agent writes. If you turn it off and on again with no entry in between, what was used meanwhile still counts.
+**Don't want yours on the board?** `git config agentboard.tokens off`, or with `--global` for every repository on this computer. The board notices when an agent writes. If you turn it off and on again with no entry in between, what was used meanwhile still counts. A team can also choose to count only for people who said yes: `init --tokens ask`, and then `git config agentboard.tokens on` for whoever wants to.
 
 ## Settings
 
