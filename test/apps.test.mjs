@@ -36,6 +36,22 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.match(run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' }).hookSpecificOutput.additionalContext, /is stuck on a/);
   });
 
+  it("tell a subagent once, and leave its parent's news for the parent", async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a'], { env: claude });
+    const agy = read(sam, FILES.antigravity)['agent-board'].PreInvocation[0].command;
+    const grok = read(sam, FILES.grok).hooks.PostToolUse[0].hooks[0].command;
+    for (const [command, parent, child] of [
+      [agy, { conversationId: 'p', workspacePaths: [sam], invocationNum: 0 }, { conversationId: 'c', rootConversationId: 'p', workspacePaths: [sam], invocationNum: 0 }],
+      [grok, { hookEventName: 'PostToolUse', sessionId: 'g', cwd: sam }, { hookEventName: 'PostToolUse', sessionId: 'g', agentId: 'sub-1', cwd: sam }],
+    ]) {
+      assert.ok(run(sam, command, child));
+      assert.equal(run(sam, command, child), null);
+      assert.ok(run(sam, command, parent));
+      assert.equal(run(sam, command, parent), null);
+    }
+  });
+
   it("don't use up their own news when they run Claude's hook as well", async () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'a'], { env: claude });

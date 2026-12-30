@@ -26,7 +26,7 @@ async function onGitHub(...init) {
   }
   const bin = path.join(made.dir, 'bin');
   mkdirSync(bin);
-  writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/asked"\n[ -f "${bin}/fails" ] && { cat "${bin}/fails" >&2; exit 1; }\ncat "${bin}/rows"\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/asked"\n[ -f "${bin}/fails" ] && { cat "${bin}/fails" >&2; exit 1; }\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n'\ncat "${bin}/rows"\n`, { mode: 0o755 });
   writeFileSync(path.join(bin, 'rows'), '[]');
   const env = { PATH: `${bin}:${bare.PATH}` };
   const [alex, sam] = made.clones;
@@ -108,6 +108,40 @@ describe('on GitHub', { concurrency: 4 }, () => {
     assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], [[ids[0], 'alex-gh']]);
   });
 
+  it("reads GitHub's record page by page, and goes on where it stopped", async () => {
+    const { bin, order, clones: [alex] } = await onGitHub();
+    const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
+    const add = (n) => { for (let i = 0; i < n; i += 1) log.append(() => ({ type: 'finding', who: { person: 'Alex' }, name: `f-${i}`, state: 'untested', text: 'x' })); };
+    // GitHub's own way: newest first, and a cursor in a header. This one gives three at a time.
+    writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
+const fs = require('fs');
+const all = JSON.parse(fs.readFileSync('${bin}/rows'));
+const from = Number(/after=(\\d+)/.exec(process.argv.at(-1))?.[1] ?? all.length);
+fs.appendFileSync('${bin}/asked', from + '\\n');
+if (fs.existsSync('${bin}/stop') && from <= Number(fs.readFileSync('${bin}/stop'))) { console.error('gh: HTTP 502'); process.exit(1); }
+const page = all.slice(Math.max(0, from - 3), from).reverse();
+const link = from > 3 ? 'Link: <https://evil.test/x?ref=a&after=' + (from - 3) + '>; rel="next"\\r\\n' : '';
+process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(page));
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    const look = (stop) => {
+      const ids = order();
+      writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: ids[i - 1] ?? '0'.repeat(40), after, actor: { login: 'alex-gh' } }))));
+      writeFileSync(path.join(bin, 'stop'), String(stop));
+      writeFileSync(path.join(bin, 'asked'), '');
+      const { logins, why } = pushers(log, ids.at(-1), { again: true });
+      return [logins.size, !!why, readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').map(Number)];
+    };
+    add(9); // ten entries with the first
+    assert.deepEqual(look(4), [6, true, [10, 7, 4, 4]], 'stopped halfway');
+    assert.deepEqual(look(0), [10, false, [10, 4, 1]], 'only what was missing');
+    add(5);
+    assert.deepEqual(look(12), [13, true, [15, 12, 12]], 'stopped among the new ones');
+    assert.deepEqual(look(0), [15, false, [15, 12, 9]], 'and none of those are lost');
+    add(1);
+    assert.deepEqual(look(0), [16, false, [16, 13]]);
+  });
+
   it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
     const { env, bin, record, clones: [alex] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env });
@@ -119,7 +153,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     writeFileSync(path.join(bin, 'fails'), 'gh: Server Error (HTTP 502)');
     assert.match((await exec(alex, ['accounts'], { env })).err, /gh said: gh: Server Error \(HTTP 502\)/, 'asked again, and says what went wrong');
     record(['alex-gh']);
-    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ -f "${bin}/once" ]; then cat "${bin}/rows"; else touch "${bin}/once"; exit 1; fi\n`, { mode: 0o755 });
+    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ -f "${bin}/once" ]; then printf 'HTTP/2.0 200 OK\\r\\n\\r\\n'; cat "${bin}/rows"; else touch "${bin}/once"; exit 1; fi\n`, { mode: 0o755 });
     assert.match((await exec(alex, ['accounts'], { env })).out, /^Alex: @alex-gh \(2\)/, 'one bad answer is tried again');
   });
 

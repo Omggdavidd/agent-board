@@ -348,8 +348,13 @@ function init(options) {
   // The board first: if the remote says no, the repository is left as it was.
   if (old && !same) {
     move(from, log, old);
-    // The page comes with an entry, and the ones that moved have none.
-    if (ref === REFS[1]) log.append(() => ({ type: 'settings', who: me, settings: {} }));
+    // The page comes with an entry, and the ones that moved may have none. The move is done, so this mustn't stop the
+    // new place from being written down: the next entry brings the page.
+    try {
+      if (ref === REFS[1]) log.append(() => ({ type: 'settings', who: me, settings: {} }));
+    } catch {
+      say('The board moved. Its page comes with the next entry.');
+    }
   }
   else if (!tip && options.restore && log.deleted()) log.restore(log.deleted());
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.

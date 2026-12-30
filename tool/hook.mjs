@@ -18,17 +18,17 @@ const APPS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Ant
 function moment(app, input) {
   const event = input.hook_event_name ?? input.hookEventName;
   const text = (value) => (typeof value === 'string' && value ? value : null);
-  if (app === 'grok') return event === 'PostToolUse' ? { event, session: text(input.sessionId), sub: !!input.agentId } : null;
+  if (app === 'grok') return event === 'PostToolUse' ? { event, session: text(input.sessionId), sub: text(input.agentId) } : null;
   if (app === 'antigravity') {
     const session = text(input.conversationId);
-    return Number.isInteger(input.invocationNum) ? { cwd: text(input.workspacePaths?.[0]), session, sub: !!input.rootConversationId && input.rootConversationId !== session } : null;
+    return Number.isInteger(input.invocationNum) ? { cwd: text(input.workspacePaths?.[0]), session, sub: input.rootConversationId && input.rootConversationId !== session ? 'child' : null } : null;
   }
   if (app === 'copilot') return { start: true, session: text(input.sessionId) };
   if (event !== 'SessionStart' && event !== 'UserPromptSubmit') return null;
   // Grok and Copilot read Claude's file too, and ignore what it says. They have their own file, so say nothing here:
   // counting this as told would lose the news.
   if (app === 'claude' && ('hookEventName' in input || (process.env.COPILOT_CLI && 'timestamp' in input && !input.transcript_path))) return null;
-  return { event, start: event === 'SessionStart', session: text(input.session_id), sub: !!input.agent_id };
+  return { event, start: event === 'SessionStart', session: text(input.session_id), sub: text(input.agent_id) };
 }
 
 /** The same words, the way each app wants them. */
@@ -67,14 +67,16 @@ export function hook(open, { app, input = readInput() }) {
   const board = log.read(tip);
   const last = board.events.at(-1)?.id ?? null;
   const seen = log.recall('seen') ?? {};
-  const key = session ?? 'none';
-  const from = seen[key]?.id;
+  // A subagent starts from what its parent knows, then keeps its own place: it must neither use up the news meant for the
+  // parent, nor hear the same thing at every step.
+  const parent = session ?? 'none';
+  const key = at.sub ? `${parent}/${at.sub}` : parent;
+  const from = (seen[key] ?? seen[parent])?.id;
   const known = from && board.events.some((entry) => entry.id === from);
   const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });
-  // A subagent shares its parent's session, so it must not use up the news meant for the parent.
+  log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded } }));
   if (!at.sub) {
-    log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded } }));
     // What didn't fit has to stay unread, or nobody would ever see it.
     const unread = log.recall('unread') ?? {};
     const mine = `me:${label(me)}`;

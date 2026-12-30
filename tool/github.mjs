@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { clean, label } from './rules.mjs';
 
 const AGAIN = 15_000; // after a try that failed or came back incomplete
-const PAGES = 10; // of 100 pushes each
+const PAGES = 60; // of 100 pushes each; the time runs out first
 
 /** Where this remote is on github.com, or null when it's somewhere else. */
 export function place(log) {
@@ -43,9 +43,15 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   const age = Date.now() - (saved.at ?? 0);
   if (saved.tip === tip || (!again && saved.tried === tip && age >= 0 && age < AGAIN)) return { logins, why: saved.why ?? null };
   let why = null;
+  let { whole = false, next = null } = saved;
+  // The newest pushes come first. A clone that has read them all, or got part of the way down, has only the new ones to
+  // read at the top, and then goes on from where it stopped.
+  let top = whole || !!next;
+  let cursor = null;
   const until = Date.now() + ms;
-  for (let page = 1; page <= PAGES; page += 1) {
-    const address = `repos/${at.path}/activity?ref=${encodeURIComponent(log.ref)}&per_page=100&page=${page}`;
+  const read = new Map(logins);
+  for (let page = 0; page < PAGES; page += 1) {
+    const address = `repos/${at.path}/activity?ref=${encodeURIComponent(log.ref)}&per_page=100${cursor ? `&after=${cursor}` : ''}`;
     let got = ask(address, until - Date.now());
     if (got.passing) got = ask(address, until - Date.now()); // one bad answer in a while is normal
     if (!got.rows) {
@@ -58,28 +64,39 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
       if (!before.has(row?.after) || typeof login !== 'string' || !/^[\w.-]+(?:\[bot\])?$/.test(login)) continue;
       const parent = before.get(row.after);
       if (parent === null ? !/^0+$/.test(row.before ?? '') : row.before !== parent) continue;
-      if (!logins.has(row.after)) news += 1;
-      logins.set(row.after, login);
+      if (!read.has(row.after)) news += 1;
+      read.set(row.after, login);
     }
-    // The newest come first, so a page with nothing new means the rest is known.
-    if (got.rows.length < 100 || news === 0) break;
+    cursor = got.next;
+    if (top && (news === 0 || !cursor)) {
+      top = false;
+      cursor = whole ? null : next;
+    }
+    if (!top) next = cursor;
+    if (!cursor) {
+      whole = true;
+      break;
+    }
   }
-  const complete = !why && logins.has(tip);
-  log.remember('pushers', { at: Date.now(), tried: tip, tip: complete ? tip : null, why, logins: Object.fromEntries(logins) });
-  return { logins, why };
+  // Stopped among the new ones: keep none of them, or the next look would take the gap below for something it had read.
+  const kept = top ? logins : read;
+  log.remember('pushers', { at: Date.now(), tried: tip, tip: whole && !top && !why && read.has(tip) ? tip : null, whole, next, why, logins: Object.fromEntries(kept) });
+  return { logins: read, why };
 }
 
 function ask(address, ms) {
   if (ms <= 0) return { why: 'GitHub took too long' };
-  const done = spawnSync('gh', ['api', '--hostname', 'github.com', address], { encoding: 'utf8', timeout: ms, maxBuffer: 1 << 26, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' } });
+  const done = spawnSync('gh', ['api', '--include', '--hostname', 'github.com', address], { encoding: 'utf8', timeout: ms, maxBuffer: 1 << 26, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' } });
   if (done.error?.code === 'ENOENT') return { why: "the GitHub CLI (gh) isn't installed" };
   if (done.error) return { why: 'GitHub took too long' };
   if (/auth login|HTTP 401/i.test(done.stderr)) return { why: "gh isn't signed in: gh auth login" };
   if (/HTTP 404/.test(done.stderr)) return { why: "gh is signed in as an account that can't see this repository" };
   if (done.status !== 0) return { passing: true, why: `gh said: ${clean(done.stderr.trim().split('\n').at(-1), 160) || `nothing, and stopped with ${done.status ?? done.signal}`}` };
+  const [, head = '', body = ''] = /^([\s\S]*?)\r?\n\r?\n([\s\S]*)$/.exec(done.stdout) ?? [];
   try {
-    const rows = JSON.parse(done.stdout);
-    if (Array.isArray(rows)) return { rows };
+    const rows = JSON.parse(body);
+    // GitHub gives the address of the next page. Only its cursor is used, so an answer can't send us anywhere else.
+    if (Array.isArray(rows)) return { rows, next: /^link:.*[?&]after=([\w%=.-]+)[^>]*>;\s*rel="next"/im.exec(head)?.[1] ?? null };
   } catch {
     // Said below.
   }
