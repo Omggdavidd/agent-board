@@ -29,7 +29,7 @@ const staging = (log, paths) => new Map([...log.git(['ls-files', '--stage', '--f
  * staging area had. A file is ours to commit only while all of that still holds. Looking at the text can't tell: a person may have added
  * to it, and an older version or another option may have written it.
  */
-const notes = (log) => path.join(log.local, `wrote-${createHash('sha256').update(log.root).digest('hex').slice(0, 12)}.json`);
+const notes = (log) => path.join(log.git(['rev-parse', '--absolute-git-dir']).out.trim(), 'agent-board', 'wrote.json'); // each worktree has its own
 function wrote(log) {
   try {
     return new Map(Object.entries(JSON.parse(readFileSync(notes(log), 'utf8'))));
@@ -56,6 +56,7 @@ export function uncommitted(log, paths) {
   const ours = [];
   const theirs = [];
   for (const { file, staged, loose } of found) {
+    if (staged === ' ' && !base.has(file) && now(log.root, file) === null) continue; // never committed, and gone again
     const note = last.get(file);
     // Staged one way and left another way is two versions, and a commit would lose one. Fine when both are the board's.
     const twice = (staged !== ' ' && loose !== ' ' && staged !== '?') || found.filter((row) => row.file === file).length > 1;
@@ -77,14 +78,16 @@ export function note(log, changes) {
     if (theirs.some((one) => one.file === file)) next.delete(file);
     else next.set(file, { now: text === null ? null : print(text), base: base.get(file) ?? null, staged: staged.get(file) ?? null });
   }
-  mkdirSync(log.local, { recursive: true });
+  mkdirSync(path.dirname(notes(log)), { recursive: true });
   writeFileSync(notes(log), JSON.stringify(Object.fromEntries(next)));
 }
+/** All that the question was about, to see afterwards if any of it changed while someone was reading. */
+export const picture = (log, files) => JSON.stringify([log.git(['symbolic-ref', '--quiet', 'HEAD'], { allow: true }).out, log.git(['rev-parse', '--verify', '--quiet', 'HEAD'], { allow: true }).out, rows(log, files), files.map((file) => now(log.root, file))]);
 /** What the board noted, whether or not this version still has such a file. */
 export const noted = (log) => [...wrote(log).keys()];
 
 /** An address without how to get there: a clone may read over https and push over ssh. */
-const repository = (url) => url.trim().replace(/^[a-z+]+:\/\/[^/]*\//i, '').replace(/^[^/:]+:(?!\\)/, '').replace(/^\/+|\/+$/g, '').replace(/\.git$/, '').toLowerCase();
+const repository = (url) => url.trim().replace(/^file:\/\//i, '').replace(/^ssh:\/\/(?:[^/@]*@)?([^/:]*)(?::\d+)?\//i, '$1/').replace(/^[a-z+]+:\/\/(?:[^/@]*@)?([^/]*)\//i, '$1/').replace(/^(?:[^/@:]*@)?([^/:]{2,}):/, '$1/').replace(/^\/+|\/+$/g, '').replace(/\.git$/, '').toLowerCase();
 
 /** Where this branch goes, and what would go along with it. Refuses whatever would end halfway. */
 export function look(log, remote) {
@@ -96,8 +99,10 @@ export function look(log, remote) {
 
   const addresses = (...more) => ask('remote', 'get-url', '--all', ...more, remote).split('\n').filter(Boolean);
   const [reads] = addresses();
-  const other = addresses('--push').find((url) => repository(url) !== repository(reads));
-  if (other) throw new BoardError(`This clone reads ${remote} from one repository and pushes it to another: ${withoutLogin(other)}. The board has to be on the one everybody reads. Look at: git remote -v`);
+  const other = addresses('--push').find((url) => repository(url) !== repository(reads)) ?? null;
+  // Some hosts have quite different addresses for one repository. The same branches at the same commits say it's one.
+  const holds = (address) => log.git(['ls-remote', address], { allow: true }).out;
+  if (other && (!holds(other) || holds(other) !== holds(reads))) throw new BoardError(`This clone reads ${remote} from one repository and pushes it to another: ${withoutLogin(other)}. The board has to be on the one everybody reads. Look at: git remote -v`);
 
   const tracked = ask('rev-parse', '--symbolic-full-name', '@{upstream}').startsWith(`refs/remotes/${remote}/`);
   const to = tracked ? log.config(`branch.${branch}.merge`)?.replace(/^refs\/heads\//, '') ?? branch : branch;
@@ -120,7 +125,7 @@ export function look(log, remote) {
     ({ have, ahead } = count());
   }
   // An empty remote has no main branch yet, and takes the first one it's given.
-  return { branch, to, there, ahead, tracked, main, isMain: !heads.size || main === to };
+  return { branch, to, there, ahead, tracked, main, other: other && withoutLogin(other), isMain: !heads.size || main === to };
 }
 
 /** As the person would do it themselves: their own git hooks, signing and sign-in. A question git has goes to their terminal. */
@@ -142,12 +147,18 @@ function own(root, args, hide = false) {
   }
 }
 
-/** Commits these files and nothing else, whatever else is staged. A commit that's refused leaves nothing staged. */
+/**
+ * Commits these files and nothing else, whatever else is staged. A commit that's refused leaves nothing staged. One of
+ * the project's own checks may have rewritten files before it said no: ours go back to how they were.
+ */
 export function commit(log, files, message) {
   const named = (list) => list.map((file) => `:(top,literal)${file}`);
   const paths = named(files);
   const fresh = rows(log, files).filter(({ staged }) => staged === '?').map(({ file }) => file);
+  const were = files.filter((file) => file.startsWith(`${FOLDER}/`) || fresh.includes(file)).map((file) => path.join(log.root, file)).filter((full) => lstatSync(full, { throwIfNoEntry: false })?.isFile()).map((full) => [full, readFileSync(full)]);
   if ((!fresh.length || own(log.root, ['add', '--intent-to-add', '--', ...named(fresh)])) && own(log.root, ['commit', '--quiet', '-m', message, '--', ...paths])) return;
+  if (fresh.length) log.git(['reset', '--quiet', '--', ...named(fresh)], { allow: true });
+  for (const [full, data] of were) if (!readFileSync(full).equals(data)) writeFileSync(full, data);
   throw new BoardError(`The commit didn't go through; git says why above. The board is started and its files are here, but nobody else has those yet. If it was one of your project's own checks, tell it to skip ${FOLDER}/. Then run this again: it goes on from here.`);
 }
 
@@ -164,7 +175,7 @@ export function push(log, remote, { to, tracked }) {
 }
 
 /** What the person is asked to agree to, in full, before anything is written or sent. */
-export function proposal({ root, at, branch, to, ahead, isMain, main }, { changes, earlier, board }) {
+export function proposal({ root, at, branch, to, ahead, isMain, main, other }, { changes, earlier, board }) {
   const inFolder = changes.filter(({ file }) => file.startsWith(`${FOLDER}/`)).length;
   const others = changes.filter(({ file }) => !file.startsWith(`${FOLDER}/`)).map(({ file, how }) => (how === 'new' ? file : `${file} (${how === 'add to' ? 'adds to yours' : how})`));
   const lines = [
@@ -172,7 +183,7 @@ export function proposal({ root, at, branch, to, ahead, isMain, main }, { change
     ...(others.length ? [`write ${others.join(', ')}`] : []),
     ...(board ? [board] : []),
     ...(changes.length || earlier.length ? [`commit ${[...(changes.length ? ['those files'] : []), ...(earlier.length ? [`what the board wrote here earlier (${earlier.length > 8 ? many(earlier.length, 'file') : list(earlier)})`] : [])].join(' and ')} on ${branch}, and nothing else`] : []),
-    `push ${branch} to ${at}${to === branch ? '' : `, as ${to}`}${ahead ? `, with ${many(ahead, 'commit')} of yours that ${ahead === 1 ? "isn't" : "aren't"} there yet` : ''}`,
+    `push ${branch} to ${at}${to === branch ? '' : `, as ${to}`}${ahead ? `, with ${many(ahead, 'commit')} of yours that ${ahead === 1 ? "isn't" : "aren't"} there yet` : ''}${other ? `. This clone pushes to ${other}` : ''}`,
   ];
   return `In ${root}, this will:\n${lines.map((line) => `  - ${line}`).join('\n')}\n\nEveryone who can read that repository can read the board, and entries stay for good.${isMain ? '' : `\nYou're on ${branch}, not ${main}: teammates get it once you merge that.`}`;
 }

@@ -256,11 +256,14 @@ const from = (name) => [path.join(HERE, name), ...(isHome() ? [path.join(HERE, '
 /** What makes up this version. A copy in a project goes by its own list: whatever else lies beside it is someone else's. */
 const sources = () => (existsSync(path.join(HERE, 'board.json')) ? written(HERE).filter(from) : [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])]);
 
+/** Git on Windows often gives a clone other line ends. That's no difference. */
+const alike = (one, other) => one === other || one.replaceAll('\r\n', '\n') === other.replaceAll('\r\n', '\n');
+
 /** The files `init` would write, as { file, full, text, how }. Reads only. */
 export function plan(root, settings) {
   const changes = [];
   const want = (file, full, before, text) => {
-    if (text !== before) changes.push({ file, full, text, how: before === '' ? 'new' : before.includes(OPEN) ? 'update' : 'add to' });
+    if (!alike(text, before)) changes.push({ file, full, text, how: before === '' ? 'new' : before.includes(OPEN) ? 'update' : 'add to' });
   };
   const target = ownFolder(root);
   const names = sources();
@@ -269,8 +272,8 @@ export function plan(root, settings) {
     const full = path.join(target, name);
     const text = readFileSync(from(name), 'utf8');
     const before = existsSync(full) ? readFileSync(full, 'utf8') : '';
-    if (lexists(full) && text !== before && !ours.includes(name)) throw new BoardError(`${FOLDER}/${name} is already there, and the board didn't put it there. Nothing was changed. Move or rename it, then try again.`);
-    if (text !== before) changes.push({ file: `${FOLDER}/${name}`, full, text, how: before ? 'update' : 'new' });
+    if (lexists(full) && !alike(text, before) && !ours.includes(name)) throw new BoardError(`${FOLDER}/${name} is already there, and the board didn't put it there. Nothing was changed. Move or rename it, then try again.`);
+    if (!alike(text, before)) changes.push({ file: `${FOLDER}/${name}`, full, text, how: before ? 'update' : 'new' });
   }
   // What an older version put here and this one no longer has.
   for (const name of ours) {
@@ -318,8 +321,11 @@ export function asGit(root, full) {
   };
   return path.relative(realpathSync.native(root), real(full)).split(path.sep).join('/');
 }
-/** The files outside our folder that the board writes to. AGENTS.md, or what it links to, is the last one. */
-export const shared = (root) => [...new Set(FILES.map((file) => asGit(root, inside(root, file))))];
+/** The files outside our folder that the board writes to, and any link that leads there. AGENTS.md, or what it links to, is the last one. */
+export const shared = (root) => {
+  const links = FILES.filter((file) => lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isSymbolicLink());
+  return [...new Set([...links, ...FILES.map((file) => asGit(root, inside(root, file)))])];
+};
 /** The files in our folder that this version puts there, and with `old` those the installed one says it wrote. */
 export const inOurs = (root, old = false) => [...new Set([...(old ? written(ownFolder(root)) : []), ...sources(), 'board.json'])].map((name) => `${FOLDER}/${name}`);
 

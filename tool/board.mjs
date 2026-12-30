@@ -18,7 +18,7 @@ import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
-import { commit, committed, dirty, look, note, noted, proposal, push, uncommitted } from './start.mjs';
+import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
@@ -899,6 +899,8 @@ function init(options) {
 }
 
 /** From nothing to a board the whole team has: looks first, asks once, then does all that `init` leaves to the person. */
+const several = (files) => (files.length > 4 ? `${files.slice(0, 3).join(', ')} and ${files.length - 3} more` : files.join(' and '));
+
 async function start(options) {
   const probe = openLog({ ref: REFS[0], remote: '.' });
   if (isOff(probe)) throw new BoardError(ABOUT_OFF);
@@ -918,7 +920,7 @@ async function start(options) {
   // The commit takes a file whole. One that somebody else changed isn't ours to send, or to write over. A new file of
   // theirs in our folder just stays where it is.
   const mixed = theirs.filter(({ file, known }) => known || mine.includes(file)).map(({ file }) => file);
-  if (mixed.length) throw new BoardError(`${mixed.join(' and ')} ${mixed.length === 1 ? 'has' : 'have'} changes that aren't committed and that the board didn't make. Commit or undo those first, then run this again.`);
+  if (mixed.length) throw new BoardError(`${several(mixed)} ${mixed.length === 1 ? 'has' : 'have'} changes that aren't committed and that the board didn't make. Commit or undo those first, then run this again.`);
   const git = look(log, remote);
   const at = place(log)?.web ?? shareable(log.config(`remote.${remote}.url`) ?? '') ?? remote;
   const earlier = ours.filter((file) => !changes.some((change) => asGit(root, change.full) === file));
@@ -931,15 +933,18 @@ async function start(options) {
       // An agent can answer a question on a terminal too, and this one is for the person.
       const person = process.stdin.isTTY && process.stdout.isTTY && !found.me.agent && !found.me.unknown;
       if (!person) return say('\nNothing was changed. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
+      const before = picture(log, mine);
       if (!(await agreed('\nGo ahead? [y/N] '))) return say('Nothing was changed.');
+      if (picture(log, mine) !== before) throw new BoardError('Something here changed while the question was open, so nothing was done. Run this again to see what it would do now.');
     }
     carryOut(found);
     const had = committed(log, [`${FOLDER}/board.json`]).size;
     const files = uncommitted(log, [FOLDER, ...others]).ours;
     if (files.length) commit(log, files, `${had ? 'Update' : 'Add'} the agent board`);
     const there = committed(log, needed);
-    const missing = needed.filter((file) => !there.has(file));
-    if (missing.length) throw new BoardError(`${missing.join(' and ')} ${missing.length === 1 ? "isn't" : "aren't"} in the last commit, so nothing was pushed. Add and commit ${missing.length === 1 ? 'it' : 'them'} yourself, then run this again.`);
+    const open = new Set(dirty(log, [...new Set([...needed, ...changes.map((change) => asGit(root, change.full))])]));
+    const missing = [...new Set([...needed.filter((file) => !there.has(file)), ...open])];
+    if (missing.length) throw new BoardError(`${several(missing)} ${missing.length === 1 ? "isn't" : "aren't"} in the last commit as the board needs ${missing.length === 1 ? 'it' : 'them'}, so nothing was pushed. Add and commit ${missing.length === 1 ? 'it' : 'them'} yourself, then run this again.`);
     push(log, remote, git);
     say(`\nDone. The board is on ${at}, and so are the files your team needs.`);
   } else say(`The board is already set up here, and ${at} has all of it.`);

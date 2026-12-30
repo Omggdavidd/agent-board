@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -433,5 +433,76 @@ describe('start, and what is yours', () => {
     const got = spawnSync(process.execPath, [BOARD, 'start', '--yes'], { cwd: alex, env: bare, stdio: 'ignore' });
     assert.equal(got.status, 0);
     assert.ok(Date.now() - started < 15_000);
+  });
+
+  it('keeps what someone writes while the question is open', { skip: process.platform === 'win32' || spawnSync('python3', ['--version']).status !== 0 }, () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, 'AGENTS.md', 'rules\n');
+    save(alex, 'rules');
+    git(alex, 'push', '-q', 'origin', 'HEAD:main');
+    const before = git(remote, 'for-each-ref');
+    // A real terminal, because that's the only place where it asks.
+    const terminal = `import os, pty, sys, select, time
+pid, fd = pty.fork()
+if pid == 0: os.execvp(sys.argv[1], sys.argv[1:4])
+out = b''; sent = False; end = time.time() + 40
+while time.time() < end:
+    if select.select([fd], [], [], .5)[0]:
+        try: data = os.read(fd, 4096)
+        except OSError: break
+        if not data: break
+        out += data
+    if b'[y/N]' in out and not sent:
+        open('AGENTS.md', 'a').write('typed meanwhile\\n'); os.write(fd, b'y\\n'); sent = True
+sys.stdout.buffer.write(out); sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))`;
+    const { status, stdout } = spawnSync('python3', ['-c', terminal, process.execPath, BOARD, 'start'], { cwd: alex, env: bare, encoding: 'utf8' });
+    assert.notEqual(status, 0, stdout);
+    assert.match(stdout, /changed while the question was open, so nothing was done/);
+    assert.equal(readFileSync(at(alex, 'AGENTS.md'), 'utf8'), 'rules\ntyped meanwhile\n');
+    assert.equal(git(remote, 'for-each-ref'), before);
+  });
+
+  it('goes on after a check that rewrote the files and then said no', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, '.git/hooks/pre-commit', '#!/bin/sh\nfor f in .agent-board/board.json .claude/settings.json AGENTS.md; do echo >> $f; done\nexit 1\n');
+    chmodSync(at(alex, '.git/hooks/pre-commit'), 0o755);
+    await no(alex, /commit didn't go through/);
+    await no(alex, /commit didn't go through/);
+    assert.equal(git(alex, 'diff', '--cached', '--name-only'), '');
+    rmSync(at(alex, '.agent-board'), { recursive: true });
+    allow(alex);
+    assert.match(await yes(alex), /Done\./);
+    assert.equal(git(alex, 'status', '--porcelain'), '');
+  });
+
+  it('has nothing to do in a clone with other line ends', async () => {
+    const { dir, remote, clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    git(dir, 'clone', '-q', '-c', 'core.autocrlf=true', remote, 'windows');
+    const windows = at(dir, 'windows');
+    assert.match(readFileSync(at(windows, 'AGENTS.md'), 'utf8'), /\r\n/);
+    assert.match(await yes(windows), /already set up here/);
+    assert.equal(git(windows, 'status', '--porcelain'), '');
+  });
+
+  it('names the address pushes go to when it looks like another repository but holds the same', async () => {
+    const { dir, remote, clones: [alex] } = repo({ people: ['Alex'] });
+    symlinkSync(remote, at(dir, 'other-name.git'));
+    git(alex, 'config', 'remote.origin.pushurl', at(dir, 'other-name.git'));
+    assert.match(await yes(alex), /This clone pushes to .*other-name\.git[^]*Done\./);
+  });
+
+  it('goes on in a folder that was renamed, and does not call a link of yours done', async () => {
+    const { dir, clones: [alex] } = repo({ people: ['Alex'] });
+    refuse(alex);
+    await no(alex, /commit didn't go through/);
+    allow(alex);
+    renameSync(alex, at(dir, 'renamed'));
+    assert.match(await yes(at(dir, 'renamed')), /Done\./);
+    const { clones: [sam] } = repo({ people: ['Sam'] });
+    put(sam, 'CLAUDE.md', 'rules\n');
+    save(sam, 'rules');
+    symlinkSync('CLAUDE.md', at(sam, 'AGENTS.md'));
+    await no(sam, /AGENTS\.md has changes that aren't committed/);
   });
 });
