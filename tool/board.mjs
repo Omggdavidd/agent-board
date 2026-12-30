@@ -49,6 +49,7 @@ Setting up
   init                              adds the board to this repository, or updates it to this version
        --apps claude,codex          only sets up live updates for these: claude, codex, antigravity, grok, copilot
        --dry-run                    only shows what it would do
+       --rules short                adds two lines to AGENTS.md instead of twelve; --rules full goes back
        --remote upstream            which remote the team shares; also moves an existing board there
        --branch                     keeps it on a branch called agent-board. On GitHub that gives your team a page to
                                     open, and a record of who pushed what. A new board on GitHub starts this way
@@ -84,7 +85,7 @@ const COMMANDS = {
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
   join: { args: [], options: { name: text }, run: join },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, remote: text, restore: flag, fresh: flag }, run: init },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -114,7 +115,7 @@ function readConfig(log) {
   if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
   const mine = log.config('agentboard.remote');
   if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
-  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
+  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
@@ -314,11 +315,13 @@ function init(options) {
   const apps = options.apps === undefined ? existing?.apps : options.apps.toLowerCase().split(/[\s,]+/).filter(Boolean);
   const unknown = apps?.find((app) => !APPS.includes(app));
   if (unknown) throw new Refused(`--apps takes ${APPS.join(', ')}, separated by commas. Others need no setup: they read AGENTS.md.`);
+  if (options.rules !== undefined && !['short', 'full'].includes(options.rules)) throw new Refused('--rules takes short or full.');
+  const rules = options.rules ?? existing?.rules;
   // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
   const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
   const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}) };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}) };
   const changes = plan(probe.root, config);
   const dry = options['dry-run'];
   const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;

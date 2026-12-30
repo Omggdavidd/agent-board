@@ -329,8 +329,13 @@ describe('a log someone wrote by hand', () => {
 });
 
 describe('text from other agents', () => {
+  it('takes colours out of pasted test output, whole', () => {
+    assert.equal(clean('\u001b[32m✔ works \u001b[90m(0.2ms)\u001b[39m\u001b[39m [1] ok'), '✔ works (0.2ms) [1] ok');
+  });
+
   it('loses terminal escapes and hidden characters, and is cut to length', () => {
-    assert.equal(clean('a\u001b[2Jb\u0007'), 'a [2Jb');
+    assert.equal(clean('a\u001b[2Jb\u0007'), 'ab');
+    assert.ok(!clean('\u001b\u001b[0m[2J').includes('\u001b'), 'taking one out must not leave another');
     assert.equal(clean('safe\u202egnp.exe\u200b'), 'safegnp.exe');
     assert.equal(clean('hi\u{e0041}\u{e0042}'), 'hi');
     assert.equal(clean('fine\u{e0101}\u{e0142}\ufe01\u3164'), 'fine');

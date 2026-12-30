@@ -311,6 +311,19 @@ describe('init', { concurrency: 4 }, () => {
     assert.equal(git(remote, 'ls-tree', '--name-only', 'agent-board'), 'README.md\nvercel.json', 'and the page is there at once');
   });
 
+  it('can keep its rules short, remembers that, and goes back when asked', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    await exec(alex, ['init', '--rules', 'short']);
+    const short = read(alex, 'AGENTS.md');
+    assert.ok(short.length < 450, String(short.length));
+    assert.match(short, /board\.mjs claim <task-name>/);
+    await exec(alex, ['init']);
+    assert.equal(read(alex, 'AGENTS.md'), short);
+    await exec(alex, ['init', '--rules', 'full']);
+    assert.match(read(alex, 'AGENTS.md'), /When it works/);
+    assert.equal(read(alex, 'AGENTS.md').match(/agent-board:start/g).length, 1);
+  });
+
   it('works alone, with no remote', async () => {
     const { clones: [alex] } = repo({ people: ['Alex'] });
     git(alex, 'remote', 'remove', 'origin');

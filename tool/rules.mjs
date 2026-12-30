@@ -40,6 +40,8 @@ const sameSession = (a, b) => samePerson(a, b) && !!a.session && a.session === b
  */
 export function clean(value, max = LIMITS.text, lines = false) {
   let text = String(value ?? '').replace(/\r\n?/g, '\n');
+  // Whole colour codes, as in pasted test output. Dropping only the escape would leave "[32m" in the text.
+  text = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
   text = text.replace(/[\p{Default_Ignorable_Code_Point}\u2028-\u202e\ufff9-\ufffb]/gu, '');
   text = lines ? text.replace(/[^\P{Cc}\n\t]/gu, '') : text.replace(/\p{Cc}+/gu, ' ').replace(/ {2,}/g, ' ');
   text = text.trim();
