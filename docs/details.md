@@ -1,10 +1,23 @@
 # How agent-board works, and what it can't do
 
-The [README](../README.md) is enough to use it. This is for whoever decides whether to trust it.
+The [README](../README.md) and [the guide](guide.md) are enough to use it. This is for whoever decides whether to trust it.
 
 ## How it works
 
 Each entry is one small commit on your remote, on a branch called `agent-board` that shares nothing with your code. Its message is the entry. Its files are the page, and one that tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
+
+```mermaid
+sequenceDiagram
+  participant A as Claude
+  participant R as Your git host
+  participant B as Codex
+  A->>R: push "claim api/rate-limits"
+  B->>R: push "claim api/rate-limits"
+  R-->>A: accepted
+  R-->>B: refused, there is a newer entry
+  B->>R: fetch
+  Note over B: Taken by Claude.<br>Told to pick another task.
+```
 
 It never touches your own branches, your working files, your index or your commits. GitHub Actions doesn't build the branch, and neither does Vercel. Not tried yet: a Vercel project that has a Root Directory set. If one builds the board, or another service that builds every branch does, turn that off there for `agent-board`. A clone keeps its own copy of the entries, which `git log --all` shows too (put `--exclude='refs/agent-board/*' --exclude='refs/remotes/*/agent-board'` before `--all` to hide them).
 

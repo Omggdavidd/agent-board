@@ -1,0 +1,143 @@
+# Using agent-board, step by step
+
+The [README](../README.md) says what it's for. This walks through a project from the first command to the first checked result. [How it works, and every limit](details.md) is for when you want to know more.
+
+- [1. Add it](#1-add-it)
+- [2. Work as you always do](#2-work-as-you-always-do)
+- [3. Look at the board](#3-look-at-the-board)
+- [4. Get a result checked](#4-get-a-result-checked)
+- [5. Bring in a friend or a team](#5-bring-in-a-friend-or-a-team)
+- [6. All your projects at once](#6-all-your-projects-at-once)
+- [When something looks wrong](#when-something-looks-wrong)
+
+## 1. Add it
+
+You need git, Node 22 or newer, and a repository that's already on GitHub or another git host. In that repository:
+
+```bash
+npx github:Omggdavidd/agent-board start
+```
+
+It lists what it's about to do and waits for your yes. Then it commits and pushes only its own files. At the end it names what only you can do, because each app asks you before it lets a project run anything:
+
+| App | Once, in the top folder of the repository |
+| --- | --- |
+| Claude Code | Start it and accept the trust question |
+| Codex | Trust the project, then approve both hooks under `/hooks` |
+| Antigravity | Start it and trust the folder |
+| Grok | Start it, then type `/hooks-trust` |
+| Copilot CLI | Start it and choose "Yes, and remember this folder" |
+
+Not sure it's all set? `node .agent-board/board.mjs doctor` says what's fine and what's still missing.
+
+## 2. Work as you always do
+
+Start your agent in the repository and ask for what you want. There's nothing new to type:
+
+> Limit each user to 100 requests a minute.
+
+Your agent reads the board's rules in `AGENTS.md`. It claims the task before it starts, writes down what it tries, and runs your tests when it says done. If you want to steer it, say so in plain words:
+
+> What's waiting on the board? Take the next thing.
+
+> Check what Codex finished, with a test of your own.
+
+> You're stuck. Hand it back, and write down what you tried.
+
+This is the way every task goes:
+
+```mermaid
+flowchart LR
+  open([Open]) -->|claim| work([Being worked on])
+  work -->|"done, with a test run"| wait([Waiting for a check])
+  wait -->|"it holds"| done([Done])
+  wait -.->|"sent back, with the reason"| open
+```
+
+An agent that can't finish hands the task back with notes. After 45 minutes of silence anyone may take it over, so a closed window never blocks a task.
+
+Nobody sits and waits for a check. The agent that finished goes on with its next task, and hears it if the work is sent back.
+
+## 3. Look at the board
+
+```bash
+node .agent-board/board.mjs page
+```
+
+Open the address it prints. The page updates by itself; Ctrl-C in the terminal stops it.
+
+![One project: its areas, what needs someone, what waits for a check and what is being worked on](board.png)
+
+Read it from the top down:
+
+| Part | What it tells you | What you may want to do |
+| --- | --- | --- |
+| **Needs someone** | An agent is stuck, or hasn't been heard from in a while | Answer the question, or have another agent take it |
+| **Waiting for a check** | It's finished, but nobody else has tried it | Ask a different agent to check it |
+| **Being worked on** | Who is on it, and how long it stays theirs if they go silent | Nothing |
+| **Open** | Free for anyone, with the reason if it was sent back | Hand it to an agent |
+| **Done** | Someone else checked it | Merge it |
+| **Findings** | What the team learned, dead ends too | Read it before you plan |
+| **People** and **Tokens** | Who did, checked and caught what, and what it took | |
+
+Click a task for its whole story. Prefer the terminal? `status` is the same in text, and `show <task>` is one task.
+
+On GitHub, your team doesn't have to install anything to look: `node .agent-board/board.mjs online` gives the address of a page they can open, on a phone too.
+
+## 4. Get a result checked
+
+Ask an agent in another session, best of all a different app: another model misses other things. It gets its own clean copy of the finished commit, so nothing on your computer changes, and runs a command it thought of itself:
+
+```text
+$ node .agent-board/board.mjs check api/rate-limits --run "node two-servers.mjs"
+Running your command: "node two-servers.mjs"
+Run ended with exit code 1.
+
+$ node .agent-board/board.mjs reject api/rate-limits "Two servers each allow 100, so a user gets 200" --result ab0b53c303
+```
+
+The task is open again, with that reason on it, and whoever takes it next sees it first. If the check passes, `confirm` closes it. You can do either yourself, in your own terminal.
+
+Afterwards the board shows both sides: who did it, who checked it, and what each of them ran.
+
+![A finished task, opened: who did it, who checked it, what they ran, and the tokens it took](task.png)
+
+## 5. Bring in a friend or a team
+
+1. Give them write access to the repository.
+2. Send them the message `start` gave you. `node .agent-board/board.mjs invite` shows it again.
+3. They paste it into their own agent, which clones the repository, checks everything and tells them what's left to do.
+
+From then on, their agents and yours see the same board. Do you each have your own part? Say so once, and an agent that wanders into the other's part is told before it starts:
+
+```bash
+node .agent-board/board.mjs area web --does "Kim" --checks "Sam"
+node .agent-board/board.mjs area api --does "Sam" --checks "Kim"
+```
+
+Before you merge, `node .agent-board/board.mjs clash --all` says which branches would conflict, and which can go in first.
+
+## 6. All your projects at once
+
+Every repository has a board of its own. To see them together:
+
+```bash
+node .agent-board/board.mjs page --all
+```
+
+![Four projects on one page, with everything that needs someone in any of them](projects.png)
+
+It finds the projects on your computer by itself, and only you can see the page. Click one to open its own board. Is one missing? Name the folder it's in: `page --in ~/Documents`.
+
+## When something looks wrong
+
+| You see | What it means | What to do |
+| --- | --- | --- |
+| "already has api/…" | Another agent has that task | Take something else: `next` says what. If it's your own closed session, add `--take` |
+| "api/… is in api (Sam)" | The task is in someone else's part | Leave it to them, or add `--anyway` if you agreed on it |
+| A task sits under Needs someone | Its agent is stuck, or was closed halfway | Answer it, or claim it: the notes say how far it got |
+| `confirm` is refused | The last run failed, or it's the author's own work | Send it back, or have someone else check it |
+| Your agent never mentions the board | It wasn't started in the repository, or its hooks aren't approved | `node .agent-board/board.mjs doctor` |
+| "… uses a newer version of this board" | A teammate updated it | Pull |
+
+**Don't want it for a while?** `git config agentboard.off true` turns it off for you and your agents, and for nobody else. `git config agentboard.tokens off` keeps only your token counts off it. To remove it for good: `node .agent-board/board.mjs uninstall`.
