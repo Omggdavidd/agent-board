@@ -57,6 +57,25 @@ describe('the hooks', { concurrency: 4 }, () => {
     assert.match(fire(alex, files[0], 'SessionStart', { cwd: tree, session_id: 'y' }).additionalContext, /- "a" \|/);
   });
 
+  it('read a remote that is written as a relative path, from a subfolder too', async () => {
+    const { clones: [alex, sam] } = await team();
+    const tree = path.join(sam, 'trees/x');
+    git(sam, 'worktree', 'add', '-q', '-b', 'x', tree);
+    git(sam, 'config', 'extensions.worktreeConfig', 'true');
+    git(sam, 'config', '--worktree', 'remote.origin.url', '../remote.git');
+    git(sam, 'config', '--unset', 'remote.origin.url');
+    git(tree, 'config', '--worktree', 'remote.origin.url', '../../../remote.git');
+    let nth = 0;
+    for (const root of [sam, tree]) {
+      const deep = path.join(root, 'src/deep');
+      mkdirSync(deep, { recursive: true });
+      await exec(alex, ['claim', `t-${(nth += 1)}`]);
+      const said = fire(sam, files[1], 'SessionStart', { cwd: deep, session_id: `s${nth}` }).additionalContext;
+      assert.match(said, new RegExp(`"t-${nth}"`));
+      assert.doesNotMatch(said, /couldn't be reached/);
+    }
+  });
+
   it('never fail or hold up a prompt', async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);

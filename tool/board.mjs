@@ -126,7 +126,8 @@ const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 /** The checkouts a hook may serve, when this is the copy it took out of the last commit. */
 let hooked = null;
 
-const gitDir = (dir, which = '--git-dir') => {
+/** One of the folders git knows for this one. */
+const ask = (dir, which) => {
   const { stdout } = spawnSync('git', ['rev-parse', which], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined } });
   const said = stdout?.trim();
   return said ? realpathSync(path.resolve(realpathSync(dir), said)) : null;
@@ -142,13 +143,14 @@ function home(cwd) {
   if (hooked) {
     const shared = realpathSync(path.resolve(here, '../../../..'));
     for (const dir of [cwd, ...hooked]) {
-      const found = dir && existsSync(dir) ? gitDir(dir) : null;
-      if (found === shared || found?.startsWith(path.join(shared, 'worktrees') + path.sep)) return { cwd: dir, gitDir: found };
+      const found = dir && existsSync(dir) ? ask(dir, '--git-dir') : null;
+      // Given its git folder, git no longer goes to the top by itself, and a remote can be a path from there.
+      if (found === shared || found?.startsWith(path.join(shared, 'worktrees') + path.sep)) return { cwd: ask(dir, '--show-toplevel') ?? dir, gitDir: found };
     }
     throw new BoardError('This is not the repository the hook was set up for.');
   }
   if (path.basename(here) !== FOLDER) return { cwd };
-  return { cwd: gitDir(cwd, '--git-common-dir') === gitDir(here, '--git-common-dir') ? cwd : here };
+  return { cwd: ask(cwd, '--git-common-dir') === ask(here, '--git-common-dir') ? cwd : here };
 }
 
 function open({ cwd = process.cwd(), timeout, deadline } = {}) {
