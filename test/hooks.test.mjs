@@ -266,6 +266,26 @@ describe('the hooks', { concurrency: 4 }, () => {
     assert.equal(readFileSync(victim, 'utf8'), 'mine');
   });
 
+  it('keep to the real .git folder when its path has characters a shell changes', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart[0].hooks[0];
+    const shells = ['/bin/sh', '/bin/dash', '/bin/bash'].filter(existsSync);
+    // Node can't start a file with a backslash in its path, so there it's only about where the copy goes.
+    for (const [name, heard] of [['git $HOME folder', true], ['git\\cache', false]]) {
+      const odd = path.join(dir, name);
+      git(alex, 'init', '-q', '--separate-git-dir', odd);
+      for (const shell of shells) {
+        rmSync(path.join(odd, 'agent-board/run'), { recursive: true, force: true });
+        const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'n', cwd: alex });
+        const out = execFileSync(shell, ['-c', command], { cwd: alex, input, encoding: 'utf8', env: bare, stdio: ['pipe', 'pipe', 'ignore'] });
+        assert.equal(/Everything in quotes/.test(out), heard, `${shell} ${name}`);
+        assert.ok(existsSync(path.join(odd, 'agent-board/run')), `${shell} ${name}`);
+        assert.deepEqual(readdirSync(dir).sort(), ['alex', name, 'remote.git'].sort(), `${shell} ${name}`);
+      }
+    }
+  });
+
   it('work with a git from before 2.31', async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);

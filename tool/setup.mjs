@@ -38,7 +38,7 @@ const command = (app, id) =>
     'g() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none git "$@" 2>/dev/null; }',
     `has() { g -C "$1" cat-file blob HEAD:${FOLDER}/board.json | grep -q '"id": "${id}"'; }`,
     // The .git folder that a checkout shares with its worktrees, or nothing when git didn't make this one.
-    'own() { ( cd "$1" && a="$(g rev-parse --git-dir)" && b="$(g rev-parse --git-common-dir)" && b="$(cd "$b" && pwd -P)" && cd "$a" && a="$(pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) echo "$b";; esac ); }',
+    'own() { ( cd "$1" && a="$(g rev-parse --git-dir)" && b="$(g rev-parse --git-common-dir)" && b="$(cd "$b" && pwd -P)" && cd "$a" && a="$(pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) printf "%s\\n" "$b";; esac ); }',
     `w="$(cd "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" && pwd -P)" || exit 0`,
     'd=',
     's=',
