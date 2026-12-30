@@ -194,6 +194,12 @@ describe('the hooks', { concurrency: 4 }, () => {
     for (const file of files) assert.equal(start(file, nested), null, 'inside');
     // Claude Code names the project, so there a repository inside it plays no part.
     assert.match(start(files[0], nested, { CLAUDE_PROJECT_DIR: alex }).additionalContext, /"Alex"/);
+    // Its settings can say that its files are somewhere else, where nothing of ours is around it.
+    const away = path.join(dir, 'away');
+    mkdirSync(away);
+    symlinkSync(path.join(nested, '.git'), path.join(away, '.git'));
+    git(nested, 'config', 'core.worktree', away);
+    for (const file of files) assert.equal(start(file, nested), null, 'inside, pointing away');
     impostor(dir, alex, ran);
     for (const file of files) for (const env of [{}, { CLAUDE_PROJECT_DIR: alex }]) assert.equal(start(file, alex, env), null, 'above');
     assert.ok(!existsSync(ran), 'neither of theirs ran');

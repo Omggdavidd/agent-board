@@ -39,11 +39,11 @@ const command = (app, id) =>
     `has() { g -C "$1" cat-file blob HEAD:${FOLDER}/board.json | grep -q '"id": "${id}"'; }`,
     // The .git folder that a checkout shares with its worktrees, or nothing when git didn't make this one.
     'own() { ( cd "$1" && a="$(g rev-parse --git-dir)" && b="$(g rev-parse --git-common-dir)" && b="$(cd "$b" && pwd -P)" && cd "$a" && a="$(pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) echo "$b";; esac ); }',
-    `p="$(g -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel)" || exit 0`,
+    `w="$(cd "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" && pwd -P)" || exit 0`,
     'd=',
     's=',
-    // Upwards only: a repository's settings can say that its files are somewhere else, even back down here.
-    `while [ -n "$p" ]; do x="$p"; has "$x" || x="$(g -C "$p" worktree list --porcelain | sed -n '1s/^worktree //p')"; if [ -n "$x" ] && has "$x"; then r="$(own "$x")"; if [ -n "$r" ]; then [ "\${s:-$r}" = "$r" ] || exit 0; d="$x"; s="$r"; fi; fi; q="$p"; p="$(g -C "$p/.." rev-parse --show-toplevel)"; case "$q" in "$p"/*) ;; *) p=;; esac; done`,
+    // Folder by folder, never by where git says a repository's files are: its settings can put them anywhere.
+    `while [ -n "$w" ]; do if [ -e "$w/.git" ]; then x="$w"; has "$x" || x="$(g -C "$w" worktree list --porcelain | sed -n '1s/^worktree //p')"; if [ -n "$x" ] && has "$x"; then r="$(own "$x")"; if [ -n "$r" ]; then [ "\${s:-$r}" = "$r" ] || exit 0; d="$x"; s="$r"; fi; fi; fi; w="\${w%/*}"; done`,
     '[ -n "$d" ] || exit 0',
     `[ "$(g -C "$d" config --type=bool --get ${OFF})" = true ] && exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
