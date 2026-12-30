@@ -3,6 +3,7 @@
 // typed. It keeps no such record for other refs, so this needs a board that lives on a branch.
 import { spawnSync } from 'node:child_process';
 import { clean, label } from './rules.mjs';
+import { findSecret } from './secrets.mjs';
 
 const AGAIN = 15_000; // after a try that failed or came back incomplete
 const PAGES = 60; // of 100 pushes each; the time runs out first
@@ -27,6 +28,25 @@ const known = new Map();
 function realHost(host) {
   if (!known.has(host)) known.set(host, /^hostname (\S+)$/m.exec(spawnSync('ssh', ['-G', '--', host], { encoding: 'utf8', timeout: 2_000, windowsHide: true }).stdout ?? '')?.[1]?.toLowerCase() ?? host);
   return known.get(host);
+}
+
+/**
+ * A remote's address to hand to someone else, or null when it may hold a password or a token. Only the forms known to
+ * be safe get through. The name in front of an ssh address stays: without it, ssh signs in as whoever types it.
+ */
+export function shareable(url) {
+  if (/^[\w.-]+@[\w.-]+:[^:@?#\s]+$/.test(url) || /^(?:\/|\.{1,2}\/|[A-Za-z]:[\\/])[^@?#]*$/.test(url)) return findSecret(url) ? null : url;
+  if (!/^(?:https?|ssh|git):\/\//i.test(url)) return null;
+  let at;
+  try {
+    at = new URL(url);
+  } catch {
+    return null;
+  }
+  const ssh = at.protocol === 'ssh:';
+  if (at.pathname.includes('@') || at.search || at.hash || (ssh && at.password)) return null;
+  const safe = `${at.protocol}//${ssh && at.username ? `${at.username}@` : ''}${at.host}${at.pathname}`;
+  return findSecret(safe) ? null : safe;
 }
 
 const branchOf = (log) => (log.ref.startsWith('refs/heads/') ? log.ref.slice('refs/heads/'.length) : null);

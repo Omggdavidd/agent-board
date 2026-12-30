@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Who is on what, what they found, and whether someone else checked it, kept in your own git remote",
+  "license": "MIT",
   "type": "module",
   "bin": { "agent-board": "tool/board.mjs" },
   "files": ["tool"],

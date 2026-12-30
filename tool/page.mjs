@@ -145,7 +145,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Agent board</title><link rel="stylesheet" href="/page.css"></head>
-<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="sum" role="status">Reading the board…</p><p id="who" class="soft" hidden></p></div><a id="online" rel="noreferrer" hidden>On GitHub</a></header>
+<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="about" hidden></p><p id="sum" role="status">Reading the board…</p><p id="who" class="soft" hidden></p></div><a id="online" rel="noreferrer" hidden>On GitHub</a></header>
 <details id="doubts" hidden></details>
 <main><div><section id="areas" aria-labelledby="a" hidden><div class="head"><h2 id="a">Areas</h2><p id="only" role="status"></p><button id="whole" type="button" hidden>Show everything</button></div><div id="places"></div></section>
 <section id="work" aria-label="Tasks"><div class="rows wait" aria-hidden="true"><i></i><i></i><i></i><i></i></div></section></div>
@@ -156,6 +156,8 @@ const HTML = `<!doctype html>
 
 const STYLE = `
 :root{color-scheme:light dark;--page:light-dark(#faf9f7,#151412);--card:light-dark(#fff,#1c1b19);--ink:light-dark(#1c1a17,#eeebe6);--soft:light-dark(#69655e,#a39e95);--line:light-dark(#e6e3dd,#33302c);--hover:light-dark(#f7f5f1,#22201d);--picked:light-dark(#efece5,#2b2924);--fill:light-dark(#a09a90,#7d776d);--warn:light-dark(#9a4a00,#f0a35e);--ok:light-dark(#1f7a43,#6fcf97)}
+/* The team's own color, made light or dark enough to be seen on either page. */
+.own{--fill:light-dark(oklch(from var(--own) .55 min(c,.2) h),oklch(from var(--own) .72 min(c,.17) h))}.own h1::before{content:"";display:inline-block;width:.6em;height:.6em;margin-right:.45em;border-radius:3px;background:var(--fill)}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--page);color:var(--ink);font:14px/1.5 system-ui,sans-serif;padding:clamp(20px,4vw,48px) clamp(16px,4vw,40px)}
 header,#doubts,main{max-width:1240px;margin-inline:auto}p,ul,ol,h1,h2{margin:0;padding:0}ul,ol{list-style:none}

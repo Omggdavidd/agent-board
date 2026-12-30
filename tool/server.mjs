@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { HEAD, asset, forPage } from './page.mjs';
-import { readEvent, replay } from './rules.mjs';
+import { opens, replay } from './rules.mjs';
 
 const EVERY = 10_000; // one look at GitHub serves everyone for this long
 const EVERY_BARE = 90_000; // without a token GitHub allows 60 requests an hour, and "nothing new" counts as one
@@ -137,7 +137,7 @@ export function reader({ repo, branch, token, api }, { every = token ? EVERY : E
     }
     const all = [...have.all.slice(0, id ? known.get(id) + 1 : 0), ...fresh.reverse()];
     // Kept even when it isn't a board, or every look would read all of it again.
-    const isBoard = all.length && readEvent(all[0].raw);
+    const isBoard = all.length && opens(all[0].raw);
     have = { etag: top.etag, all, board: isBoard ? replay(all) : have.board, problem: isBoard ? null : `The branch ${branch} in ${repo} holds something other than a board.` };
   }
 

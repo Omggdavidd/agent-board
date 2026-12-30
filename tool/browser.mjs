@@ -379,8 +379,13 @@ function drawEvents(b) {
 function draw(b) {
   board = b;
   now = b.now;
-  set($('repo'), b.repo);
-  document.title = `${b.repo} board`;
+  const { name = b.repo, about = '', color } = b.settings ?? {};
+  set($('repo'), name);
+  document.title = `${name} board`;
+  $('about').hidden = !about;
+  set($('about'), about);
+  document.body.classList.toggle('own', !!color);
+  if (color) document.body.style.setProperty('--own', color);
   set($('sum'), summary(b));
   $('sum').classList.toggle('warn', !!b.problem);
   document.body.classList.remove('loading');

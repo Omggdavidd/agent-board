@@ -74,12 +74,34 @@ function readWho(value) {
   return { person: value.person, agent: value.agent ?? null, worker: value.worker ?? null, session: value.session ?? null, ...(value.agentApp ? { agentApp: true } : {}) };
 }
 
+/** How the board looks and which words it takes: name, a line about it, a color, the kinds of finding. "" clears one. */
+export const LOOKS = {
+  name: (value) => value.length <= 60,
+  about: (value) => value.length <= 140,
+  color: (value) => /^#[0-9a-f]{6}$/i.test(value),
+  kinds: (value) => value.split(' ').length <= LIMITS.members && value.split(' ').every(isKind),
+};
+
+const isLook = (event) => Object.keys(event.settings ?? {}).some((key) => Object.hasOwn(LOOKS, key));
+/** Whether a log that starts with this is a board. Never by an entry older copies don't know: they'd say it isn't one. */
+export const opens = (raw) => {
+  const event = readEvent(raw);
+  return !!event && !isLook(event);
+};
+
 /** Settings live in the log, not in a file: two branches with two files would disagree about who holds what. */
 export function readSettings(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const settings = {};
+  const keys = Object.keys(raw);
+  // Older copies skip an entry with a setting they don't know. So these never share one with a setting that decides
+  // something: every copy has to see that one.
+  if (keys.some((key) => Object.hasOwn(LOOKS, key)) && keys.length > 1) return null;
   for (const [key, value] of Object.entries(raw)) {
-    if (key === 'check' && ['other-agent', 'other-person', 'off'].includes(value)) settings.check = value;
+    if (Object.hasOwn(LOOKS, key)) {
+      if (typeof value !== 'string' || clean(value) !== value || (value && !LOOKS[key](value))) return null;
+      settings[key] = value;
+    } else if (key === 'check' && ['other-agent', 'other-person', 'off'].includes(value)) settings.check = value;
     else if (key === 'skip' && typeof value === 'string' && ENTRY.test(value)) settings.skip = value;
     else if (key !== 'check' && Object.hasOwn(DEFAULTS, key) && Number.isInteger(value) && value >= 1 && value <= 10_000) settings[key] = value;
     else return null;
@@ -432,11 +454,13 @@ export function replay(entries) {
       if (isNewer(raw)) newer.set(id, { id, by: shown(readWho(raw.who)), at: raw.at });
       const event = readEvent(raw);
       if (!event) continue;
-      event.at = timeOf(event.at, last);
+      // Older copies don't see these, so the times of what comes after can't go by them either.
+      const looks = isLook(event);
+      if (!looks) event.at = timeOf(event.at, last);
       event.id = id;
       apply(board, event);
       if (event.settings?.skip) for (const one of newer.keys()) if (one.startsWith(event.settings.skip)) newer.delete(one);
-      last = event.at;
+      if (!looks) last = event.at;
       events.push(event);
     } catch {
       // One entry must never stop the board for everyone: whatever is wrong with it, the rest still counts.
@@ -462,6 +486,7 @@ function apply(board, event) {
     }
     const { skip: _, ...changed } = event.settings;
     board.config = { ...board.config, ...changed }; // from this entry on; what came before keeps its rules
+    for (const key of Object.keys(LOOKS)) if (board.config[key] === '') delete board.config[key];
     return;
   }
   if (event.type === 'area') {
@@ -554,7 +579,9 @@ export function decide(board, raw, now) {
   const entry = { v: 1, ...raw, at };
   const event = readEvent(entry);
   if (!event) throw new Refused('That entry is not valid.');
-  // Only here: names that are on the board already have to keep counting.
+  // Only here: what's on the board already has to keep counting.
+  const kinds = board.config.kinds?.split(' ');
+  if (event.kind && kinds && !kinds.includes(event.kind)) throw new Refused(`Your team's kinds of finding are ${kinds.join(', ')}. Pick one, or leave --kind out.`);
   for (const name of [event.who.person, event.who.agent, ...(event.does ?? []), ...(event.checks ?? [])]) {
     if (name && clean(name) !== name.replace(/ {2,}/g, ' ')) throw new Refused(`Names can't hold letters nobody sees, or end in a space: "${seen(name)}".`);
   }

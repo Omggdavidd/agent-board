@@ -9,9 +9,9 @@ import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
 import { localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { clashCommand, lookForClashes } from './clash.mjs';
-import { doubts, online, place, pushers, withLogins } from './github.mjs';
+import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
@@ -93,8 +93,11 @@ Setting up
                                     open, and a record of who pushed what. A new board on GitHub starts this way
        --hidden                     keeps it off the branch list instead, without those two
   doctor                            what works here and what still needs you
+  invite                            a message to send a teammate, who gives it to their agent to get set up
   settings [name=value]             check=other-agent|other-person|off, staleMinutes, checkInMinutes, …
                                     only a person may weaken the check; agents may make it stricter
+                                    for the page: "name=My shop", "about=…", "color=#2f6fed". For findings:
+                                    "kinds=decision, endpoint" says which words --kind takes. "name=" clears one
   area [<name> --does "…" --checks "…"]
                                     who builds and who checks each area (only a person; --clear removes)
   uninstall [--yes]                 takes out what init put in
@@ -134,6 +137,7 @@ const COMMANDS = {
   page: { args: [], options: { port: text }, run: page },
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
+  invite: { args: [], run: invite },
   join: { args: [], options: { name: text }, run: join },
   init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
@@ -233,6 +237,7 @@ function fits(ctx, entry) {
   noSecret(label(ctx.me), own);
   for (const run of entry.ran ?? []) noSecret(run.command, own);
   for (const key of ['does', 'checks', 'from', 'leads', 'built']) for (const item of entry[key] ?? []) noSecret(item, own);
+  for (const value of Object.values(entry.settings ?? {})) if (typeof value === 'string') noSecret(value, own);
   for (const [key, value] of Object.entries(entry)) {
     if (typeof value !== 'string') continue;
     const max = key === 'title' ? LIMITS.title : LIMITS.text;
@@ -724,11 +729,17 @@ async function wait(ctx, _args, { minutes = '5', mine = false }) {
 
 function settings(ctx, { change: wanted }) {
   if (wanted) {
-    const [, key, value] = /^(\w+)=([\w-]+)$/.exec(wanted) ?? [];
-    if (key !== 'skip' && !Object.hasOwn(DEFAULTS, key ?? '')) throw new Refused(`Settings are ${Object.keys(DEFAULTS).join(', ')}. Change one with name=value.`);
-    put(ctx, { type: 'settings', settings: { [key]: key === 'check' ? value : key === 'skip' ? value : Number(value) } });
+    const [, key, typed] = /^(\w+)=([^]*)$/.exec(wanted) ?? [];
+    const look = Object.hasOwn(LOOKS, key ?? '');
+    if (!look && key !== 'skip' && !Object.hasOwn(DEFAULTS, key ?? '')) throw new Refused(`Settings are ${[...Object.keys(DEFAULTS), ...Object.keys(LOOKS)].join(', ')}. Change one with name=value.`);
+    const value = key === 'kinds' ? [...new Set(typed.split(/[\s,]+/).filter(Boolean))].join(' ') : look ? clean(typed) : typed;
+    if (look && value && !LOOKS[key](value)) throw new Refused({ name: 'A name takes up to 60 characters.', about: 'The line about it takes up to 140 characters.', color: 'A color is written as #2f6fed: a # and six digits or letters a to f.', kinds: `Kinds are words in small letters, such as decision, endpoint or schema. At most ${LIMITS.members}.` }[key]);
+    put(ctx, { type: 'settings', settings: { [key]: look || key === 'check' || key === 'skip' ? value : Number(value) } });
   }
-  for (const [key, value] of Object.entries(current(ctx).config)) say(`${key}=${value}`);
+  const { config } = current(ctx);
+  for (const key of Object.keys(DEFAULTS)) say(`${key}=${config[key]}`);
+  // Someone's own words, so in quotes: an agent reads these too.
+  for (const key of Object.keys(LOOKS)) say(`${key}=${!config[key] ? '' : key === 'kinds' ? config.kinds.replaceAll(' ', ', ') : key === 'color' ? config.color : quote(config[key])}`);
 }
 
 function parseMembers(value, flag) {
@@ -842,6 +853,7 @@ function init(options) {
     ...commit(log, remote, existing),
     `If this project has a formatter or linter, tell it to skip ${FOLDER}/. Otherwise it may fail, or reformat files that the next update puts back.`,
     `Each person then runs this once. It checks everything, and says what their agents still need: ${TOOL} join`,
+    ...(remote === '.' ? [] : [`Someone new? This gives a message their own agent can follow: ${TOOL} invite`]),
     ...(ref === REFS[1] ? ['This board is a branch. GitHub Actions and Vercel leave it alone. If another service builds every branch, turn that off for "agent-board".'] : []),
     ...reach(probe.root, log, apps),
     `Check with: ${TOOL} doctor`,
@@ -1073,6 +1085,31 @@ function accounts(ctx) {
 }
 
 /** The one thing a teammate runs after pulling. Approving hooks stays theirs: no program should do that for them. */
+/** For someone who has never seen the board: their own agent does the setting up. */
+function invite(ctx) {
+  const { log } = ctx;
+  const others = remotes(log);
+  if (log.remote === '.' && others.length) throw new Refused(`This board is on this computer only. To move it to where your team can reach it: ${TOOL} init --remote ${others.length === 1 ? others[0] : '<name>'}`);
+  if (log.remote === '.') throw new Refused('This repository has no remote yet, so nobody else can get it. Put it on GitHub or another git host first.');
+  const url = place(log)?.web ?? shareable(log.config(`remote.${log.remote}.url`) ?? '');
+  // The board goes by the remote's name, so their clone has to call it the same.
+  const { shared } = readConfig(log);
+  // Nothing from the board goes in here: this is meant to be obeyed, and anyone who may write there could add to it.
+  say(`Set me up to work with my team. The code is at ${url ?? '<ADDRESS OF THE REPOSITORY>'}
+Do these in order. If a step needs me, stop and tell me exactly what to do.
+
+1. Check that git and Node 22 or newer are installed. If one is missing, give me the command to install it, and wait.
+2. If this folder isn't a clone of that repository yet, clone it${shared === 'origin' ? '' : ` with: git clone -o ${shared} <address>`} and go into it. Otherwise pull.
+3. Look at ${FOLDER}/ and the hooks it added, and tell me in two lines what they run on my computer.
+4. Run: ${TOOL} join
+   It says if I can write to the board, and what my agent apps still need. Tell me which of those steps are mine.
+5. Run: ${TOOL} status
+   Tell me who is on what. Don't take or write anything yet.
+6. Tell me the full path of the folder, and that I should always start you from inside it.`);
+  if (!url) process.stderr.write("\nThe address isn't filled in, because the one this clone uses may hold a password. Fill in one without it.\n");
+  if (!ctx.me.agent) process.stderr.write('\nSend them the text above, and give them write access to the repository. They paste it into their agent.\n');
+}
+
 function join(ctx, _args, { name }) {
   const { log } = ctx;
   if (name !== undefined) {

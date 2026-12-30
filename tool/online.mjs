@@ -32,7 +32,8 @@ const at = (time) => {
 export function render(board, now, { activity = null } = {}) {
   const g = groups(board, now);
   const { staleMinutes } = board.config;
-  const out = ['# Agent board', ''];
+  const { name, about } = board.config;
+  const out = [`# ${name ? plain(name) : 'Agent board'}`, '', ...(about ? [plain(about), ''] : [])];
   let size = 0;
   const last = board.events.at(-1);
   out.push(`Who is on what, what they found, and whether someone else checked it. Updated ${at(now)}${last ? ` by ${plain(shown(last.who))}` : ''}; reload for the latest.`, '');

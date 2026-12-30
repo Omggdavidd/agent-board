@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Refused, decide, label, readEvent, replay } from './rules.mjs';
+import { Refused, decide, label, opens, replay } from './rules.mjs';
 import { place } from './github.mjs';
 import { render } from './online.mjs';
 
@@ -172,7 +172,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     const all = tip && latest.tip === tip ? latest.all : entries(tip);
     latest = { tip, all };
     // Someone's real branch could have this name, and an entry on top of it would hide its files.
-    if (all.length && !readEvent(all[0].raw)) throw new BoardError(`${ref} on ${remote} holds something other than a board, so it was left alone.`);
+    if (all.length && !opens(all[0].raw)) throw new BoardError(`${ref} on ${remote} holds something other than a board, so it was left alone.`);
     return { ...replay(all), tip };
   }
 

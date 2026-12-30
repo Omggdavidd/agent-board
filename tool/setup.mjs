@@ -236,9 +236,18 @@ const hasOurs = (value, { key, events, app }, id) => Object.entries(events).ever
 function written(folder) {
   try {
     const { files } = JSON.parse(readFileSync(path.join(folder, 'board.json'), 'utf8'));
-    return files.filter((name) => typeof name === 'string' && /^[a-z]+\.mjs$/.test(name));
+    return files.filter((name) => typeof name === 'string' && /^(?:[a-z]+\.mjs|LICENSE)$/.test(name));
   } catch {
     return [];
+  }
+}
+
+/** Whether this copy is in the tool's own repository or package, and not in a project that uses it. */
+function isHome() {
+  try {
+    return JSON.parse(readFileSync(path.join(HERE, '../package.json'), 'utf8')).bin?.['agent-board'] === `${path.basename(HERE)}/board.mjs`;
+  } catch {
+    return false;
   }
 }
 
@@ -249,11 +258,14 @@ export function plan(root, settings) {
     if (text !== before) changes.push({ file, full, text, how: before === '' ? 'new' : before.includes(OPEN) ? 'update' : 'add to' });
   };
   const target = ownFolder(root);
-  const names = readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort();
+  // The licence goes wherever the code goes. In our own repository it's one folder up. In anyone else's, that would be
+  // the licence of their project.
+  const from = (name) => [path.join(HERE, name), ...(isHome() ? [path.join(HERE, '..', name)] : [])].find(existsSync);
+  const names = [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])];
   const ours = written(target);
   for (const name of names) {
     const full = path.join(target, name);
-    const text = readFileSync(path.join(HERE, name), 'utf8');
+    const text = readFileSync(from(name), 'utf8');
     const before = existsSync(full) ? readFileSync(full, 'utf8') : '';
     if (lexists(full) && text !== before && !ours.includes(name)) throw new BoardError(`${FOLDER}/${name} is already there, and the board didn't put it there. Nothing was changed. Move or rename it, then try again.`);
     if (text !== before) changes.push({ file: `${FOLDER}/${name}`, full, text, how: before ? 'update' : 'new' });

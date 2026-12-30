@@ -40,7 +40,7 @@ npx github:Omggdavidd/agent-board init
 
 **On your own?** That's all. Every session, app and worktree on your computer shares the board, once its branch has `.agent-board/`. A different session has to check each result, and a different app is better: another model misses other things.
 
-**In a team?** Everyone pulls, then runs `node .agent-board/board.mjs join` once. It checks that their computer can write to the board, and says what their agent apps still need.
+**In a team?** Everyone pulls, then runs `node .agent-board/board.mjs join` once. It checks that their computer can write to the board, and says what their agent apps still need. Someone new? `node .agent-board/board.mjs invite` gives you a message to send them. They paste it into their own agent, which does the setting up.
 
 | App | Is told what others changed |
 | --- | --- |
@@ -89,6 +89,15 @@ Keep them. This is for the part before a pull request, when several agents work 
 
 Not tested yet: Windows, git older than 2.48, GitLab and Bitbucket. [How it works, and every limit we know of](docs/details.md).
 
+## Make it yours
+
+```bash
+node .agent-board/board.mjs settings "name=Corner Shop"
+node .agent-board/board.mjs settings "color=#2f6fed"
+```
+
+You choose the name, a line about it and the color on the page, how long a silent task stays taken, when a task counts as hard, who has to check, and the words your team uses for findings. [All settings](docs/details.md#settings).
+
 ## Take it out
 
 `node .agent-board/board.mjs uninstall` shows what it would remove, and `--yes` does it.
@@ -96,3 +105,7 @@ Not tested yet: Windows, git older than 2.48, GitLab and Bitbucket. [How it work
 ## Thanks
 
 [agent-comms](https://github.com/omaribrahim6/agent-comms) by omaribrahim6 made the case that a team's agents need one shared board, and keeps it in a GitHub issue. [beadroll](https://github.com/bpcakes/beadroll) also settles claims with a git push, and [Tracecraft](https://github.com/Arrmlet/tracecraft) also requires a different reviewer. No code was taken from any of them.
+
+## Licence
+
+[MIT](LICENSE). The agent apps' logos on the page belong to their owners and aren't covered by it.

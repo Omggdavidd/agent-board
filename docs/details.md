@@ -88,6 +88,30 @@ It counts what was written, under the names people typed. It says nothing about 
 
 ## Settings
 
+`settings` shows them all, and `settings "name=value"` changes one for the whole team.
+
+| Setting | What it does | Unless you change it |
+| --- | --- | --- |
+| `check` | Who may confirm a result: `other-agent`, `other-person` or `off` | `other-agent` |
+| `checkInMinutes` | When a worker who wrote nothing is reminded to | 30 |
+| `staleMinutes` | When a silent task can be taken over | 45 |
+| `hardAfterTries`, `hardAfterMinutes` | When a task is marked hard | 2 tries, 60 minutes |
+| `name`, `about` | The title of the page and the line under it | the repository's name; "Agent board" on GitHub |
+| `color` | The page's color, as `#2f6fed`. It's made lighter or darker where it would be hard to see | gray |
+| `kinds` | The words `--kind` takes, such as `decision, endpoint`. Findings from before keep theirs | any word |
+
+`"name="` clears a setting of the last three rows. They're kept on the board, not in a file, so everyone has the same ones at once. A copy of the board from before these settings doesn't show them, and takes any kind of finding.
+
+A few words to start from, if you want everyone to use the same ones:
+
+| Work | Areas | Kinds |
+| --- | --- | --- |
+| An app | `api` `web` `docs` | `decision` `endpoint` `schema` |
+| Research | `sources` `experiments` `writing` | `source` `result` `method` |
+| Running things | `incidents` `access` `guides` | `cause` `fix` `owner` |
+
+Areas are set with `area`, and how text with your own tokens is refused with `init --secrets`.
+
 `init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents that change files need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
 
 **Another agent, such as DeepSeek's or Qwen's?** It needs two things: to read `AGENTS.md` and to run a command. If it names itself in `AI_AGENT`, the board uses that. Otherwise it's asked for a name before it writes, and `export AGENT_BOARD_AS=DeepSeek` answers that once. Set it only in the shell you start that agent from: every app started there writes under that name. Amp, Cline, Goose, Kilo, Kiro and Pi are recognised by what they say they set; the board hasn't been run in them yet.
@@ -96,7 +120,7 @@ It counts what was written, under the names people typed. It says nothing about 
 
 **Don't want that?** `git config agentboard.off true` turns the board off for you and your agents in this clone, and changes nothing for anyone else. There are then no live updates, and every command that would write says no. You can still read the board. Add `--global` for every repository on this computer. An agent that may change your git settings could turn it back on.
 
-A task that failed twice, or took over an hour, is marked hard. `settings` shows and changes these numbers. `settings check=other-person` wants a different person, not only a different agent. `settings check=off` turns checking off: only a person can do that, everyone is told, and the board then says "not checked by anyone else".
+`settings check=other-person` wants a different person, not only a different agent. `settings check=off` turns checking off: only a person can do that, everyone is told, and the board then says "not checked by anyone else".
 
 ## Who really wrote that?
 

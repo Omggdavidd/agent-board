@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt } from './known.mjs';
-import { LIMITS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { LIMITS, LOOKS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
 export let TOOL = 'node .agent-board/board.mjs';
@@ -247,6 +247,8 @@ export function change(event, { bare = false, board = null } = {}) {
 }
 
 function changed(settings) {
+  const [look] = Object.keys(settings).filter((key) => Object.hasOwn(LOOKS, key));
+  if (look) return settings[look] ? `set the board's ${look} to ${quote(settings[look])}` : `cleared the board's ${look}`;
   const { check, skip, ...rest } = settings;
   const said = Object.entries(rest).map(([key, value]) => `set ${key} to ${value}`);
   if (skip) said.unshift('set aside an entry by a newer version');
