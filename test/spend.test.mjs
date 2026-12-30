@@ -10,7 +10,7 @@ import { tokens } from '../tool/known.mjs';
 import { readEvent } from '../tool/rules.mjs';
 import { COUNTED, asUsed } from '../tool/spend.mjs';
 import { amount } from '../tool/text.mjs';
-import { exec, git, team } from './helpers.mjs';
+import { exec, git, REAL_GIT, SH, STAND_IN, team } from './helpers.mjs';
 
 const base = mkdtempSync(path.join(tmpdir(), 'agent-board-spend-'));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -155,7 +155,7 @@ describe('a count stays honest', { concurrency: 4 }, () => {
   };
   /** A git that does something else when it is asked to push. */
   const pushes = (pc, script) => {
-    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const real = REAL_GIT;
     mkdirSync(pc.at('bin'));
     writeFileSync(pc.at('bin/git'), `#!/bin/sh\nfor x in "$@"; do if [ "$x" = push ]; then ${script.replaceAll('GIT', real)}; fi; done\nexec ${real} "$@"\n`);
     chmodSync(pc.at('bin/git'), 0o755);
@@ -210,7 +210,7 @@ describe('a count stays honest', { concurrency: 4 }, () => {
     assert.deepEqual(reads(), ['note a Claude 7']);
   });
 
-  test('an entry that got in without anyone hearing of it is not counted again', async () => {
+  test('an entry that got in without anyone hearing of it is not counted again', { skip: STAND_IN }, async () => {
     const { alex, pc, me, use, reads } = await start('a');
     use(1000);
     const cut = pushes(pc, 'GIT "$@" >/dev/null 2>&1; touch "$HOME/cut"; echo "connection reset" >&2; exit 1; fi; if [ "$x" = fetch -a -f "$HOME/cut" ]; then echo "connection reset" >&2; exit 1');
@@ -220,7 +220,7 @@ describe('a count stays honest', { concurrency: 4 }, () => {
     assert.deepEqual(reads(), ['note a Claude 1000', 'done a Claude 3']);
   });
 
-  test('a command that was stopped halfway loses nothing', async () => {
+  test('a command that was stopped halfway loses nothing', { skip: STAND_IN }, async () => {
     const { alex, pc, me, use, reads } = await start('a');
     use(1000);
     assert.notEqual((await exec(alex, ['note', 'a', 'x'], { env: { ...me, ...pushes(pc, 'kill -9 $PPID; exit 1') } })).code, 0);

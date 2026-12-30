@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { findSecret } from '../tool/secrets.mjs';
-import { BOARD, bare, exec, git, repo, team } from './helpers.mjs';
+import { BOARD, REAL_GIT, SH, STAND_IN, bare, exec, git, repo, slashed, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const claude2 = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-two' };
@@ -226,12 +226,12 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.doesNotMatch((await exec(alex, ['show', 'a'])).out, /remote|[Pp]ush/);
   });
 
-  it('look once at working files, and never ask the remote where the commit is', async () => {
+  it('look once at working files, and never ask the remote where the commit is', { skip: STAND_IN }, async () => {
     const { dir, remote, clones: [alex, sam] } = await team();
     const bin = path.join(dir, 'bin');
     mkdirSync(bin);
     const calls = path.join(dir, 'calls');
-    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const real = REAL_GIT;
     writeFileSync(path.join(bin, 'git'), `#!${process.execPath}
 import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -325,7 +325,7 @@ process.exit(child.status ?? 1);
     const looks = {
       'git status': () => git(alex, 'status'),
       'the hook': () => new Promise((resolve, reject) => {
-        const child = execFile('/bin/sh', ['-c', command], { cwd: alex, env: bare }, (error) => (error ? reject(error) : resolve()));
+        const child = execFile(SH, ['-c', command], { cwd: alex, env: bare }, (error) => (error ? reject(error) : resolve()));
         child.stdin.on('error', () => {});
         child.stdin.end('{"hook_event_name":"SessionStart","session_id":"s"}');
       }),
@@ -415,7 +415,7 @@ process.exit(child.status ?? 1);
 
   it("give ssh less time than git gets, so it doesn't stay behind", async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
-    const log = path.join(dir, 'ssh-args');
+    const log = slashed(path.join(dir, 'ssh-args'));
     git(alex, 'remote', 'set-url', 'origin', 'git@git.example.test:team/app.git');
     git(alex, 'config', 'core.sshCommand', `sh -c 'echo "$@" >> ${log}; exit 255' ssh`);
     await exec(alex, ['status']);
@@ -424,8 +424,8 @@ process.exit(child.status ?? 1);
     assert.match(lines[0], /-oBatchMode=yes -oConnectTimeout=10 /);
     assert.match(lines.at(-1), /-oConnectTimeout=3 /);
     git(alex, 'config', '--unset', 'core.sshCommand');
-    const fake = path.join(dir, 'ssh'); // one given in the environment gets the same limits, a script of someone's own doesn't
-    const other = path.join(dir, 'my-ssh');
+    const fake = slashed(path.join(dir, 'ssh')); // one given in the environment gets the same limits, a script of someone's own doesn't
+    const other = slashed(path.join(dir, 'my-ssh'));
     for (const file of [fake, other]) writeFileSync(file, `#!/bin/sh\necho "$@" >> ${log}\nexit 255\n`, { mode: 0o755 });
     for (const [command, limited] of [[fake, true], [`${fake} -4`, true], [other, false]]) {
       await exec(alex, ['status'], { env: { GIT_SSH_COMMAND: command } });

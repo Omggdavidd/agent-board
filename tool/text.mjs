@@ -4,12 +4,17 @@ import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
 import { LIMITS, LOOKS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
+/** A path as it can be typed. Windows has shells that know only double quotes, so there it's those for any plain name. */
+export const typedPath = (from, windows = path.sep !== '/') =>
+  /^[\w./-]+$/.test(from) ? from : (windows ? /^[\p{L}\p{M}\p{N}\w./ \\:()&+,=@#~[\]{}'-]+$/u : /^[\w./ \\:-]+$/).test(from) ? `"${from}"` : `'${from.replaceAll("'", "'\\''")}'`;
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
 export let TOOL = 'node .agent-board/board.mjs';
 export function runFrom(cwd, file) {
   // The file itself is never looked at: it could be a link someone made, with a name that a shell would run.
-  const from = path.relative(realpathSync(cwd), path.join(realpathSync(path.dirname(path.dirname(file))), '.agent-board/board.mjs'));
-  if (path.basename(path.dirname(file)) === '.agent-board') TOOL = `node ${/^[\w./-]+$/.test(from) ? from : /^[\w./ \\:-]+$/.test(from) ? `"${from}"` : `'${from.replaceAll("'", "'\\''")}'`}`;
+  // Windows can give one folder two names, and only the native call settles on one. Its shells all take a plain slash.
+  const real = path.sep === '/' ? realpathSync : realpathSync.native;
+  const from = path.relative(real(cwd), path.join(real(path.dirname(path.dirname(file))), '.agent-board/board.mjs')).replaceAll(path.sep, '/');
+  if (path.basename(path.dirname(file)) === '.agent-board') TOOL = `node ${typedPath(from)}`;
 }
 const MINUTE = 60_000;
 

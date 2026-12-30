@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
 import { performance } from 'node:perf_hooks';
-import { clashLines, findClashes, lookForClashes } from '../tool/clash.mjs';
-import { exec, git, repo, team } from './helpers.mjs';
+import { canCompare, clashLines, findClashes, lookForClashes } from '../tool/clash.mjs';
+import { NAMES, REAL_GIT, STAND_IN, exec, git, repo, team, needsNewGit } from './helpers.mjs';
+
+const test = needsNewGit(nodeTest);
 
 function write(cwd, file, text) {
   mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
@@ -23,11 +25,10 @@ function fork(cwd, name, file, text) {
 }
 const scan = (cwd, options = {}) => findClashes({ cwd, known: true, ...options });
 const conflicts = (report) => report.clashes.filter((row) => row.kind === 'conflict');
-const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
 function shim(dir, body) {
   const bin = path.join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, 'git'), `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nimport { appendFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\n${body}\nconst r = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'git'), `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nimport { appendFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\n${body}\nconst r = spawnSync(${JSON.stringify(REAL_GIT)}, args, { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
   // Extensionless Node programs need a nearby package type on older Node 22 releases.
   writeFileSync(path.join(bin, 'package.json'), '{"type":"module"}');
   return `${bin}${path.delimiter}${process.env.PATH}`;
@@ -135,7 +136,7 @@ test('dirty staged, unstaged, untracked and deleted files leave no index or ref 
   assert.equal(readdirSync(path.join(cwd, '.git')).some((name) => name.startsWith('agent-board-clash-')), false);
 });
 
-test('Git process count stays constant as branch count grows', async (t) => {
+test('Git process count stays constant as branch count grows', { skip: STAND_IN }, async (t) => {
   const counts = [];
   for (const count of [5, 30]) {
     const { dir, clones: [cwd] } = repo();
@@ -155,7 +156,7 @@ test('Git process count stays constant as branch count grows', async (t) => {
   assert.equal(counts[1], counts[0]);
 });
 
-test('cached branch notes are used and damaged notes are rebuilt', async () => {
+test('cached branch notes are used and damaged notes are rebuilt', { skip: STAND_IN }, async () => {
   const { dir, clones: [cwd] } = repo();
   fork(cwd, 'theirs', 'readme.txt', 'theirs\n');
   fork(cwd, 'ours', 'readme.txt', 'ours\n');
@@ -177,7 +178,7 @@ test('cached branch notes are used and damaged notes are rebuilt', async () => {
   assert.ok(rebuilt.some((args) => args.includes('diff-tree')));
 });
 
-test('known never fetches; normal clash fetches exactly once and records age', async () => {
+test('known never fetches; normal clash fetches exactly once and records age', { skip: STAND_IN }, async () => {
   const { dir, clones: [cwd, other] } = repo();
   fork(other, 'remote-work', 'readme.txt', 'theirs\n');
   git(other, 'push', '-q', 'origin', 'remote-work');
@@ -224,7 +225,7 @@ test('all gives hotspots, busy branches and branches that can merge first', asyn
   assert.match(text, /safe/);
 });
 
-test('names are quoted; board refs and origin HEAD are excluded; missing main is one line', async () => {
+test('names are quoted; board refs and origin HEAD are excluded; missing main is one line', { skip: NAMES }, async () => {
   const { clones: [cwd] } = repo();
   const file = '-name\nwith\tcontrols.txt';
   git(cwd, 'config', 'user.name', 'Alex\u001b[31mRED\u001b[0m');
@@ -244,7 +245,7 @@ test('names are quoted; board refs and origin HEAD are excluded; missing main is
   assert.equal(clashLines(await scan(cwd, { remote: '.' })).length >= 1, true);
 });
 
-test('done warns while it pushes, and never waits long for the warning', async () => {
+test('done warns while it pushes, and never waits long for the warning', { skip: STAND_IN }, async () => {
   const { dir, clones: [cwd] } = await team();
   fork(cwd, 'theirs', 'readme.txt', 'theirs\n');
   fork(cwd, 'ours', 'readme.txt', 'ours\n');
@@ -275,7 +276,7 @@ test('CLI JSON preserves all clashes and returns zero; known works without remot
   assert.equal((await exec(cwd, ['clash'])).code, 1);
 });
 
-test('thirty conflicting branches use four pair batches and warm done stays bounded', async (t) => {
+test('thirty conflicting branches use four pair batches and warm done stays bounded', { skip: STAND_IN }, async (t) => {
   const { dir, clones: [cwd] } = repo();
   for (let i = 0; i < 30; i += 1) fork(cwd, `branch-${i}`, 'readme.txt', `${i}\n`);
   const started = performance.now();
@@ -291,7 +292,7 @@ test('thirty conflicting branches use four pair batches and warm done stays boun
   assert.equal(existsSync(calls), false, 'pairs that were compared before are not compared again');
 });
 
-test('old Git says conflicts are unknown instead of claiming an exact comparison', async () => {
+nodeTest('old Git says conflicts are unknown instead of claiming an exact comparison', { skip: STAND_IN }, async () => {
   const { dir, clones: [cwd] } = repo();
   fork(cwd, 'theirs', 'readme.txt', 'theirs\n');
   fork(cwd, 'ours', 'readme.txt', 'ours\n');
@@ -300,6 +301,8 @@ test('old Git says conflicts are unknown instead of claiming an exact comparison
   assert.equal(report.exact, false);
   assert.match(clashLines(report).join('\n'), /unknown|newer/i);
   assert.deepEqual(clashLines(report, { brief: true }), []);
+  // `done` looks without a word, so doctor is where someone finds out why it never warns.
+  assert.deepEqual(['git version 2.39.5 (Apple Git-154)', 'git version 2.44.0', 'git version 2.45.1.windows.1', 'git version 3.0.0', ''].map(canCompare), [false, false, true, true, false]);
 });
 
 test('stale remote tips and the board branch are not active', async () => {
@@ -307,7 +310,7 @@ test('stale remote tips and the board branch are not active', async () => {
   const tip = fork(cwd, 'old', 'readme.txt', 'old\n');
   const tree = git(cwd, 'rev-parse', `${tip}^{tree}`);
   const parent = git(cwd, 'rev-parse', 'origin/main');
-  const oid = execFileSync(realGit, ['commit-tree', tree, '-p', parent, '-m', 'old'], { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: '2001-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z' } }).trim();
+  const oid = execFileSync(REAL_GIT, ['commit-tree', tree, '-p', parent, '-m', 'old'], { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: '2001-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z' } }).trim();
   git(cwd, 'update-ref', 'refs/heads/old', oid);
   git(cwd, 'update-ref', 'refs/remotes/origin/stale', oid);
   git(cwd, 'update-ref', 'refs/remotes/origin/agent-board', tip);
@@ -390,7 +393,7 @@ test('a clone with part of the history says it cannot tell, and never "no clashe
   assert.match(said(report), /only part of the history.*--unshallow/);
 });
 
-test('a file named like the inside of git output hides nothing', async () => {
+test('a file named like the inside of git output hides nothing', { skip: NAMES }, async () => {
   const { clones: [cwd] } = repo();
   git(cwd, 'switch', '-qc', 'theirs', 'origin/main');
   for (const name of ['0.txt', `${'a'.repeat(40)} ${'b'.repeat(40)}\nfake.txt`, 'z.txt']) commit(cwd, name, 'theirs\n');
@@ -471,7 +474,7 @@ test('half a merge goes by the last commit, and a settled one by its files', asy
   assert.match(text, /^No clashes/);
 });
 
-test('done is judged by the commit it names, and one that is refused does not wait', async () => {
+test('done is judged by the commit it names, and one that is refused does not wait', { skip: STAND_IN }, async () => {
   const { dir, clones: [cwd] } = await team();
   fork(cwd, 'theirs', 'readme.txt', 'theirs\n');
   fork(cwd, 'clean', 'clean.txt', 'clean\n');

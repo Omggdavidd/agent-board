@@ -9,6 +9,7 @@ import { about, apps, deadBelow, empty, helpers, links, map, mistyped, people, r
 import * as rules from '../tool/rules.mjs';
 import { render } from '../tool/online.mjs';
 import { forPage } from '../tool/page.mjs';
+import { WINDOWS } from './helpers.mjs';
 import { change, concerns, finding, groups, line, peopleText, show, showFinding, status } from '../tool/text.mjs';
 
 const { Refused, decide, readEvent, replay } = rules;
@@ -532,7 +533,7 @@ describe('what others wrote', () => {
 });
 
 // Who holds what may never differ between two versions, so the same entries go through both.
-const OLD = '7135790';
+const OLD = 'a731025';
 const dir = mkdtempSync(path.join(tmpdir(), 'agent-board-old-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 async function older() {
@@ -676,7 +677,8 @@ describe('a big board', () => {
         best = Math.min(best, performance.now() - start);
       }
       t.diagnostic(`${name}: ${best.toFixed(1)} ms`);
-      if (best > most) slow.push(`${name} took ${best.toFixed(1)} ms`);
+      // GitHub's Windows machines are shared, and several times slower on a bad day.
+      if (best > most * (WINDOWS ? 6 : 1)) slow.push(`${name} took ${best.toFixed(1)} ms`);
     };
     time('links', links);
     time('people', people);

@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import test from 'node:test';
+import nodeTest from 'node:test';
 import { findClashes } from '../tool/clash.mjs';
-import { git, repo } from './helpers.mjs';
+import { git, needsNewGit, repo } from './helpers.mjs';
+
+const test = needsNewGit(nodeTest);
 
 const SIZE = 16;
 

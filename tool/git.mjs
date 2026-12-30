@@ -517,7 +517,7 @@ function quietEnv(gitDir) {
 function sshEnv(env, timeout, own) {
   const limits = `-oBatchMode=yes -oConnectTimeout=${Math.min(10, Math.max(1, Math.floor(timeout / 1000) - 1))}`;
   // Only ssh itself takes these. A script of someone's own stays as it is.
-  if (/^(?:\S*\/)?ssh(?=\s|$)/.test(env.GIT_SSH_COMMAND ?? '')) return { ...env, GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND} ${limits}` };
+  if (/^(?:\S*[\\/])?ssh(?:\.exe)?(?=\s|$)/i.test(env.GIT_SSH_COMMAND ?? '')) return { ...env, GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND} ${limits}` };
   if (env.GIT_SSH_COMMAND || env.GIT_SSH) return env;
   return { ...env, GIT_SSH_COMMAND: `${own || 'ssh'} ${limits}` };
 }

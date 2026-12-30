@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { Agent, createServer, get } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { BOARD, bare, exec, git, repo, team } from './helpers.mjs';
+import { bare, BOARD, exec, git, repo, SH, SIGNALS, team } from './helpers.mjs';
 
 const board = (clone) => existsSync(path.join(clone, '.agent-board'));
 
@@ -56,7 +56,7 @@ describe('before there is a board', { concurrency: 4 }, () => {
     assert.match(out, /From the top folder/);
     const commands = out.split('\n').filter((line) => /^ {7}git /.test(line)).map((line) => line.trim());
     assert.equal(commands.length, 3, out);
-    for (const command of commands) execFileSync('/bin/sh', ['-c', command], { cwd: alex, env: bare, stdio: 'ignore' });
+    for (const command of commands) execFileSync(SH, ['-c', command], { cwd: alex, env: bare, stdio: 'ignore' });
     assert.equal(git(alex, 'status', '--porcelain'), '');
     assert.match(git(remote, 'ls-tree', '-r', '--name-only', git(alex, 'rev-parse', 'HEAD')), /^\.agent-board\/board\.json$/m);
     assert.equal(git(alex, 'rev-parse', 'HEAD'), git(alex, 'rev-parse', '@{upstream}'));
@@ -83,7 +83,7 @@ describe('before there is a board', { concurrency: 4 }, () => {
     assert.match((await exec(alex, ['init', '--remote', 'team'])).out, /git add -- \.agent-board .*AGENTS\.md\n.*\n +git push -u team HEAD\n/);
     git(alex, 'checkout', '-q', '--detach');
     const { out } = await exec(alex, ['init']);
-    for (const [command] of out.matchAll(/(?<=^ {7})git .*$/gm)) execFileSync('/bin/sh', ['-c', command], { cwd: alex, env: bare, stdio: 'ignore' });
+    for (const [command] of out.matchAll(/(?<=^ {7})git .*$/gm)) execFileSync(SH, ['-c', command], { cwd: alex, env: bare, stdio: 'ignore' });
     assert.match(git(`${remote}-team`, 'ls-tree', '--name-only', 'add-agent-board'), /^\.agent-board$/m);
   });
 
@@ -113,7 +113,7 @@ describe('the demo', { concurrency: 4 }, () => {
   });
 
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    it(`stops on one ${signal} with a tab open, and takes its folder along`, async () => {
+    it(`stops on one ${signal} with a tab open, and takes its folder along`, { skip: SIGNALS }, async () => {
       const { dir } = repo({ people: ['Alex'] });
       const child = spawn(process.execPath, [BOARD, 'demo', '--page'], { env: { ...bare, TMPDIR: dir }, stdio: ['ignore', 'pipe', 'inherit'] });
       const url = await new Promise((resolve) => {

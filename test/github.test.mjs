@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
 import { doubts, online, place, pushers, withLogins } from '../tool/github.mjs';
 import { plain, render } from '../tool/online.mjs';
-import { bare, exec, git, gitAsync, repo } from './helpers.mjs';
+import { bare, exec, git, gitAsync, repo, STAND_IN, moved } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const codex = { CODEX_THREAD_ID: 'thread-one' };
@@ -55,7 +55,7 @@ async function onGitHub(...init) {
         const clone = path.join(dir, path.basename(src));
         await cp(src, clone, { recursive: true });
         const config = path.join(clone, '.git/config');
-        await writeFile(config, (await readFile(config, 'utf8')).replaceAll(tpl.remote, () => remote));
+        await writeFile(config, moved(await readFile(config, 'utf8'), tpl.remote, remote));
         return clone;
       }),
     );
@@ -72,7 +72,7 @@ async function onGitHub(...init) {
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/asked"\n[ -f "${bin}/fails" ] && { cat "${bin}/fails" >&2; exit 1; }\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n'\ncat "${bin}/rows"\n`, { mode: 0o755 });
   writeFileSync(path.join(bin, 'rows'), '[]');
-  const env = { PATH: `${bin}:${bare.PATH}` };
+  const env = { PATH: `${bin}${path.delimiter}${bare.PATH}` };
   if (init.length > 0) {
     const [alex, sam] = made.clones;
     started = await exec(alex, ['init', ...init], { env });
@@ -119,7 +119,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     assert.match((await exec(alex, ['show', 'api/limits'], { env })).out, /@everyone #12/, 'and they read back as written');
   });
 
-  it('shows which account pushed each entry, and one account behind two names', async () => {
+  it('shows which account pushed each entry, and one account behind two names', { skip: STAND_IN }, async () => {
     const { env, record, bin, clones: [alex, sam] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env: { ...env, ...claude } });
     await exec(alex, ['done', 'a', 'ok', '--proof', 'ran'], { env: { ...env, ...claude } });
@@ -137,7 +137,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     assert.equal(readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').length, asked, 'what is known is not asked again');
   });
 
-  it("credits nobody for a push that carried other people's entries, or one GitHub lists for another commit", async () => {
+  it("credits nobody for a push that carried other people's entries, or one GitHub lists for another commit", { skip: STAND_IN }, async () => {
     const { remote, order, bin, env, clones: [alex] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env });
     await exec(alex, ['claim', 'b'], { env });
@@ -159,7 +159,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     }
   });
 
-  it("reads GitHub's record page by page, and goes on where it stopped", async () => {
+  it("reads GitHub's record page by page, and goes on where it stopped", { skip: STAND_IN }, async () => {
     const { bin, order, clones: [alex] } = await onGitHub();
     const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
     // Build the entry chain directly and push each batch once, so the test spends its time on pagination.
@@ -214,7 +214,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     }
   });
 
-  it("forgets who pushed what when the board's repository changes", async () => {
+  it("forgets who pushed what when the board's repository changes", { skip: STAND_IN }, async () => {
     const { env, record, clones: [alex] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env });
     record(['alex-gh']);
@@ -227,7 +227,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.match(out, /^"Alex": @sam-gh \(1\)/);
   });
 
-  it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
+  it('works the same without gh, signed out, or offline, and says why there is no record', { skip: STAND_IN }, async () => {
     const { env, bin, record, clones: [alex] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env });
     writeFileSync(path.join(bin, 'fails'), 'To get started with GitHub CLI, please run:  gh auth login');
@@ -249,7 +249,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.equal(online({ remote: '.', ref: BRANCH }), null);
   });
 
-  it("asks ssh what an alias for GitHub really is", async () => {
+  it("asks ssh what an alias for GitHub really is", { skip: STAND_IN }, async () => {
     const { bin } = await onGitHub();
     writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\n[ "$3" = github.com-work ] && echo "hostname github.com" || echo "hostname $3"\n', { mode: 0o755 });
     const saved = process.env.PATH;
@@ -277,7 +277,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.doesNotMatch((await exec(alex, ['online'], { env })).out, /older copy/);
   });
 
-  it('join checks this computer can write, and says what is left to do', async () => {
+  it('join checks this computer can write, and says what is left to do', { skip: STAND_IN }, async () => {
     const { remote, env, bin, clones: [, sam] } = await onGitHub();
     writeFileSync(path.join(bin, 'grok'), '#!/bin/sh\n', { mode: 0o755 });
     const before = git(remote, 'rev-parse', 'agent-board');

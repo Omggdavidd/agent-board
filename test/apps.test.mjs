@@ -3,14 +3,14 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { bare, exec, git, repo, team } from './helpers.mjs';
+import { bare, exec, git, repo, SH, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const FILES = { antigravity: '.agents/hooks.json', grok: '.grok/hooks/agent-board.json', copilot: '.github/hooks/agent-board.json' };
 const read = (root, file) => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
 const run = (cwd, command, input, env = {}) =>
   new Promise((resolve, reject) => {
-    const child = execFile('/bin/sh', ['-c', command], { cwd, encoding: 'utf8', env: { ...bare, ...env } }, (error, out) => {
+    const child = execFile(SH, ['-c', command], { cwd, encoding: 'utf8', env: { ...bare, ...env } }, (error, out) => {
       if (error) reject(error);
       else resolve(out ? JSON.parse(out) : null);
     });

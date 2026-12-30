@@ -5,12 +5,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { reading } from '../tool/page.mjs';
 import { boardIn, find, sameAddress, serveAll } from '../tool/projects.mjs';
-import { BOARD, bare, exec, git, team } from './helpers.mjs';
+import { BOARD, WINDOWS, bare, exec, git, team } from './helpers.mjs';
 
-const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'agent-board-test-projects-')));
+const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'agent-board-test-projects-')));
 after(() => rmSync(base, { recursive: true, force: true }));
 let count = 0;
 const folder = () => {
@@ -37,7 +38,8 @@ async function open(...folders) {
 }
 const tasks = (all) => Object.values(all.groups).flat();
 
-describe('all projects on one page', { concurrency: true }, () => {
+// Each of these starts several processes, and Windows takes long over that: all at once, they would run out of time.
+describe('all projects on one page', { concurrency: !WINDOWS }, () => {
   it('finds every board under a folder, and leaves out what has none', async () => {
     const home = folder();
     await Promise.all([project(path.join(home, 'work', 'shop'), { title: 'Limit logins' }), project(path.join(home, 'blog'))]);
@@ -60,11 +62,18 @@ describe('all projects on one page', { concurrency: true }, () => {
     const shop = await project(path.join(home, 'shop'));
     git(shop, 'worktree', 'add', '-q', path.join(home, 'shop-tree'), '-b', 'tree');
     cpSync(shop, path.join(home, 'shop-two'), { recursive: true });
-    git(path.join(home, 'shop-two'), 'remote', 'set-url', 'origin', `file://${shop}.git/`);
+    git(path.join(home, 'shop-two'), 'remote', 'set-url', 'origin', `${pathToFileURL(`${shop}.git`)}/`);
     assert.equal(find([home]).length, 2, 'a worktree is the project it belongs to');
     const page = await open(home, home);
     page.close();
     assert.equal(page.all.projects.length, 1);
+  });
+
+  it('takes two names Windows has for one folder as one', { skip: !WINDOWS && 'only Windows has those' }, async () => {
+    const home = folder();
+    const shop = await project(path.join(home, 'Shop'));
+    git(shop, 'worktree', 'add', '-q', path.join(home, 'tree'), '-b', 'tree');
+    assert.equal(find([home, home.toLowerCase(), home.toUpperCase()]).length, 1);
   });
 
   it('gives each project its own page, and a way back', async () => {
@@ -136,7 +145,7 @@ describe('all projects on one page', { concurrency: true }, () => {
     const one = (...urls) => assert.equal(new Set(urls.map((url) => sameAddress(url, '/w/shop'))).size, 1, urls.join(' '));
     const two = (a, b, root = '/w/shop') => assert.notEqual(sameAddress(a, '/w/shop'), sameAddress(b, root), `${a} ${b}`);
     one('https://gitlab.com/a/shop.git', 'https://kim@GitLab.com/a/shop/', 'https://gitlab.com:443/a/shop', 'git@gitlab.com:a/shop.git', 'ssh://git@gitlab.com:22/a/shop.git');
-    one('/srv/shop.git', 'file:///srv/shop.git/', '../../srv/shop');
+    one('/srv/shop.git', `${pathToFileURL('/srv/shop.git')}/`, '../../srv/shop');
     two('../origin.git', '../origin.git', '/x/shop');
     two('/srv/Shop.git', '/srv/shop.git');
     two('ana@host:shop.git', 'kim@host:shop.git');
@@ -171,7 +180,10 @@ describe('all projects on one page', { concurrency: true }, () => {
     for (const at of dead) git(at, 'remote', 'set-url', 'origin', `http://127.0.0.1:${silent.address().port}/${path.basename(at)}.git`);
     const page = await serveAll([home], 0);
     try {
-      assert.ok((await get(`${page.url}/last.json`)).projects.every((p) => p.counts), 'what this computer has needs no answer');
+      const known = async () => (await get(`${page.url}/last.json`)).projects.every((p) => p.counts);
+      // Windows takes seconds to start what reads them. The page asks again too.
+      for (let i = 0; WINDOWS && i < 10 && !(await known()); i += 1) await new Promise((resolve) => setTimeout(resolve, 1_000));
+      assert.ok(await known(), 'what this computer has needs no answer');
       const other = path.join(folder(), 'shop');
       cpSync(shop, other, { recursive: true });
       assert.equal((await exec(other, ['claim', 'api/news'], { env: { AGENT_BOARD_AS: 'Codex' } })).code, 0);

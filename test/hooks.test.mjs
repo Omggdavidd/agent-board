@@ -3,12 +3,12 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { bare, exec, git, gitAsync, team } from './helpers.mjs';
+import { SH, WINDOWS, bare, exec, git, gitAsync, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const codex = { CODEX_THREAD_ID: 'thread-one' };
 
-const execOut = (file, args, { cwd, input, env = bare, timeout = 20_000 } = {}) =>
+const execOut = (file, args, { cwd, input, env = bare, timeout = WINDOWS ? 90_000 : 20_000 } = {}) =>
   new Promise((resolve, reject) => {
     const child = execFile(file, args, { cwd, encoding: 'utf8', timeout, env }, (error, out) => (error ? reject(error) : resolve(out)));
     if (input !== undefined) {
@@ -35,7 +35,7 @@ describe('the hooks', { concurrency: 4 }, () => {
   /** Runs the exact command that `init` wrote, the way the app would. */
   const fire = async (repo, file, event, input, env = {}) => {
     const { command } = JSON.parse(readFileSync(path.join(repo, file), 'utf8')).hooks[event].at(-1).hooks[0];
-    const out = await execOut('/bin/sh', ['-c', command], {
+    const out = await execOut(SH, ['-c', command], {
       cwd: input.cwd ?? repo,
       input: JSON.stringify({ hook_event_name: event, cwd: repo, ...input }),
       env: { ...bare, ...env },
@@ -88,10 +88,10 @@ describe('the hooks', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart.at(-1).hooks[0];
     const input = JSON.stringify({ hook_event_name: 'SessionStart', cwd: path.join(dir, 'gone'), session_id: 'g' });
-    assert.match(await execOut('/bin/sh', ['-c', command], { cwd: alex, input }), /Everything in quotes/);
+    assert.match(await execOut(SH, ['-c', command], { cwd: alex, input }), /Everything in quotes/);
     const [own] = JSON.parse(readFileSync(path.join(alex, '.agents/hooks.json'), 'utf8'))['agent-board'].PreInvocation;
     const agy = JSON.stringify({ workspacePaths: [path.join(dir, 'gone')], invocationNum: 1, conversationId: 'other' });
-    assert.match(await execOut('/bin/sh', ['-c', own.command], { cwd: alex, input: agy }), /agent board/);
+    assert.match(await execOut(SH, ['-c', own.command], { cwd: alex, input: agy }), /agent board/);
   });
 
   it('read a remote that is written as a relative path, wherever the checkout and its git folder are', async () => {
@@ -223,11 +223,12 @@ describe('the hooks', { concurrency: 4 }, () => {
     const { clones: [alex] } = await team();
     const file = path.join(alex, '.codex/hooks.json'), text = readFileSync(file, 'utf8');
     const { command } = JSON.parse(text).hooks.SessionStart.at(-1).hooks[0];
-    const run = () => execOut('/bin/sh', ['-c', command], { cwd: alex, input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: alex, session_id: 'x' }) });
+    const run = () => execOut(SH, ['-c', command], { cwd: alex, input: JSON.stringify({ hook_event_name: 'SessionStart', cwd: alex, session_id: 'x' }) });
     const line = async () => (await exec(alex, ['doctor'])).out.split('\n').find((row) => /codex (last ran|hasn't run)/.test(row));
     writeFileSync(file, '{');
     assert.match(await run(), /additionalContext/);
     writeFileSync(file, text);
+    if (WINDOWS) return; // Codex has no hooks there to be ready with
     assert.match(await line(), /hasn't run/);
     await run();
     assert.match(await line(), /last ran/);
@@ -300,6 +301,26 @@ describe('the hooks', { concurrency: 4 }, () => {
     old(sam);
     assert.match((await fire(sam, files[0], 'UserPromptSubmit', { session_id: 's' })).additionalContext.split('\n')[1], /turned checking off for everyone/);
     assert.match((await exec(sam, ['status'])).out, /^Checking is off/);
+  });
+
+  it('stay quiet where an app starts them in PowerShell, and say so', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const [{ command, commandWindows }] = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.UserPromptSubmit[0].hooks;
+    assert.equal(commandWindows, 'exit 0');
+    assert.match(command, /^: agent-board; /);
+    const { out } = await exec(alex, ['doctor']);
+    const later = /^ok +(codex|copilot) gets no live updates on Windows\./gm;
+    assert.equal(out.match(later)?.length ?? 0, WINDOWS ? 2 : 0);
+    if (!WINDOWS) return;
+    rmSync(path.join(alex, '.git/agent-board/run'), { recursive: true, force: true });
+    for (const shell of ['powershell', 'pwsh']) {
+      assert.equal(await execOut(shell, ['-NoProfile', '-Command', commandWindows], { cwd: alex, input: '{}' }), '');
+      // Copilot reads Claude's file too. PowerShell refuses all of that command, and runs no part of it.
+      const refused = await execOut(shell, ['-NoProfile', '-Command', command], { cwd: alex, input: '{}' }).then(() => null, (error) => error);
+      assert.equal(refused?.code, 1);
+      assert.match(refused.message, /An expression was expected/);
+      assert.ok(!existsSync(path.join(alex, '.git/agent-board/run')));
+    }
   });
 
   it('give a command that works from the folder the agent is in', async () => {

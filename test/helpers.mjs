@@ -7,6 +7,19 @@ import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 export const BOARD = fileURLToPath(new URL('../tool/board.mjs', import.meta.url));
+export const WINDOWS = process.platform === 'win32';
+/** Git brings a shell on Windows, and that's where apps run hooks there. */
+export const SH = WINDOWS ? path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/sh.exe') : '/bin/sh';
+export const REAL_GIT = execFileSync(...(WINDOWS ? ['where', ['git']] : [SH, ['-c', 'command -v git']]), { encoding: 'utf8' }).split(/\r?\n/)[0];
+const [, major, minor] = /(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' }));
+/** What compares branches needs a newer git. With an older one the board says it can't tell, which has its own test. */
+export const needsNewGit = (test) => (major > 2 || minor >= 45 ? test : (name, ...rest) => test(name, { skip: 'needs git 2.45' }, rest.at(-1)));
+/** Windows starts only an .exe by its bare name, so a script can't stand in for git or gh there. */
+export const STAND_IN = WINDOWS && "a script can't stand in for a program on Windows";
+export const NAMES = WINDOWS && 'Windows has no files with such names';
+/** A path as a shell and git's settings take it on Windows too. */
+export const slashed = (file) => file.replaceAll(path.sep, '/');
+export const SIGNALS = WINDOWS && 'Windows has no signals to send';
 const base = mkdtempSync(path.join(tmpdir(), 'agent-board-test-'));
 after(() => rmSync(base, { recursive: true, force: true }));
 // The settings of whoever runs these tests say nothing about the tool: theirs may turn off what is tested.
@@ -19,11 +32,11 @@ export const gitAsync = (cwd, ...args) =>
   });
 /** The environment without the agent running these tests, so nobody is recognised by accident. */
 // No agent, and a person who says so: with no terminal the board would ask. Clash warnings have their own tests.
-export const bare = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
+export const bare = { ...Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key.toUpperCase() === 'PATH' ? 'PATH' : key, value]).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
 
 export function exec(cwd, args, { input = '', env = {} } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [BOARD, ...args], { cwd, env: { ...bare, ...env } });
+    const child = spawn(process.execPath, [BOARD, ...args], { cwd, env: { ...bare, ...(env.HOME && { USERPROFILE: env.HOME }), ...env } });
     let out = '';
     let err = '';
     child.stdout.on('data', (chunk) => (out += chunk));
@@ -34,9 +47,11 @@ export function exec(cwd, args, { input = '', env = {} } = {}) {
   });
 }
 
+/** As git writes a path in its settings. */
+const escaped = (file) => file.replaceAll('\\', '\\\\');
+export const moved = (text, from, to) => text.replaceAll(escaped(from), () => escaped(to));
 const rewrite = (text, oldRemote, newRemote, person) =>
-  text
-    .replaceAll(oldRemote, () => newRemote)
+  moved(text, oldRemote, newRemote)
     .replace(/^(\tname = ).*$/m, (_, head) => `${head}${person}`)
     .replace(/^(\temail = ).*$/m, (_, head) => `${head}${person.toLowerCase()}@example.test`);
 

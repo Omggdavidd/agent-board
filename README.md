@@ -140,7 +140,7 @@ Keep your GitHub issues and pull request reviews. This is for the part before a 
 - **It doesn't start agents, merge code or lock files.**
 - **Its hooks run code from your repository**, from the last commit. Review changes to `.agent-board/` as you would any code.
 
-Not tested yet: Windows, git older than 2.48, GitLab and Bitbucket. [How it works, and every limit we know of](docs/details.md).
+It's tested on a Mac, Linux and Windows, and with GitHub and GitLab. On Windows, Codex and Copilot get no live updates, only what's new each time they write. With a git older than 2.45 it can't warn about clashes: `clash` and `doctor` say so. Not tested yet: Bitbucket, and the agent apps themselves on Windows. [How it works, and every limit we know of](docs/details.md).
 
 ## Make it yours
 

@@ -70,10 +70,12 @@ const command = (app, id) =>
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));
 
 const handler = (command) => ({ type: 'command', command, timeout: 10 });
+/** Codex runs hooks in PowerShell on Windows, which can't read ours and would say so at every prompt. */
+const quiet = (command) => ({ ...handler(command), commandWindows: 'exit 0' });
 /** Where each app keeps its hooks: under `key`, a list for each event. `events` says what we put in each list. */
 const HOOKS = [
   { file: '.claude/settings.json', app: 'claude', key: 'hooks', events: { SessionStart: (run) => ({ hooks: [handler(run)] }), UserPromptSubmit: (run) => ({ hooks: [handler(run)] }) } },
-  { file: '.codex/hooks.json', app: 'codex', key: 'hooks', events: { SessionStart: (run) => ({ hooks: [handler(run)] }), UserPromptSubmit: (run) => ({ hooks: [handler(run)] }) } },
+  { file: '.codex/hooks.json', app: 'codex', key: 'hooks', events: { SessionStart: (run) => ({ hooks: [quiet(run)] }), UserPromptSubmit: (run) => ({ hooks: [quiet(run)] }) } },
   { file: '.agents/hooks.json', app: 'antigravity', key: 'agent-board', events: { PreInvocation: handler } },
   { file: '.grok/hooks/agent-board.json', app: 'grok', key: 'hooks', events: { PostToolUse: (run) => ({ matcher: 'run_terminal_command', hooks: [handler(run)] }) } },
   { file: '.github/hooks/agent-board.json', app: 'copilot', key: 'hooks', also: { version: 1 }, events: { sessionStart: (run) => ({ type: 'command', bash: run, timeoutSec: 10 }) } },
@@ -88,6 +90,9 @@ const TRUST = {
   grok: 'In Grok: start it in the repository root, then type /hooks-trust.',
   copilot: 'In Copilot: start it in the repository root and choose "Yes, and remember this folder".',
 };
+/** Whose hooks can't run on Windows: Codex and Copilot start them in PowerShell. Claude Code uses the shell git brings. */
+const DEAF = process.platform === 'win32' ? ['codex', 'copilot'] : [];
+const HEARS_LATER = "no live updates on Windows. It still reads the rules, and hears what's new each time it writes to the board.";
 const PROGRAM = { claude: 'claude', codex: 'codex', antigravity: 'agy', grok: 'grok', copilot: 'copilot' };
 const ALSO = { codex: ' Codex asks before an agent writes to the board, because its sandbox blocks the network and .git.', antigravity: ' Its sandbox can hold back git too: allow the board when it asks.' };
 
@@ -117,6 +122,7 @@ export function steps(apps, fired) {
   for (const { app } of chosen(apps)) {
     const here = spawnSync(process.platform === 'win32' ? 'where' : 'which', [PROGRAM[app]], { stdio: 'ignore', windowsHide: true }).status === 0;
     if (fired(app)) found.push(`${app}: ready. It already gets live updates here.`);
+    else if (here && DEAF.includes(app)) found.push(`${app}: ready, but ${HEARS_LATER}`);
     else if (here) found.push(`${app}: ${TRUST[app]}${ALSO[app] ?? ''}`);
     else missing.push(app);
   }
@@ -425,6 +431,10 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
     const on = hasOurs(readJson(root, hook).value, hook, id);
     lines.push([on, on ? `${file} has the hooks.` : `${file} is missing the current hooks. Run: ${TOOL} init`]);
     if (!on) continue;
+    if (DEAF.includes(app)) {
+      lines.push([true, `${app} gets ${HEARS_LATER}`]);
+      continue;
+    }
     const at = lastRan(log, app);
     lines.push([!!at, at ? `${app} last ran them ${Math.round((now - at) / 60_000)} min ago.` : `${app} hasn't run them on this computer yet. If you use it: ${TRUST[app]}`]);
   }

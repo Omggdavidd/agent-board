@@ -9,7 +9,7 @@ import { plain, render } from '../tool/online.mjs';
 import { forPage } from '../tool/page.mjs';
 import { DEFAULTS, LIMITS, decide, readEvent, replay, view } from '../tool/rules.mjs';
 import { show, status } from '../tool/text.mjs';
-import { BOARD, bare, exec, git, team } from './helpers.mjs';
+import { bare, BOARD, exec, git, SIGNALS, team, WINDOWS } from './helpers.mjs';
 
 const logAt = (cwd) => openLog({ cwd, ref: 'refs/agent-board/log', remote: 'origin' });
 const state = async (cwd) => JSON.parse((await exec(cwd, ['status', '--json'])).out);
@@ -71,11 +71,11 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(existsSync(path.dirname(folder)), false);
   });
 
-  it('streams output before exit and shares local runs only with the answer', { timeout: 120_000 }, async (t) => {
+  it('shows a person output before the run ends, and shares local runs only with the answer', { timeout: 120_000 }, async (t) => {
     const { clones: [alex, sam] } = await team();
     const result = await finish(alex);
     const command = `${JSON.stringify(process.execPath)} -e "console.log('first output');process.stdin.once('data',()=>{console.log('last output');process.stdin.destroy()})"`;
-    const child = spawn(process.execPath, [BOARD, 'check', 'a', '--as', 'Codex#1', '--run', command, '--run', 'git diff --exit-code'], { cwd: sam, env: bare });
+    const child = spawn(process.execPath, [BOARD, 'check', 'a', '--as', 'me', '--run', command, '--run', 'git diff --exit-code'], { cwd: sam, env: bare });
     t.after(() => child.kill());
     let out = '', err = '', sawEarly = false, closed = false;
     child.stdout.on('data', (chunk) => {
@@ -90,6 +90,7 @@ describe('check command', { concurrency: 3 }, () => {
     const code = await new Promise((resolve) => child.on('close', (code) => { closed = true; resolve(code); }));
     assert.equal(code, 0, err);
     assert.ok(sawEarly);
+    assert.match(out, /\nlast output\n/, 'it heard what was typed');
     const folder = copyFrom({ out, err }, t);
     assert.equal((out.match(/Run ended with exit code 0/g) ?? []).length, 2);
     const expected = [{ command, code: 0 }, { command: 'git diff --exit-code', code: 0 }];
@@ -98,14 +99,14 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(saved.commit, git(folder, 'rev-parse', 'HEAD'));
     const log = logAt(alex);
     assert.equal(log.read(log.fetch()).events.some((event) => event.ran), false);
-    ok(await exec(sam, ['confirm', 'a', 'Passed', '--result', result, '--as', 'Codex#1']));
+    ok(await exec(sam, ['confirm', 'a', 'Passed', '--result', result, '--as', 'me']));
     const task = await taskAt(sam);
     assert.deepEqual(task.check.ran, expected);
     assert.match(task.checkSummary, /^checked by /);
     assert.doesNotMatch(task.checkSummary, /same person/);
     assert.equal(existsSync(path.dirname(folder)), false);
     assert.equal(JSON.parse(readFileSync(localFiles(sam)[0], 'utf8')).copy, undefined);
-    ok(await exec(sam, ['reject', 'a', 'Found another problem', '--result', result, '--as', 'Codex#1']));
+    ok(await exec(sam, ['reject', 'a', 'Found another problem', '--result', result, '--as', 'me']));
     assert.deepEqual((await taskAt(sam)).sentBack.ran, expected);
   });
 
@@ -130,7 +131,7 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(existsSync(third), false);
   });
 
-  it('reject attaches failed runs and removes the copy; a stopped run has no exit code', async (t) => {
+  it('reject attaches failed runs and removes the copy; a stopped run has no exit code', { skip: SIGNALS }, async (t) => {
     const { clones: [alex, sam] } = await team();
     const result = await finish(alex);
     const answer = await exec(sam, ['check', 'a', '--run', 'kill -TERM $$']);
@@ -143,7 +144,7 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(existsSync(folder), false);
   });
 
-  it('keeps a failed start as an unknown exit, so an earlier pass cannot stand in for it', async (t) => {
+  it('keeps a failed start as an unknown exit, so an earlier pass cannot stand in for it', { skip: WINDOWS && "Windows doesn't let a program delete the folder it runs in" }, async (t) => {
     const { clones: [alex, sam] } = await team();
     const result = await finish(alex);
     const remove = `${JSON.stringify(process.execPath)} -e "require('node:fs').rmSync(process.cwd(),{recursive:true,force:true})"`;

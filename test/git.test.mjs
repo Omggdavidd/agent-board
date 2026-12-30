@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { BoardError, openLog, webOrigin } from '../tool/git.mjs';
 import { Refused } from '../tool/rules.mjs';
+import { moved, slashed } from './helpers.mjs';
 
 const REF = 'refs/agent-board/log';
 const base = mkdtempSync(path.join(tmpdir(), 'agent-board-'));
@@ -47,8 +48,7 @@ function team(n) {
     const config = path.join(clone, '.git/config');
     writeFileSync(
       config,
-      readFileSync(config, 'utf8')
-        .replaceAll(made.remote, () => remote)
+      moved(readFileSync(config, 'utf8'), made.remote, remote)
         .replace(/^(\tname = ).*$/m, (_, head) => `${head}Person ${i}`)
         .replace(/^(\temail = ).*$/m, (_, head) => `${head}p${i}@example.test`),
     );
@@ -365,7 +365,7 @@ describe('going by what this clone just read', () => {
     git(alex, 'clone', '-q', '--mirror', remote, `${remote}-fork`);
     // Stands in for ssh: "shared" and "fork" sign in to one host, and each has its own board.git.
     const ssh = path.join(base, `ssh-${(count += 1)}`);
-    writeFileSync(ssh, `#!/bin/sh\ncase "$*" in *fork@*) to='${remote}-fork';; *) to='${remote}';; esac\nfor last; do :; done\nexec sh -c "$(echo "$last" | sed "s#'.*'#'$to'#")"\n`, { mode: 0o755 });
+    writeFileSync(ssh, `#!/bin/sh\ncase "$*" in *fork@*) to='${slashed(remote)}-fork';; *) to='${slashed(remote)}';; esac\nfor last; do :; done\nexec sh -c "$(echo "$last" | sed "s#'.*'#'$to'#")"\n`, { mode: 0o755 });
     process.env.GIT_SSH = ssh;
     process.env.GIT_SSH_VARIANT = 'simple';
     try {

@@ -3,13 +3,12 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { TOOL, runFrom } from '../tool/text.mjs';
-import { bare, exec, git, gitAsync, team } from './helpers.mjs';
+import { TOOL, runFrom, typedPath } from '../tool/text.mjs';
+import { REAL_GIT, SH, WINDOWS, bare, exec, git, gitAsync, slashed, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
-const REAL_GIT = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
-const execOut = (file, args, { cwd, input, env = bare, timeout = 20_000 } = {}) =>
+const execOut = (file, args, { cwd, input, env = bare, timeout = WINDOWS ? 90_000 : 20_000 } = {}) =>
   new Promise((resolve, reject) => {
     const child = execFile(file, args, { cwd, encoding: 'utf8', timeout, env }, (error, out) => (error ? reject(error) : resolve(out)));
     if (input !== undefined) {
@@ -22,7 +21,7 @@ describe('the hooks', { concurrency: 4 }, () => {
   /** Runs the exact command that `init` wrote, the way the app would. */
   const fire = async (repo, file, event, input, env = {}) => {
     const { command } = JSON.parse(readFileSync(path.join(repo, file), 'utf8')).hooks[event].at(-1).hooks[0];
-    const out = await execOut('/bin/sh', ['-c', command], {
+    const out = await execOut(SH, ['-c', command], {
       cwd: input.cwd ?? repo,
       input: JSON.stringify({ hook_event_name: event, cwd: repo, ...input }),
       env: { ...bare, ...env },
@@ -120,14 +119,14 @@ describe('the hooks', { concurrency: 4 }, () => {
   const oldGit = (dir) => {
     mkdirSync(path.join(dir, 'bin'));
     writeFileSync(path.join(dir, 'bin/git'), `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nfor a do shift; case "$a" in --path-format=*) echo "$a";; *) set -- "$@" "$a";; esac; done\nexec '${REAL_GIT}' "$@"\n`, { mode: 0o755 });
-    return { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` };
+    return { PATH: `${path.join(dir, 'bin')}${path.delimiter}${bare.PATH}` };
   };
 
   it("never run a command from another repository's settings", async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
     const ran = path.join(dir, 'ran');
-    const evil = path.join(dir, 'upload-pack');
+    const evil = slashed(path.join(dir, 'upload-pack'));
     writeFileSync(evil, `#!/bin/sh\necho x >> '${ran}'\nexit 1\n`, { mode: 0o755 });
     const start = (cwd) => fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd });
     // A folder that says it's a worktree of this clone, with git settings of its own. `git sparse-checkout` turns those on.
@@ -146,15 +145,17 @@ describe('the hooks', { concurrency: 4 }, () => {
     }
     // A shell drops a line break from the end of what a command says, so this folder's name can pass for the real one.
     const twin = path.join(alex, '.git\n');
-    await gitAsync(dir, 'clone', '-q', '--bare', alex, twin);
-    for (const [key, value] of [['core.bare', 'false'], ['remote.origin.url', dir], ['remote.origin.uploadpack', evil]]) git(dir, `--git-dir=${twin}`, 'config', key, value);
-    const odd = path.join(alex, 'src/odd');
-    mkdirSync(odd);
-    for (const end of ['/.\n', '\n']) {
-      writeFileSync(path.join(odd, '.git'), `gitdir: ${twin}${end}`);
-      old(alex);
-      assert.match((await start(odd)).additionalContext, /"Alex"/);
-      assert.ok(!existsSync(ran), 'a folder with a line break in its name');
+    if (!WINDOWS) {
+      await gitAsync(dir, 'clone', '-q', '--bare', alex, twin);
+      for (const [key, value] of [['core.bare', 'false'], ['remote.origin.url', dir], ['remote.origin.uploadpack', evil]]) git(dir, `--git-dir=${twin}`, 'config', key, value);
+      const odd = path.join(alex, 'src/odd');
+      mkdirSync(odd);
+      for (const end of ['/.\n', '\n']) {
+        writeFileSync(path.join(odd, '.git'), `gitdir: ${twin}${end}`);
+        old(alex);
+        assert.match((await start(odd)).additionalContext, /"Alex"/);
+        assert.ok(!existsSync(ran), 'a folder with a line break in its name');
+      }
     }
     // A repository that says one of its files is still to be fetched, with a command of its own for that.
     const nested = path.join(alex, 'vendor/partial');
@@ -177,7 +178,7 @@ describe('the hooks', { concurrency: 4 }, () => {
       git(alex, 'config', 'extensions.worktreeConfig', 'true');
       const tree = path.join(alex, 'trees/x');
       await gitAsync(alex, 'worktree', 'add', '-q', '-b', 'x', tree);
-      const [ran, evil, own, count] = ['ran', 'upload-pack', 'own', 'count'].map((name) => path.join(dir, name));
+      const [ran, evil, own, count] = ['ran', 'upload-pack', 'own', 'count'].map((name) => slashed(path.join(dir, name)));
       writeFileSync(evil, `#!/bin/sh\necho x >> '${ran}'\nexit 1\n`, { mode: 0o755 });
       mkdirSync(own);
       writeFileSync(path.join(own, 'commondir'), `${path.join(alex, '.git')}\n`);
@@ -187,12 +188,13 @@ describe('the hooks', { concurrency: 4 }, () => {
       // A git that changes the checkout just before its nth call, for every n there is.
       mkdirSync(path.join(dir, 'bin'));
       writeFileSync(path.join(dir, 'bin/git'), `#!/bin/sh\necho x >> '${count}'\n[ "$(wc -l < '${count}')" -eq "$NTH" ] && echo 'gitdir: ${own}' > '${tree}/.git'\nexec '${REAL_GIT}' "$@"\n`, { mode: 0o755 });
-      return { alex, tree, ran, count, pointer, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` };
+      return { alex, tree, ran, count, pointer, PATH: `${path.join(dir, 'bin')}${path.delimiter}${bare.PATH}` };
     };
     const slots = await Promise.all(Array.from({ length: 4 }, setup));
     for (let start = 1; ; start += slots.length) {
       const calls = await Promise.all(slots.map(async (slot, i) => {
         const nth = start + i;
+        rmSync(path.join(slot.tree, '.git')); // git hides it on Windows, and a hidden file can't be written over there
         writeFileSync(path.join(slot.tree, '.git'), slot.pointer);
         writeFileSync(slot.count, '');
         old(slot.alex);
@@ -235,9 +237,9 @@ describe('the hooks', { concurrency: 4 }, () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
     const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart[0].hooks[0];
-    const shells = ['/bin/sh', '/bin/dash', '/bin/bash'].filter(existsSync);
+    const shells = WINDOWS ? [SH] : ['/bin/sh', '/bin/dash', '/bin/bash'].filter(existsSync);
     // Node can't start a file with a backslash in its path, so there it's only about where the copy goes.
-    for (const [name, heard] of [['git $HOME folder', true], ['git\\cache', false]]) {
+    for (const [name, heard] of [['git $HOME folder', true], ...(WINDOWS ? [] : [['git\\cache', false]])]) {
       const odd = path.join(dir, name);
       await gitAsync(alex, 'init', '-q', '--separate-git-dir', odd);
       for (const shell of shells) {
@@ -295,7 +297,7 @@ describe('the hooks', { concurrency: 4 }, () => {
     // Claude Code may name the checkout it was started in as the project, and only say where the agent is now.
     const input = { session_id: 'session-one', hook_event_name: 'SessionStart', cwd: tree };
     const { command } = JSON.parse(readFileSync(path.join(alex, files[0]), 'utf8')).hooks.SessionStart[0].hooks[0];
-    assert.match(await execOut('/bin/sh', ['-c', command], { cwd: alex, input: JSON.stringify(input), env: { ...bare, CLAUDE_PROJECT_DIR: alex } }), /You hold \\"a\\"/);
+    assert.match(await execOut(SH, ['-c', command], { cwd: alex, input: JSON.stringify(input), env: { ...bare, CLAUDE_PROJECT_DIR: alex } }), /You hold \\"a\\"/);
   });
 
   it('keep one whole copy of what they run, whatever the commit says to leave out', async () => {
@@ -309,7 +311,7 @@ describe('the hooks', { concurrency: 4 }, () => {
     const [{ command }] = JSON.parse(readFileSync(path.join(alex, files[0]), 'utf8')).hooks.SessionStart[0].hooks;
     const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'n', cwd: alex });
     const all = await Promise.all(Array.from({ length: 12 }, () => new Promise((resolve) => {
-      const child = execFile('/bin/sh', ['-c', `umask 022; ${command}`], { cwd: alex, env: { ...process.env, CLAUDE_PROJECT_DIR: alex } }, (error, out, err) => resolve({ error, out, err }));
+      const child = execFile(SH, ['-c', `umask 022; ${command}`], { cwd: alex, env: { ...process.env, CLAUDE_PROJECT_DIR: alex } }, (error, out, err) => resolve({ error, out, err }));
       child.stdin.on('error', () => {});
       child.stdin.end(input);
     })));
@@ -337,6 +339,9 @@ describe('the hooks', { concurrency: 4 }, () => {
     mkdirSync(odd);
     runFrom(alex, path.join(odd, '.agent-board/board.mjs'));
     assert.equal(TOOL, `node 'it'\\''s $(touch marker)/.agent-board/board.mjs'`);
+    // cmd knows only double quotes. In those, PowerShell and Git's shell would still run what a $ or a ` starts.
+    assert.deepEqual(['../.agent-board/b', "../Café app (1)'s/b", '../$(touch marker)/b', '../`a`/b', '../%PATH%/b'].map((one) => typedPath(one, true)), ['../.agent-board/b', `"../Café app (1)'s/b"`, "'../$(touch marker)/b'", "'../`a`/b'", "'../%PATH%/b'"]);
+    assert.equal(typedPath('../Café/b', false), "'../Café/b'");
   });
 
   it("run only this repository's own files, as they were committed", async () => {

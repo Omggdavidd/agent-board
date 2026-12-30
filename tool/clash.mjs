@@ -117,6 +117,11 @@ function notesAt(common) {
     },
   };
 }
+/** Whether this git, by what `git --version` says, can compare branches the way this needs. */
+export function canCompare(said) {
+  const [, major, minor] = (/git version (\d+)\.(\d+)/.exec(said) ?? []).map(Number);
+  return major > 2 || (major === 2 && minor >= 45);
+}
 /** Each tip is first merged with main. Pair checks then compare only work added to main. */
 export async function findClashes({ cwd = process.cwd(), remote = 'origin', board, known = false, all = false, days = 14, main, commit, where, deadline = Infinity, notes } = {}) {
   const empty = { exact: true, known, all, ageMs: null, clashes: [], mainConflicts: [], branches: [] };
@@ -142,10 +147,7 @@ export async function findClashes({ cwd = process.cwd(), remote = 'origin', boar
     if (got.code === 0) { mainOid = got.out.trim(); main = ref; break; }
   }
   if (!mainOid) return { ...empty, message: 'No main branch found; use clash --main <branch>.' };
-  const version = /git version (\d+)\.(\d+)/.exec(run(['--version']).out);
-  const minor = version && Number(version[1]) === 2 ? Number(version[2]) : 0;
-  const exact = minor >= 45 || Number(version?.[1]) > 2;
-  if (!exact) return { ...empty, exact: false, message: 'Clash needs Git 2.45 or newer to compare work on top of main; conflicts unknown.' };
+  if (!canCompare(run(['--version']).out)) return { ...empty, exact: false, message: 'Clash needs Git 2.45 or newer to compare work on top of main; conflicts unknown.' };
   const mainTree = run(['rev-parse', `${mainOid}^{tree}`]).out.trim();
   const fields = run(['for-each-ref', '--no-merged', mainOid, '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)%00%(symref)%00', 'refs/heads/', 'refs/remotes/']).out.split('\0');
   const candidates = [];
@@ -294,7 +296,7 @@ export async function findClashes({ cwd = process.cwd(), remote = 'origin', boar
   });
   if (Object.keys(fresh).length || missing.length || !known) remember({ ...met, ...fresh });
   clashes.sort((a, b) => a.right.branch.localeCompare(b.right.branch));
-  return { ...empty, main, exact, fetchedAt, ageMs: fetchedAt === null ? null : Math.max(0, Date.now() - fetchedAt), branches: live, mainConflicts, clashes, ...(own.halfway ? { halfway: true } : {}) };
+  return { ...empty, main, fetchedAt, ageMs: fetchedAt === null ? null : Math.max(0, Date.now() - fetchedAt), branches: live, mainConflicts, clashes, ...(own.halfway ? { halfway: true } : {}) };
 }
 
 /** The pairs that changed the same file, or where one has a file and the other a folder of that name. */

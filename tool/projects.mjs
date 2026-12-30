@@ -35,7 +35,7 @@ export function boardIn(root) {
   return openLog({ cwd: root, ref: at.ref, remote: at.remote });
 }
 
-const HOME = realpathSync(homedir());
+const HOME = realpathSync.native(homedir()); // on Windows only this one settles on one name for a folder
 const about = (at) => statSync(at, { throwIfNoEntry: false });
 /** The .git folder a checkout belongs to: a worktree only has a file that names it. */
 function gitOf(root) {
@@ -62,7 +62,7 @@ const readAt = (git) => {
 };
 const real = (folder) => {
   try {
-    return [realpathSync(folder)];
+    return [realpathSync.native(folder)];
   } catch {
     return []; // it was there when the page started
   }

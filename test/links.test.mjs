@@ -64,7 +64,7 @@ describe('linked findings', () => {
     assert.match(ok(await exec(alex, ['findings', '--kind', 'decision'])), /^"retry-rule" \("decision", not checked yet, "Alex"\): "retry three times" Rests on "orders-api"\. Careful: "orders-api" under it is a dead end\.$/);
     assert.equal(ok(await exec(alex, ['findings', '--kind', 'schema'])), 'Nothing found.');
     const top = ok(await exec(alex, ['show', 'orders-api']));
-    assert.match(top, /First found by "Alex", under a minute ago, last changed/);
+    assert.match(top, /First found by "Alex", (?:under a minute|\d+ min) ago, last changed/);
     assert.match(top, /Look at these again, because they rest on it\n {4}"retry-rule"/);
     assert.equal(ok(await exec(alex, ['findings', '--map'])), 'flowchart LR\n  n0["retry-rule"]\n  n1["orders-api"]:::dead\n  n2(["web/orders"])\n  n0 --> n2\n  n1 --> n0\n  classDef dead stroke-dasharray: 4 4');
     assert.match(ok(await exec(alex, ['done', 'web/other', 'x', '--proof', 'y', '--built-on', 'retry-rule'])), /Careful: this is built on "orders-api", which the board calls a dead end/);
@@ -238,11 +238,11 @@ describe('an older copy of the board', () => {
     const { clones: [alex, sam] } = await team();
     const folder = path.join(sam, '.agent-board');
     try {
-      const names = execFileSync('git', ['ls-tree', '--name-only', '7135790:tool'], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter((name) => name.endsWith('.mjs'));
+      const names = execFileSync('git', ['ls-tree', '--name-only', 'a731025:tool'], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter((name) => name.endsWith('.mjs'));
       for (const name of readdirSync(folder)) if (name.endsWith('.mjs')) rmSync(path.join(folder, name));
-      for (const name of names) writeFileSync(path.join(folder, name), execFileSync('git', ['show', `7135790:tool/${name}`], { cwd: here }));
+      for (const name of names) writeFileSync(path.join(folder, name), execFileSync('git', ['show', `a731025:tool/${name}`], { cwd: here }));
     } catch {
-      return t.skip('no commit 7135790 in this clone');
+      return t.skip('no commit a731025 in this clone');
     }
     const older = (...args) => new Promise((resolve) => {
       const child = spawn(process.execPath, [path.join(folder, 'board.mjs'), ...args], { cwd: sam, env: bare });

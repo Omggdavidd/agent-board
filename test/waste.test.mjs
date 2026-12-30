@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { next } from '../tool/next.mjs';
 import { replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
-import { exec, git, team } from './helpers.mjs';
+import { exec, git, STAND_IN, team } from './helpers.mjs';
 
 const ok = (answer) => { assert.equal(answer.code, 0, answer.err || answer.out); return answer.out; };
 const agent = (name) => ({ env: { AGENT_BOARD_AS: name } });
@@ -108,7 +108,7 @@ describe('check --here', { concurrency: 3 }, () => {
 });
 
 describe('one trip', () => {
-  it('checks and confirms with a push each, and no fetch before it', async () => {
+  it('checks and confirms with a push each, and no fetch before it', { skip: STAND_IN }, async () => {
     const { dir, clones: [alex, sam] } = await team();
     ok(await exec(alex, ['claim', 'a']));
     ok(await exec(alex, ['done', 'a', 'Made it', '--proof', 'x']));

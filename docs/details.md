@@ -175,7 +175,13 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 - **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't start agents, merge code or lock files.**
 
-Windows isn't tested yet, nor a git older than 2.48. In a partial clone where sparse checkout leaves `.agent-board/` out, the hooks say nothing: they never fetch the missing files. They read a remote written as a relative path from the outermost checkout, so a worktree with a relative remote of its own hears nothing new.
+It's tested with git 2.39 and newer. Before 2.45, git can't compare branches the way `clash` needs, so `clash` says that conflicts are unknown, `done` can't warn, and `doctor` tells you why; the rest works.
+
+The tests pass on Windows too, except those that need something Windows doesn't have, which are skipped. A whole session between two clones ran there as well, with git changing line ends, and a claim from PowerShell and from cmd. The hooks work in Git's own shell, which is where Claude Code starts them. Codex and Copilot start hooks in PowerShell, which can't run ours: Codex stays quiet there. Copilot has nothing to run from its own file, but it reads Claude's too: PowerShell refuses that command whole, and we haven't seen what Copilot says about it. Both still read the rules in `AGENTS.md`, and hear what's new each time they write. The apps themselves haven't been tried on Windows yet.
+
+It's tested against a GitLab server too, with the board hidden and on a branch. The online page and the check of who pushed what are for GitHub only. Bitbucket isn't tested.
+
+In a partial clone where sparse checkout leaves `.agent-board/` out, the hooks say nothing: they never fetch the missing files. They read a remote written as a relative path from the outermost checkout, so a worktree with a relative remote of its own hears nothing new.
 
 ## Take it out
 

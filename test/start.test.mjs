@@ -259,6 +259,7 @@ describe('start, and what is yours', () => {
     const server = createServer((_, res) => res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"' }).end());
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
+      git(alex, 'config', 'credential.helper', ''); // on Windows it would answer in git's place
       git(alex, 'remote', 'set-url', 'origin', `http://TOKENuser@127.0.0.1:${server.address().port}/r.git`);
       const { code, out, err } = await exec(alex, ['start', '--yes'], { env: { GIT_TERMINAL_PROMPT: '0' } });
       assert.notEqual(code, 0);

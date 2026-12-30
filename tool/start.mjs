@@ -132,7 +132,10 @@ export function look(log, remote) {
 function own(root, args, hide = false) {
   const env = { ...process.env };
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[key];
-  const run = (stderr) => spawnSync('git', args, { cwd: root, env, stdio: ['inherit', 'inherit', stderr], windowsHide: true }).status === 0;
+  // On Windows git warns, file by file, that line ends will change. That's no news, and nothing to act on. Someone who
+  // chose what git says about it keeps that.
+  const calm = process.platform === 'win32' && !spawnSync('git', ['config', 'core.safecrlf'], { cwd: root, env, encoding: 'utf8', windowsHide: true }).stdout?.trim();
+  const run = (stderr) => spawnSync('git', [...(calm ? ['-c', 'core.safecrlf=false'] : []), ...args], { cwd: root, env, stdio: ['inherit', 'inherit', stderr], windowsHide: true }).status === 0;
   if (!hide) return run('inherit');
   // Git would repeat what stands in the address. Through a file, not a pipe: that waits for whatever a git hook leaves running.
   const folder = mkdtempSync(path.join(tmpdir(), 'agent-board-'));

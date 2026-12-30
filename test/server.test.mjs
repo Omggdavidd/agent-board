@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, request as ask } from 'node:http';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openLog } from '../tool/git.mjs';
 import { forPage } from '../tool/page.mjs';
 import { reader, settings, site } from '../tool/server.mjs';
-import { bare, exec, git, repo } from './helpers.mjs';
+import { bare, exec, git, repo, WINDOWS } from './helpers.mjs';
 
 const TOKEN = 'github_pat_test';
 const PASSWORD = 'correct horse battery';
@@ -169,7 +169,8 @@ test('the same board as the git reader gives, with merges, broken entries and on
   git(alex, 'fetch', '-q', 'origin', 'agent-board');
   let tip = git(alex, 'rev-parse', 'FETCH_HEAD');
   const tree = git(alex, 'rev-parse', `${tip}^{tree}`);
-  const add = (message, ...parents) => git(alex, 'commit-tree', tree, ...parents.flatMap((one) => ['-p', one]), '-m', message);
+  // By file, as Windows caps what fits on a command line.
+  const add = (message, ...parents) => execFileSync('git', ['commit-tree', tree, ...parents.flatMap((one) => ['-p', one]), '-F', '-'], { cwd: alex, input: `${message}\n`, encoding: 'utf8' }).trim();
   const aside = add(entry(1), tip); // only reachable as a second parent, so never on the log
   tip = add(entry(2), tip, aside);
   tip = add('no entry at all', tip);
@@ -261,10 +262,10 @@ test('GitHub is slow: nobody waits for long', async () => {
   const hub = await github(chain(2));
   const log = read(hub, { first: 300, later: 100 });
   await log.look();
-  hub.ms = 1_000;
+  hub.ms = WINDOWS ? 5_000 : 1_000;
   const start = Date.now();
   const { board, problem } = await log.look();
-  assert.ok(Date.now() - start < 600);
+  assert.ok(Date.now() - start < hub.ms * 0.6);
   assert.match(problem, /took too long/);
   assert.equal(board.events.length, 2);
   const first = await read(hub, { first: 100 }).look();
@@ -373,7 +374,8 @@ test('nobody sees anything without the password', async () => {
 
 test('wrong passwords wait, and never keep the right one out', async () => {
   const hub = await github(chain(1));
-  const url = await listen(site(env(hub), { wrongWait: 700 }));
+  const wait = WINDOWS ? 5_000 : 700; // sending this many takes the shared machines there most of a second
+  const url = await listen(site(env(hub), { wrongWait: wait }));
   const start = Date.now();
   const wrong = [];
   for (let wave = 0; wave < 5; wave += 1) { // macOS turns connections away past 128 in the same moment
@@ -381,9 +383,9 @@ test('wrong passwords wait, and never keep the right one out', async () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   assert.equal((await fetch(url, { headers: basic(PASSWORD) })).status, 200);
-  assert.ok(Date.now() - start < 650, 'the right one went first');
+  assert.ok(Date.now() - start < wait - 50, 'the right one went first');
   const said = await Promise.all(wrong);
-  assert.ok(Date.now() - start >= 690);
+  assert.ok(Date.now() - start >= wait - 10);
   assert.deepEqual([said.filter((one) => one === 401).length, said.filter((one) => one === 'cut').length], [100, 30]);
 });
 
@@ -458,7 +460,7 @@ test('runs by itself with node, and says what is missing', async () => {
 
 test('importing it does nothing, and gives Vercel one function', async () => {
   const before = open.length;
-  const { default: board, FILES } = await import(`${path.join(path.dirname(SERVER), 'server.mjs')}?again`);
+  const { default: board, FILES } = await import(`${pathToFileURL(path.join(path.dirname(SERVER), 'server.mjs'))}?again`);
   assert.equal(typeof board, 'function');
   assert.equal(board.length, 2, 'Vercel tells (request, response) from a web handler by this');
   assert.deepEqual(FILES.map((url) => path.basename(url.pathname)), ['browser.mjs', 'logos.mjs']);

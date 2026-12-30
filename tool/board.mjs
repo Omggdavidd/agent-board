@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
 import { localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
-import { clashCommand, lookForClashes } from './clash.mjs';
+import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
@@ -979,7 +979,7 @@ async function start(options) {
   const address = online(log);
   if (address) say(`Your team can open it at ${address}`);
   const gaps = reach(root, log, apps);
-  const left = [...steps(apps, (app) => lastRan(log, app)).found.filter((line) => !/: ready\./.test(line)), ...gaps];
+  const left = [...steps(apps, (app) => lastRan(log, app)).found.filter((line) => !/: ready[.,]/.test(line)), ...gaps];
   if (left.length) say(`\nOnly you can do these, once:\n${left.map((line) => `  - ${line}`).join('\n')}`);
   if (!git.isMain) return say(`\nTeammates get the board once ${git.branch} is merged into ${git.main}. After that, this gives you a message for them: ${TOOL} invite`);
   say('\nWorking with someone? Give them write access to the repository, and send them what is between the lines. They paste it into their own agent.\n\n----------');
@@ -1007,7 +1007,7 @@ function commitLines(log, remote, existing) {
   const branch = ask('symbolic-ref', '--quiet', '--short', 'HEAD');
   const push = branch && ask('rev-parse', '--symbolic-full-name', '@{upstream}') === `refs/remotes/${remote}/${branch}` ? 'git push' : `git push -u ${remote} HEAD`;
   const lines = [...(branch ? [] : ['git switch -c add-agent-board']), `git add -- ${files.join(' ')}`, `git commit -m "${existing ? 'Update' : 'Add'} the agent board"`, ...(alone ? [] : [push])];
-  const from = log.root === realpathSync(process.cwd()) ? '' : ' From the top folder of the repository:';
+  const from = !path.relative(log.root, realpathSync.native(process.cwd())) ? '' : ' From the top folder of the repository:';
   const why = alone ? 'commit them. The live updates start then.' : "commit and push them. Until then nobody else has the board, and the live updates don't start.";
   return [`Look at the changes, then ${why}${from}${lines.map((line) => `\n       ${line}`).join('')}`];
 }
@@ -1074,6 +1074,7 @@ function uninstall(options) {
 
 function runDoctor(ctx) {
   const lines = doctor(ctx.log.root, ctx.log, label(ctx.me), Date.now(), { id: readConfig(ctx.log)?.id, apps: readConfig(ctx.log)?.apps, remotes: remotes(ctx.log) });
+  if (!canCompare(ctx.log.git(['--version']).out)) lines.push([false, "Your git is older than 2.45, so nothing here can warn about clashing branches. The rest works."]);
   for (const [ok, line] of lines) say(`${ok ? 'ok   ' : 'needs'} ${line}`);
 }
 
