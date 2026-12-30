@@ -149,6 +149,53 @@ describe('leaving a task', () => {
 });
 
 describe('done needs someone else to check it', () => {
+  it('keeps full commit ids and remote status, and skips bad fields on replay', () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    for (const fields of [{ commit: 'abc' }, { commit: null }, { commit: 12 }, { commit: 'g'.repeat(40) }, { commit: 'a'.repeat(41) }, { commit: 'a'.repeat(40), pushed: 'no' }, { pushed: false }]) {
+      const raw = { v: 1, type: 'done', who: alex, at: T0 + MIN, task: 'a', ...PROOF, ...fields };
+      assert.equal(readEvent(raw), null);
+      b.log.push({ id: `bad${b.log.length}`, raw });
+      assert.equal(b.read().tasks.get('a').state, 'claimed');
+    }
+    b.act(2, alex, 'done', 'a', { ...PROOF, commit: 'a'.repeat(40), pushed: false, where: 'work' });
+    assert.equal(b.read().tasks.get('a').result.commit, 'a'.repeat(40));
+    assert.equal(b.read().tasks.get('a').result.pushed, false);
+    b.act(3, alex, 'claim', 'a');
+    b.act(4, alex, 'done', 'a', { ...PROOF, commit: 'b'.repeat(64), pushed: true });
+    assert.equal(b.read().tasks.get('a').result.commit, 'b'.repeat(64));
+    assert.equal(b.read().tasks.get('a').result.pushed, true);
+  });
+
+  it('lets only the same worker take back an unchecked result, without a failed try', () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    b.act(1, alex, 'done', 'a', PROOF);
+    const of = b.read().tasks.get('a').result.id;
+    for (const who of [sam, alexCodex, { ...alex, worker: '2' }]) {
+      b.refuse(/waits for a check/, 2, who, 'claim', 'a', { take: true });
+      b.log.push({ id: `bad${b.log.length}`, raw: { v: 1, type: 'claim', task: 'a', at: T0 + 2 * MIN, who, take: true } });
+      assert.equal(b.read().tasks.get('a').state, 'to-check');
+    }
+    b.act(3, alex, 'claim', 'a');
+    const taken = b.at('a', 3);
+    assert.equal(taken.state, 'claimed');
+    assert.equal(taken.result, null);
+    assert.equal(taken.tries, 0);
+    assert.equal(taken.takenBack[0].id, of);
+    assert.equal(b.read().events.at(-1).tookBack, of);
+    for (const type of ['confirm', 'reject']) {
+      const fields = { of, checked: 'ran it', why: 'bad' };
+      b.refuse(/taken back.*gone/, 4, sam, type, 'a', fields);
+      b.log.push({ id: `bad${b.log.length}`, raw: { v: 1, type, task: 'a', who: sam, at: T0 + 4 * MIN, ...fields } });
+      assert.equal(b.read().tasks.get('a').state, 'claimed');
+    }
+    b.act(5, alex, 'done', 'a', PROOF);
+    b.refuse(/taken back.*gone/, 6, sam, 'confirm', 'a', { of, checked: 'ran it' });
+    b.act(7, sam, 'confirm', 'a', { checked: 'ran the new work' });
+    b.refuse(/is done/, 8, alex, 'claim', 'a');
+  });
+
   const finished = (options) => {
     const b = board(options);
     b.act(0, alex, 'claim', 'a');
@@ -265,6 +312,22 @@ describe('findings', () => {
 });
 
 describe('settings', () => {
+  it('lets only a person weaken checking, including when the log is replayed', () => {
+    for (const who of [alex, { ...human, session: 'same' }, { ...human, agentApp: true }]) {
+      for (const [from, to] of [['other-agent', 'off'], ['other-person', 'other-agent'], ['other-person', 'off']]) {
+        const b = board({ check: from });
+        b.refuse(/person has to run settings/, 1, who, 'settings', undefined, { settings: { check: to } });
+        b.log.push({ id: 'bad', raw: { v: 1, type: 'settings', who, at: T0 + MIN, settings: { check: to, staleMinutes: 1 } } });
+        assert.equal(b.read().config.check, from);
+        assert.equal(b.read().config.staleMinutes, 45, 'a refused entry changes nothing');
+        b.act(2, human, 'settings', undefined, { settings: { check: to } });
+        assert.equal(b.read().config.check, to);
+        b.act(3, who, 'settings', undefined, { settings: { check: 'other-person' } });
+        assert.equal(b.read().config.check, 'other-person');
+      }
+    }
+  });
+
   it('apply from their own entry on, and a malformed one changes nothing', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
@@ -309,15 +372,24 @@ describe('a log someone wrote by hand', () => {
   it('can be read when a newer version wrote in it, but not written to', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
-    b.log.push({ id: 'x', raw: { v: 2, type: 'claim', at: T0, who: sam, task: 'b' } });
+    b.log.push({ id: 'x', raw: { v: 3, type: 'claim', at: T0, who: sam, task: 'b' } });
     b.refuse(/"Sam\/Codex" uses a newer version.*settings skip=x/, 1, sam, 'claim', 'c');
     assert.equal(b.at('a', 1).holder.person, 'Alex');
     b.act(2, human, 'settings', undefined, { settings: { skip: 'zz' } });
     b.refuse(/newer version/, 3, sam, 'claim', 'c');
-    b.log.push({ id: 'aa11', raw: { v: 2, type: 'claim', at: T0, who: sam, task: 'b' } });
+    b.log.push({ id: 'aa11', raw: { v: 3, type: 'claim', at: T0, who: sam, task: 'b' } });
     b.log.splice(b.log.findIndex((e) => e.id === 'x'), 1);
     b.act(4, human, 'settings', undefined, { settings: { skip: 'aa11' } });
     b.act(5, sam, 'claim', 'c');
+  });
+
+  it('keeps copies from before results could be taken back from checking one that was', () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    b.act(1, alex, 'done', 'a', { text: 'x', proof: 'y' });
+    b.act(2, alex, 'claim', 'a');
+    assert.deepEqual(b.log.map(({ raw }) => raw.v), [1, 1, 2]);
+    assert.equal(b.at('a', 3).holder.person, 'Alex');
   });
 
   it("can't move time backwards", () => {

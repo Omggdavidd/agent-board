@@ -14,21 +14,42 @@ const APPS = [
   { app: 'Grok', process: /(^|\/)grok/i, on: (e) => e.GROK_AGENT || e.GROK_SESSION_ID, session: (e) => e.GROK_SESSION_ID },
   { app: 'Cursor', process: /(^|\/)cursor/i, on: (e) => e.CURSOR_AGENT, session: () => null },
   { app: 'Copilot', process: /(^|\/)copilot/i, on: (e) => e.COPILOT_CLI, session: (e) => e.COPILOT_AGENT_SESSION_ID },
+  // These are by what each app says it sets. Nobody has run the board in them yet.
+  { app: 'Amp', process: /(^|\/)amp$/i, on: (e) => e.AGENT === 'amp', session: () => null },
+  { app: 'Cline', process: /(^|\/)cline/i, on: (e) => e.CLINE_WRAPPER_PATH, session: () => null },
+  { app: 'Goose', process: /(^|\/)goose/i, on: (e) => e.AGENT === 'goose' || e.GOOSE_TERMINAL, session: () => null },
+  { app: 'Kilo', process: /(^|\/)kilo/i, on: (e) => e.KILO_RUN_ID || e.KILO, session: (e) => e.KILO_RUN_ID },
+  { app: 'Kiro', process: /(^|\/)kiro/i, on: (e) => e.KIRO_SESSION_ID, session: (e) => e.KIRO_SESSION_ID },
+  { app: 'Pi', process: /(^|\/)pi$/i, on: (e) => e.PI_CODING_AGENT, session: () => null },
 ];
+/** The names these write under. */
+export const KNOWN = APPS.map(({ app }) => app);
+
+/** Many apps say who they are here, as "deepseek" or "qwen-code_1-2". Some only say that they are one. */
+function named(value) {
+  const name = /^[a-z][a-z .-]*[a-z]/i.exec(value ?? '')?.[0].trim();
+  return !name || /^(true|yes|on|agent)$/i.test(name) || !isName(name) ? 'Agent' : name[0].toUpperCase() + name.slice(1);
+}
 
 /** Two sessions of one app are two workers, so one can't write on the other's claim by accident. */
-const short = (session) => (session ? createHash('sha256').update(String(session)).digest('hex').slice(0, 4) : null);
+export const short = (session) => (session ? createHash('sha256').update(String(session)).digest('hex').slice(0, 4) : null);
 
-export function whoami(log, { as, app, session, env = process.env } = {}) {
+export function whoami(log, { as, app, session, env = process.env, terminal = [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY) } = {}) {
   const person = personName(log, env);
   if (app) return { person, agent: app, worker: short(session), session: short(session) };
   let found = APPS.filter((entry) => entry.on(env));
   if (found.length > 1) found = nearest(found);
-  const chosen = as ?? env.AGENT_BOARD_AS;
-  if (chosen) return parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null);
+  // Someone who has this set in their shell starts their agents from it too, and those aren't them.
+  const chosen = as ?? (env.AGENT_BOARD_AS === 'me' && (found.length || env.AI_AGENT) ? undefined : env.AGENT_BOARD_AS);
+  // An app stays an app under --as me, even when it has no session id.
+  if (chosen) return { ...parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null), ...(found.length || env.AI_AGENT ? { agentApp: true } : {}) };
   if (found.length > 1) throw new BoardError(`More than one agent app is running this (${found.map((f) => f.app).join(', ')}). Say which with --as Claude.`);
   // Some apps say only that they are an agent. Taking one for the person would let it check work as if it were them.
-  if (found.length === 0) return { person, agent: env.AI_AGENT ? 'Agent' : null, worker: null, session: null };
+  if (found.length === 0) {
+    if (env.AI_AGENT) return { person, agent: named(env.AI_AGENT), worker: null, session: null };
+    // With no terminal this is a program, and most likely an agent this list doesn't know. It has to say so before it writes.
+    return { person, agent: null, worker: null, session: null, ...(terminal ? {} : { unknown: true }) };
+  }
   const id = short(found[0].session(env));
   return { person, agent: found[0].app, worker: id, session: id };
 }

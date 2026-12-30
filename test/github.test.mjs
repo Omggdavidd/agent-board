@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
 import { doubts, online, place, pushers, withLogins } from '../tool/github.mjs';
 import { plain, render } from '../tool/online.mjs';
-import { bare, exec, git, repo } from './helpers.mjs';
+import { bare, exec, git, gitAsync, repo } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const codex = { CODEX_THREAD_ID: 'thread-one' };
@@ -18,25 +19,69 @@ async function confirm(clone, task, env) {
 }
 const BRANCH = 'refs/heads/agent-board';
 
+let ghTpl;
+let ghCount = 0;
+
+function ghTemplate() {
+  ghTpl ??= (async () => {
+    const made = repo();
+    for (const clone of made.clones) {
+      git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
+      git(clone, 'config', `url.${made.remote}.insteadOf`, 'https://github.com/acme/app.git');
+    }
+    const [alex, sam] = made.clones;
+    const started = await exec(alex, ['init']);
+    assert.equal(started.code, 0, started.err);
+    await gitAsync(alex, 'add', '-A');
+    await gitAsync(alex, 'commit', '-q', '-m', 'board');
+    await gitAsync(alex, 'push', '-q', 'origin', 'HEAD:main');
+    await gitAsync(sam, 'pull', '-q', 'origin', 'main');
+    return { ...made, started };
+  })();
+  return ghTpl;
+}
+
 /** Clones whose remote is on GitHub as far as anyone can tell, with a `gh` that answers from a file. */
 async function onGitHub(...init) {
-  const made = repo();
-  for (const clone of made.clones) {
-    git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
-    git(clone, 'config', `url.${made.remote}.insteadOf`, 'https://github.com/acme/app.git');
+  let made;
+  let started;
+  if (init.length === 0) {
+    const tpl = await ghTemplate();
+    const dir = path.join(path.dirname(tpl.dir), `gh${(ghCount += 1)}`);
+    const remote = path.join(dir, 'remote.git');
+    await cp(tpl.remote, remote, { recursive: true });
+    const clones = await Promise.all(
+      tpl.clones.map(async (src) => {
+        const clone = path.join(dir, path.basename(src));
+        await cp(src, clone, { recursive: true });
+        const config = path.join(clone, '.git/config');
+        await writeFile(config, (await readFile(config, 'utf8')).replaceAll(tpl.remote, () => remote));
+        return clone;
+      }),
+    );
+    made = { dir, remote, clones };
+    started = tpl.started;
+  } else {
+    made = repo();
+    for (const clone of made.clones) {
+      git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
+      git(clone, 'config', `url.${made.remote}.insteadOf`, 'https://github.com/acme/app.git');
+    }
   }
   const bin = path.join(made.dir, 'bin');
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/asked"\n[ -f "${bin}/fails" ] && { cat "${bin}/fails" >&2; exit 1; }\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n'\ncat "${bin}/rows"\n`, { mode: 0o755 });
   writeFileSync(path.join(bin, 'rows'), '[]');
   const env = { PATH: `${bin}:${bare.PATH}` };
-  const [alex, sam] = made.clones;
-  const started = await exec(alex, ['init', ...init], { env });
-  assert.equal(started.code, 0, started.err);
-  git(alex, 'add', '-A');
-  git(alex, 'commit', '-q', '-m', 'board');
-  git(alex, 'push', '-q', 'origin', 'HEAD:main');
-  git(sam, 'pull', '-q', 'origin', 'main');
+  if (init.length > 0) {
+    const [alex, sam] = made.clones;
+    started = await exec(alex, ['init', ...init], { env });
+    assert.equal(started.code, 0, started.err);
+    await gitAsync(alex, 'add', '-A');
+    await gitAsync(alex, 'commit', '-q', '-m', 'board');
+    await gitAsync(alex, 'push', '-q', 'origin', 'HEAD:main');
+    await gitAsync(sam, 'pull', '-q', 'origin', 'main');
+  }
   const order = () => git(made.remote, 'rev-list', '--reverse', '--first-parent', 'agent-board').split('\n');
   /** GitHub's record, newest first: one push for each entry, by whoever `who` names for it. */
   const record = (who) => {
@@ -68,7 +113,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     assert.doesNotMatch(waiting, /<img|<h1>|[^\\]\]\(https:\/\/evil|[^>]@everyone/);
     assert.equal(waiting.match(/<\/details>/g).length, 1, 'only our own');
     await confirm(sam, 'api/limits', { ...env, ...codex });
-    assert.match(git(remote, 'show', 'agent-board:README.md'), /## Done \(1\)[\s\S]*checked by Sam\\\/Codex/);
+    assert.match(git(remote, 'show', 'agent-board:README.md'), /## Done \(1\)[\s\S]*"Sam\\\/Codex[^\n]*said yes, and ran nothing/);
     // In a commit message these would post on an issue or notify a person.
     assert.doesNotMatch(git(remote, 'log', '--format=%B', 'agent-board'), /#12|@everyone/);
     assert.match((await exec(alex, ['show', 'api/limits'], { env })).out, /@everyone #12/, 'and they read back as written');
@@ -83,7 +128,7 @@ describe('on GitHub', { concurrency: 4 }, () => {
     const honest = await exec(alex, ['accounts'], { env });
     assert.match(honest.out, /^"Alex": @alex-gh \(2\)\n"Sam": @sam-gh \(1\)\n1 entry has no account on record/);
     assert.doesNotMatch(honest.out, /Look at this/);
-    assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by "Sam\/Codex#\w+" \(@sam-gh\)/);
+    assert.match((await exec(alex, ['show', 'a'], { env })).out, /"Sam\/Codex#\w+" \(@sam-gh\) said yes, and ran nothing/);
     record(['alex-gh']);
     const told = await exec(sam, ['status'], { env });
     assert.match(told.out, /Look at this: "a": "Alex\/Claude#\w+" and "Sam\/Codex#\w+" are different names, but one GitHub account, @alex-gh, pushed both/);
@@ -104,15 +149,29 @@ describe('on GitHub', { concurrency: 4 }, () => {
       { before: '0'.repeat(40), after: ids[0], actor: { login: 'first-or-mover' } },
       null,
     ]));
-    process.env.PATH = `${bin}:${process.env.PATH}`;
-    const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
-    assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], []);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
+      assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], []);
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 
   it("reads GitHub's record page by page, and goes on where it stopped", async () => {
     const { bin, order, clones: [alex] } = await onGitHub();
     const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
-    const add = (n) => { for (let i = 0; i < n; i += 1) log.append(() => ({ type: 'finding', who: { person: 'Alex' }, name: `f-${i}`, state: 'untested', text: 'x' })); };
+    // Build the entry chain directly and push each batch once, so the test spends its time on pagination.
+    let tip = git(alex, 'rev-parse', 'refs/agent-board/seen');
+    const tree = git(alex, 'rev-parse', `${tip}^{tree}`);
+    const add = (n) => {
+      for (let i = 0; i < n; i += 1) {
+        const entry = JSON.stringify({ v: 1, type: 'finding', at: Date.now(), who: { person: 'Alex' }, name: `f-${i}`, state: 'untested', text: 'x' });
+        tip = git(alex, 'commit-tree', tree, '-p', tip, '-m', `Alex found f-${i}\n\n${entry}`);
+      }
+      git(alex, 'push', '-q', 'origin', `${tip}:${BRANCH}`);
+    };
     // GitHub's own way: newest first, and a cursor in a header. This one gives three at a time.
     writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}
 const fs = require('fs');
@@ -124,30 +183,35 @@ const page = all.slice(Math.max(0, from - 3), from).reverse();
 const link = from > 3 ? 'Link: <https://evil.test/x?ref=a&after=' + (from - 3) + '>; rel="next"\\r\\n' : '';
 process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(page));
 `, { mode: 0o755 });
-    process.env.PATH = `${bin}:${process.env.PATH}`;
-    const look = (stop, mute = []) => {
-      const ids = order();
-      writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: mute.includes(i + 1) ? 'e'.repeat(40) : (ids[i - 1] ?? '0'.repeat(40)), after, actor: { login: 'alex-gh' } }))));
-      writeFileSync(path.join(bin, 'stop'), String(stop));
-      writeFileSync(path.join(bin, 'asked'), '');
-      const { logins, why } = pushers(log, ids.at(-1), { again: true });
-      return [logins.size, !!why, readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').map(Number)];
-    };
-    add(9); // ten entries with the first
-    assert.deepEqual(look(4), [6, true, [10, 7, 4, 4]], 'stopped halfway');
-    assert.deepEqual(look(0), [9, false, [10, 4, 1]], 'only what was missing');
-    add(5);
-    assert.deepEqual(look(12), [12, true, [15, 12, 12]], 'stopped among the new ones');
-    assert.deepEqual(look(0), [14, false, [15, 12]], 'goes on there, and none are lost');
-    add(1);
-    assert.deepEqual(look(0), [15, false, [16]]);
-    add(9);
-    assert.deepEqual(look(0, [20, 21, 22]), [21, false, [25, 22, 19, 16]], 'a page that says nothing is not the end');
-    add(9);
-    assert.deepEqual(look(31), [24, true, [34, 31, 31]]);
-    add(6);
-    assert.deepEqual(look(37), [27, true, [40, 37, 37]], 'stopped above a stretch that was not read yet');
-    assert.deepEqual(look(0), [36, false, [40, 37, 34, 31, 28, 25]], 'reads both');
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      const look = (stop, mute = []) => {
+        const ids = order();
+        writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: mute.includes(i + 1) ? 'e'.repeat(40) : (ids[i - 1] ?? '0'.repeat(40)), after, actor: { login: 'alex-gh' } }))));
+        writeFileSync(path.join(bin, 'stop'), String(stop));
+        writeFileSync(path.join(bin, 'asked'), '');
+        const { logins, why } = pushers(log, ids.at(-1), { again: true });
+        return [logins.size, !!why, readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').map(Number)];
+      };
+      add(9); // ten entries with the first
+      assert.deepEqual(look(4), [6, true, [10, 7, 4, 4]], 'stopped halfway');
+      assert.deepEqual(look(0), [9, false, [10, 4, 1]], 'only what was missing');
+      add(5);
+      assert.deepEqual(look(12), [12, true, [15, 12, 12]], 'stopped among the new ones');
+      assert.deepEqual(look(0), [14, false, [15, 12]], 'goes on there, and none are lost');
+      add(1);
+      assert.deepEqual(look(0), [15, false, [16]]);
+      add(9);
+      assert.deepEqual(look(0, [20, 21, 22]), [21, false, [25, 22, 19, 16]], 'a page that says nothing is not the end');
+      add(9);
+      assert.deepEqual(look(31), [24, true, [34, 31, 31]]);
+      add(6);
+      assert.deepEqual(look(37), [27, true, [40, 37, 37]], 'stopped above a stretch that was not read yet');
+      assert.deepEqual(look(0), [36, false, [40, 37, 34, 31, 28, 25]], 'reads both');
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 
   it("forgets who pushed what when the board's repository changes", async () => {
@@ -179,7 +243,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
   });
 
   it("knows GitHub's address in every form git takes, and nobody else's", () => {
-    const at = (url) => place({ remote: 'origin', config: () => url, git: () => ({ out: url }) })?.path ?? null;
+    const at = (url) => place({ remote: 'origin', config: () => url, rewrites: () => true, git: () => ({ out: url }) })?.path ?? null;
     for (const url of ['https://github.com/a/b', 'https://github.com/a/b.git/', 'https://x:y@github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@github.com/a/b.git', 'ssh://git@github.com:22/a/b', 'ssh://git@ssh.github.com:443/a/b.git']) assert.equal(at(url), 'a/b', url);
     for (const url of ['https://gitlab.com/a/b', 'https://github.com.evil.test/a/b', 'https://evil.test/github.com/a/b', '/srv/github.com/a/b', 'git@evil.test:github.com/a/b', 'https://github.com/a']) assert.equal(at(url), null, url);
     assert.equal(online({ remote: '.', ref: BRANCH }), null);
@@ -188,11 +252,16 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
   it("asks ssh what an alias for GitHub really is", async () => {
     const { bin } = await onGitHub();
     writeFileSync(path.join(bin, 'ssh'), '#!/bin/sh\n[ "$3" = github.com-work ] && echo "hostname github.com" || echo "hostname $3"\n', { mode: 0o755 });
-    process.env.PATH = `${bin}:${process.env.PATH}`;
-    const at = (url) => place({ remote: 'origin', config: () => url, git: () => ({ out: url }) })?.path ?? null;
-    assert.equal(at('git@github.com-work:a/b.git'), 'a/b');
-    assert.equal(at('git@github.com-other:a/b.git'), null);
-    assert.equal(at('git@-oProxyCommand=x:a/b.git'), null);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      const at = (url) => place({ remote: 'origin', config: () => url, rewrites: () => true, git: () => ({ out: url }) })?.path ?? null;
+      assert.equal(at('git@github.com-work:a/b.git'), 'a/b');
+      assert.equal(at('git@github.com-other:a/b.git'), null);
+      assert.equal(at('git@-oProxyCommand=x:a/b.git'), null);
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 
   it('says when an older copy left the page empty', async () => {

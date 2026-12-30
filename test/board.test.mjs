@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { findSecret } from '../tool/secrets.mjs';
-import { BOARD, bare, exec, git, team } from './helpers.mjs';
+import { BOARD, bare, exec, git, repo, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const claude2 = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-two' };
@@ -40,6 +40,8 @@ describe('the commands', { concurrency: 4 }, () => {
     const status = JSON.parse((await exec(sam, ['status', '--json'], { env: codex })).out);
     assert.equal(status.tasks[0].state, 'done');
     assert.match(status.tasks[0].result.where, /^main@[0-9a-f]{10}$/);
+    assert.equal(status.tasks[0].result.commit, git(alex, 'rev-parse', 'HEAD'));
+    assert.equal(status.tasks[0].result.pushed, true);
   });
 
   it("tell two sessions of one app apart, and move a claim only when asked", async () => {
@@ -50,15 +52,218 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.equal((await exec(alex, ['note', 'a', 'x'], { env: claude })).code, 2);
   });
 
-  it('say what is not committed or pushed when work is finished', async () => {
-    const { clones: [alex] } = await team({ people: ['Alex'] });
+  it('refuse tracked changes before writing, naming at most five paths', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
-    writeFileSync(path.join(alex, 'readme.txt'), 'changed\n');
-    git(alex, 'commit', '-q', '-am', 'local only');
-    writeFileSync(path.join(alex, 'readme.txt'), 'changed again\n');
-    const { out } = await exec(alex, ['done', 'a', 'x', '--proof', 'y']);
-    assert.match(out, /not committed/);
-    assert.match(out, /isn't on the remote yet/);
+    const before = git(remote, 'rev-parse', 'refs/agent-board/log');
+    for (let i = 0; i < 6; i += 1) writeFileSync(path.join(alex, `file-${i}`), 'first');
+    git(alex, 'add', '.');
+    git(alex, 'commit', '-qm', 'files');
+    for (let i = 0; i < 6; i += 1) writeFileSync(path.join(alex, `file-${i}`), 'changed');
+    for (const staged of [false, true]) {
+      if (staged) git(alex, 'add', '.');
+      const no = await exec(alex, ['done', 'a', 'x', '--proof', 'y']);
+      assert.equal(no.code, 2);
+      assert.match(no.err, /not committed/);
+      for (let i = 0; i < 5; i += 1) assert.ok(no.err.includes(`file-${i}`));
+      assert.ok(!no.err.includes('file-5'));
+      assert.equal(git(remote, 'rev-parse', 'refs/agent-board/log'), before);
+    }
+  });
+
+  it('allow untracked files and keep the unpublished warning for the checker', async () => {
+    const { remote, clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a']);
+    writeFileSync(path.join(alex, 'readme.txt'), 'changed');
+    git(alex, 'commit', '-qam', 'local only');
+    const commit = git(alex, 'rev-parse', 'HEAD');
+    writeFileSync(path.join(alex, 'scratch.txt'), 'not in git');
+    const done = await exec(alex, ['done', 'a', 'x', '--proof', 'y']);
+    assert.equal(done.code, 0, done.err);
+    assert.match(done.out, /Untracked files/);
+    assert.match(done.out, /not known to be on the remote yet/);
+    assert.match((await exec(sam, ['show', 'a'])).out, /not known to be on the remote yet when/);
+    const seen = await result(sam, 'a');
+    const before = git(remote, 'rev-parse', 'refs/agent-board/log');
+    const no = await exec(sam, ['confirm', 'a', 'ran it', ...seen]);
+    assert.equal(no.code, 2);
+    assert.match(no.err, /does not have commit.*git fetch origin/);
+    assert.equal(git(remote, 'rev-parse', 'refs/agent-board/log'), before);
+    git(alex, 'push', '-q', 'origin', 'HEAD:work');
+    git(sam, 'fetch', '-q', 'origin');
+    assert.notEqual(git(sam, 'rev-parse', 'HEAD'), commit);
+    assert.equal((await exec(sam, ['confirm', 'a', 'ran the fetched commit', ...seen])).code, 0);
+    assert.match((await exec(sam, ['show', 'a'])).out, /not known to be on the remote yet when/);
+  });
+
+  it('resolve explicit work despite dirty files, including branches, tags, and full ids', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const commit = git(alex, 'rev-parse', 'HEAD');
+    git(alex, 'branch', 'work');
+    git(alex, 'tag', '-am', 'work', 'work-tag');
+    writeFileSync(path.join(alex, 'readme.txt'), 'someone else is working');
+    assert.match((await exec(alex, ['done', 'a', 'x', '--proof', 'y', '--where', ' '])).err, /--where needs/);
+    for (const [i, where] of ['work', 'work-tag', commit, 'https://example.test/review', 'meeting notes'].entries()) {
+      const id = `a${i}`;
+      await exec(alex, ['claim', id]);
+      const done = await exec(alex, ['done', id, 'x', '--proof', 'y', '--where', where]);
+      assert.equal(done.code, 0, done.err);
+      const task = JSON.parse((await exec(alex, ['status', '--json'])).out).tasks.find((t) => t.id === id);
+      assert.equal(task.result.where, where);
+      assert.equal(task.result.commit, i < 3 ? commit : undefined);
+      const shown = (await exec(alex, ['show', id])).out;
+      if (i >= 3) {
+        assert.match(shown, /names no commit/);
+        assert.match(done.out, /names no commit/);
+      } else {
+        assert.ok(shown.includes(commit));
+        assert.ok(done.out.includes(commit));
+      }
+    }
+    await exec(alex, ['claim', 'local']);
+    git(alex, 'commit', '-qam', 'local');
+    writeFileSync(path.join(alex, 'readme.txt'), 'another agent');
+    const local = await exec(alex, ['done', 'local', 'x', '--proof', 'y', '--where', 'HEAD']);
+    assert.equal(local.code, 0, local.err);
+    assert.match(local.out, /not known to be on the remote yet/);
+    const seen = await result(alex, 'local');
+    assert.equal((await exec(alex, ['confirm', 'local', 'ran it here', '--as', 'Codex#2', ...seen])).code, 0, 'another worker in this clone can check an unpushed commit');
+  });
+
+  it('let an author take back a result, tell readers, and refuse old answers', async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a'], { env: claude });
+    await exec(alex, ['done', 'a', 'x', '--proof', 'y'], { env: claude });
+    const seen = await result(sam, 'a');
+    await exec(sam, ['unread']);
+    assert.equal((await exec(alex, ['claim', 'a', '--take'], { env: claude2 })).code, 2);
+    const back = await exec(alex, ['claim', 'a'], { env: claude });
+    assert.equal(back.code, 0, back.err);
+    assert.match(back.out, /took back your unchecked result/);
+    assert.match((await exec(sam, ['show', 'a'])).out, /was taken back/);
+    assert.match((await exec(sam, ['unread'])).out, /took back the result/);
+    assert.match((await exec(sam, ['unread', '--as', 'New'])).out, /result was taken back/);
+    for (const command of ['confirm', 'reject']) assert.match((await exec(sam, [command, 'a', 'ran it', ...seen])).err, /taken back.*gone/);
+    await exec(alex, ['done', 'a', 'fixed', '--proof', 'y'], { env: claude });
+    assert.match((await exec(sam, ['confirm', 'a', 'ran it', ...seen])).err, /taken back.*gone/);
+    const task = JSON.parse((await exec(sam, ['status', '--json'])).out).tasks[0];
+    assert.equal(task.tries, 0);
+  });
+
+  it('go by what pushes from here have shown', async () => {
+    const { clones: [alex, sam] } = await team();
+    const first = git(alex, 'rev-parse', 'HEAD');
+    writeFileSync(path.join(sam, 'readme.txt'), 'newer work');
+    git(sam, 'commit', '-qam', 'newer');
+    git(sam, 'push', '-q', 'origin', 'HEAD:main');
+    await exec(alex, ['claim', 'old']);
+    const old = await exec(alex, ['done', 'old', 'x', '--proof', 'y']);
+    assert.equal(old.code, 0, old.err);
+    assert.doesNotMatch(old.out, /not known to be on the remote/);
+    assert.equal(git(alex, 'rev-parse', 'HEAD'), first, 'HEAD stays where it was');
+
+    writeFileSync(path.join(alex, 'readme.txt'), 'local work');
+    git(alex, 'commit', '-qam', 'local');
+    git(alex, 'push', '-q', 'origin', 'HEAD:work');
+    git(sam, 'push', '-q', 'origin', '--delete', 'work');
+    assert.ok(git(alex, 'branch', '-r', '--contains', 'HEAD').includes('origin/work'), 'the local tracking ref is stale');
+    await exec(alex, ['claim', 'local']);
+    const local = await exec(alex, ['done', 'local', 'x', '--proof', 'y']);
+    assert.equal(local.code, 0, local.err);
+    assert.doesNotMatch(local.out, /not known to be on the remote/);
+    git(alex, 'update-ref', '-d', 'refs/remotes/origin/work');
+    await exec(alex, ['claim', 'local']);
+    git(alex, 'push', '-q', 'origin', 'HEAD:kept');
+    const kept = await exec(alex, ['done', 'local', 'x', '--proof', 'y']);
+    assert.equal(kept.code, 0, kept.err);
+    assert.doesNotMatch(kept.out, /not known to be on the remote/);
+    const tasks = JSON.parse((await exec(alex, ['status', '--json'])).out).tasks;
+    assert.ok(tasks.every((task) => task.result.pushed === true));
+  });
+
+  it('refuse weaker checks from agent apps, even under a person name', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    for (const env of [claude, { GEMINI_CLI: '1' }, { AI_AGENT: '1' }]) {
+      await exec(alex, ['settings', 'check=other-person']);
+      const before = git(remote, 'rev-parse', 'refs/agent-board/log');
+      for (const args of [['settings', 'check=off'], ['settings', 'check=other-agent', '--as', 'me']]) {
+        const no = await exec(alex, args, { env });
+        assert.equal(no.code, 2);
+        assert.match(no.err, /person has to run settings/);
+        assert.equal(git(remote, 'rev-parse', 'refs/agent-board/log'), before);
+      }
+      assert.equal((await exec(alex, ['settings', 'check=off'])).code, 0);
+      assert.equal((await exec(alex, ['settings', 'check=other-agent'], { env })).code, 0);
+      assert.equal((await exec(alex, ['settings', 'check=other-person'], { env })).code, 0);
+    }
+  });
+
+  it('refuse missing commit ids without writing a result', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const before = git(remote, 'rev-parse', 'refs/agent-board/log');
+    for (const id of ['1a2b3c4d5e', 'a'.repeat(40), 'B'.repeat(64)]) {
+      const no = await exec(alex, ['done', 'a', 'x', '--proof', 'y', '--where', id]);
+      assert.equal(no.code, 2);
+      assert.match(no.err, /does not have commit.*git fetch/);
+      assert.equal(git(remote, 'rev-parse', 'refs/agent-board/log'), before);
+    }
+  });
+
+  it('say nothing about pushing on a board with no remote', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'remote', 'remove', 'origin');
+    assert.equal((await exec(alex, ['init'])).code, 0);
+    git(alex, 'add', '.');
+    git(alex, 'commit', '-qm', 'board');
+    await exec(alex, ['claim', 'a']);
+    const done = await exec(alex, ['done', 'a', 'x', '--proof', 'y']);
+    assert.equal(done.code, 0, done.err);
+    assert.doesNotMatch(done.out, /remote|[Pp]ush/);
+    assert.ok(done.out.includes(git(alex, 'rev-parse', 'HEAD')));
+    const task = JSON.parse((await exec(alex, ['status', '--json'])).out).tasks[0];
+    assert.equal(Object.hasOwn(task.result, 'pushed'), false);
+    assert.doesNotMatch((await exec(alex, ['show', 'a'])).out, /remote|[Pp]ush/);
+  });
+
+  it('look once at working files, and never ask the remote where the commit is', async () => {
+    const { dir, remote, clones: [alex, sam] } = await team();
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin);
+    const calls = path.join(dir, 'calls');
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(path.join(bin, 'git'), `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+const child = spawnSync(${JSON.stringify(real)}, args, { stdio: 'inherit' });
+process.exit(child.status ?? 1);
+`, { mode: 0o755 });
+    const env = { PATH: `${bin}:${bare.PATH}` };
+    const run = async (id) => {
+      await exec(alex, ['claim', id]);
+      writeFileSync(calls, '');
+      const done = await exec(alex, ['done', id, 'x', '--proof', 'y'], { env });
+      assert.equal(done.code, 0, done.err);
+      const asked = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse);
+      assert.equal(asked.filter((args) => args.includes('status')).length, 1);
+      assert.equal(asked.filter((args) => args.includes('fetch')).length, 0, 'the claim just before it read the board');
+      return { done, looks: asked.filter((args) => args.includes('ls-remote')).length };
+    };
+    assert.equal((await run('known')).looks, 0, 'tracking refs suffice');
+    const tree = git(sam, 'rev-parse', 'HEAD^{tree}');
+    for (let i = 0; i < 8; i += 1) {
+      const commit = git(sam, 'commit-tree', tree, '-p', 'HEAD', '-m', `other ${i}`);
+      git(remote, 'fetch', '-q', sam, `${commit}:refs/heads/other-${i}`);
+    }
+    writeFileSync(path.join(alex, 'readme.txt'), 'local work');
+    git(alex, 'commit', '-qam', 'local');
+    git(alex, 'update-ref', 'refs/remotes/elsewhere/work', 'HEAD');
+    const unknown = await run('unknown');
+    assert.equal(unknown.looks, 0, 'finishing never waits for a look');
+    assert.match(unknown.done.out, /not known to be on the remote/);
+    assert.match((await exec(alex, ['show', 'unknown'])).out, /not known to be on the remote/);
   });
 
   it('read text from standard input as it is', async () => {
@@ -89,7 +294,7 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     assert.equal((await exec(alex, ['init', '--secrets', 'acme_, acme-live-'])).code, 0);
     for (const _ of [1, 2]) {
-      const { code, err } = await exec(alex, ['done', 'a', 'works', '--proof', `login ok: ${token}`]);
+      const { code, err } = await exec(alex, ['done', 'a', 'works', '--proof', `login ok: ${token}`, '--where', 'HEAD']);
       assert.equal(code, 2);
       assert.match(err, /one of your own tokens \(acme_…\)/);
       assert.ok(!err.includes(token));
@@ -119,7 +324,11 @@ describe('the commands', { concurrency: 4 }, () => {
     const old = new Date(Date.now() - 86_400_000);
     const looks = {
       'git status': () => git(alex, 'status'),
-      'the hook': () => execFileSync('/bin/sh', ['-c', command], { cwd: alex, input: '{"hook_event_name":"SessionStart","session_id":"s"}', env: bare }),
+      'the hook': () => new Promise((resolve, reject) => {
+        const child = execFile('/bin/sh', ['-c', command], { cwd: alex, env: bare }, (error) => (error ? reject(error) : resolve()));
+        child.stdin.on('error', () => {});
+        child.stdin.end('{"hook_event_name":"SessionStart","session_id":"s"}');
+      }),
       doctor: () => exec(alex, ['doctor']),
     };
     for (const [name, look] of Object.entries(looks)) {
@@ -272,6 +481,8 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.match(out, /already has api\/rate-limits/);
     assert.match(out, /so an agent or person other than them has to check it/);
     assert.match(out, /, checked by /);
+    assert.match(out, /board check api\/rate-limits --run "node two-servers.mjs"/);
+    assert.match(out, /Run ended with exit code 0/);
   });
 });
 

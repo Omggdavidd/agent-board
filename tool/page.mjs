@@ -5,10 +5,11 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
-import { clean, label } from './rules.mjs';
+import { areaFor, buildsHere, clean, label, runReport, sortedAreas, takers } from './rules.mjs';
 import { change, groups, named } from './text.mjs';
 
 const source = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8');
+const PORTS = 20; // how many to try after the one that was asked for
 const EVERY = 10_000; // one look at the remote serves every open tab for this long
 
 export function serve(log, port) {
@@ -54,11 +55,21 @@ export function serve(log, port) {
     return send(404, 'text/plain', 'Not here.');
   });
   return new Promise((resolve, reject) => {
-    server.once('error', (error) => {
+    let next = port;
+    const taken = (error) => {
       if (error.code !== 'EADDRINUSE' || port === 0) return reject(error);
-      server.listen(0, '127.0.0.1');
+      next = next < port + PORTS && next < 65_535 ? next + 1 : 0; // 0 is any free one
+      server.listen(next, '127.0.0.1');
+    };
+    server.on('error', taken);
+    server.once('listening', () => {
+      server.off('error', taken);
+      const close = () => {
+        server.close();
+        server.closeAllConnections(); // an open tab keeps its own, and would keep this running
+      };
+      resolve({ url: `http://127.0.0.1:${server.address().port}`, port: server.address().port, close });
     });
-    server.once('listening', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
     server.listen(port, '127.0.0.1');
   });
 }
@@ -67,12 +78,13 @@ export function serve(log, port) {
 const name = (who) => ({ person: who.person, app: who.agent ?? null, worker: who.worker ?? null, label: label(who), full: named(who) });
 const names = (value) => JSON.parse(JSON.stringify(value, (key, v) => (key === 'who' || key === 'holder' || key === 'firstBy') && v?.person ? name(v) : v));
 
-const DID = { add: 'added', claim: 'is on', note: 'wrote a note on', stuck: 'is stuck on', say: 'wrote on', release: 'handed back', done: 'finished', confirm: 'checked', reject: 'sent back', finding: 'found' };
+const DID = { add: 'added', claim: 'is on', note: 'wrote a note on', stuck: 'is stuck on', say: 'wrote on', release: 'handed back', done: 'finished', check: 'is checking', confirm: 'checked', reject: 'sent back', finding: 'found', area: 'set who works on', settings: 'changed the settings' };
+const roles = ({ does, checks }) => [does?.length && `Builds: ${does.join(', ')}`, checks?.length && `Checks: ${checks.join(', ')}`].filter(Boolean).join('. ');
 /** One change as the page shows it: who, what they did to what, and their words apart from ours. */
 function happened(event) {
-  const words = event.type === 'claim' ? (event.lost ? `Taken over from ${named(event.lost.who)}` : '') : (event.checked ?? event.why ?? event.text ?? event.next ?? event.title ?? '');
-  const did = DID[event.type];
-  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : event.task, text: clean(words, 300) } : { at: event.at, who: null, did: change(event, { bare: true }), what: '', text: '' };
+  const words = event.type === 'claim' ? [event.lost ? `Taken over from ${named(event.lost.who)}` : '', event.outside ? `Outside ${event.outside}` : ''].filter(Boolean).join('. ') : event.type === 'area' ? roles(event) : event.type === 'settings' ? Object.entries(event.settings).map(([key, value]) => `${key}: ${value}`).join(', ') : (event.checked ?? event.why ?? event.text ?? event.next ?? event.title ?? '');
+  const did = event.type === 'confirm' && !event.ran?.length ? 'said yes to' : event.clear ? 'opened up' : event.type === 'settings' && !Object.keys(event.settings).length ? 'started the board' : DID[event.type];
+  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : (event.area ?? event.task ?? ''), text: clean(words, 300), ...(['confirm', 'reject'].includes(event.type) ? { ran: event.ran ?? [], runSummary: event.ran?.length ? runReport(event) : '' } : {}) } : { at: event.at, who: null, did: change(event, { bare: true }), what: '', text: '' };
 }
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */
@@ -84,12 +96,20 @@ function repoName(log) {
 export function forPage(board, log, problem) {
   const base = { repo: repoName(log), problem, now: log.now() };
   if (!board) return { ...base, groups: null, accounts: [], findings: [], events: [] };
+  const areas = sortedAreas(board).map(({ name, does, checks }) => ({ name, does, checks }));
+  const row = ({ outside: wasOutside, ...t }) => {
+    const area = areaFor(board, t);
+    const outside = wasOutside && t.holder && !buildsHere(board, t, t.holder) ? area?.doesFrom : null;
+    const checks = t.state === 'to-check' && area?.checks.length ? area.checks : null;
+    return { ...t, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}) };
+  };
   return names({
     ...base,
     settings: board.config,
+    ...(areas.length ? { areas } : {}),
     accounts: twoAccounts(board),
     online: online(log),
-    groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map((t) => ({ ...t, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null }))])),
+    groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map(row)])),
     findings: [...board.findings.values()].reverse(),
     events: board.events.slice(-60).reverse().map(happened),
   });
@@ -98,7 +118,7 @@ export function forPage(board, log, problem) {
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Agent board</title><link rel="stylesheet" href="/page.css"></head>
-<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="sum" role="status">Reading the board…</p></div><a id="online" rel="noreferrer" hidden>Your team’s page</a></header>
+<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="sum" role="status">Reading the board…</p><p id="areas" class="soft" hidden></p></div><a id="online" rel="noreferrer" hidden>Your team’s page</a></header>
 <details id="doubts" hidden></details>
 <main><section id="work" aria-label="Tasks"><div class="rows wait" aria-hidden="true"><i></i><i></i><i></i><i></i></div></section>
 <aside><section id="found" aria-labelledby="f" hidden><h2 id="f">Findings</h2><ul id="findings"></ul></section>

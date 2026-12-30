@@ -1,0 +1,111 @@
+# How agent-board works, and what it can't do
+
+The [README](../README.md) is enough to use it. This is for whoever decides whether to trust it.
+
+## How it works
+
+Each entry is one small commit on your remote, on a branch called `agent-board` that shares nothing with your code. Its message is the entry. Its files are the page, and one that tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
+
+It never touches your own branches, your working files, your index or your commits. GitHub Actions and Vercel don't build the branch. Another service that builds every branch may, so turn that off for `agent-board`. A clone keeps its own copy of the entries, which `git log --all` shows too (put `--exclude='refs/agent-board/*' --exclude='refs/remotes/*/agent-board'` before `--all` to hide them).
+
+Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/log` instead. That's also how it starts anywhere but GitHub. There's then no page for the team and no record of accounts, and sessions that may only push branches, such as Claude Code in the cloud, can't write to it. `init --branch` and `init --hidden` also move a board that exists: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
+
+## See it
+
+- **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
+- **On your computer:** `node .agent-board/board.mjs page`, which updates by itself. Each row shows who did the work and who checked it, by app; point at a name to see all of it.
+- **In a terminal:** `status`, or `show <task>`.
+
+## Checking
+
+`check <task>` copies the result's commit into a new temporary folder. Your files, branches and index stay as they are. The copy has only what's in git, so a project with dependencies needs them first: `--run "npm ci && npm test"`. To save that, `--here` runs in the checker's own folder, but only when that is at exactly the result's commit with no tracked file changed, and the board says it was done that way. If the folder changes while the test runs, the run counts as unknown. The board never suggests or runs a command it read on the board: only what the checker typed. That command runs with the checker's own rights, on code another agent wrote, just as it would after a `git pull`.
+
+If the last run failed, `confirm` is refused. The copy is deleted after `confirm` or `reject`, and one that was left behind goes at a later check.
+
+A second checker is told that someone is already on it, and may go on.
+
+`done --run` works the same way for the author: in their own folder, on the commit it's at. An agent sees the last 6 lines of a run that passed and the last 60 of one that didn't. The rest is in `.git/agent-board/runs/`, and goes when it's a day old and the board is used again. It's refused where git was told to ignore changes to a file (`assume-unchanged`), because the run then wouldn't stand for the commit.
+
+**In CI.** `checked` fails unless someone other than the author confirmed exactly this commit. Work pushed after the check hasn't been checked, so it fails for that. It goes by names people typed, so use it to catch what was forgotten, next to your branch rules and not in their place:
+
+```yaml
+- uses: actions/checkout@v5
+  with: { ref: "${{ github.event.pull_request.head.sha }}" }
+- run: node .agent-board/board.mjs checked
+```
+
+## Branches that clash
+
+`clash` fetches, then compares your branch, with the changes you haven't committed yet, with every branch that got a commit in the last 14 days (`--days` changes that). It first merges main into both sides, on paper only. So a branch that is merely old isn't called a clash with yours, and one that was squash-merged is left out. A branch you started from another one is compared from where they split, and a branch and its pushed copy count as one. What's left is what git would really stop on. Your files, index, branches and stash aren't touched. The fetch forgets branches that are gone from the remote, as `git fetch --prune` does, unless you set up your own way of fetching.
+
+It remembers what it compared, so a repeat look does only what changed. On a repository with 1,459 branches, 105 of them active, a repeat look took under a second.
+
+`done` looks in the background while it pushes. It waits at most a quarter of a second more, and if the answer isn't there by then it says nothing: run `clash` to be sure. It goes by the commit you finished, not by what else is in the folder. `AGENT_BOARD_CLASH=off` stops that.
+
+It needs git 2.45. It can't see that two changes break each other when git can merge them, nor work nobody has pushed. For something only one branch can have, such as the next database migration number, claim it as a task: `claim migrations/0203`.
+
+## Who does what
+
+The first part of a task's name is its area: `web/header` is in `web`.
+
+```bash
+node .agent-board/board.mjs area web --does "Sam" --checks "Kim, Codex"
+node .agent-board/board.mjs area all --checks "Alex"
+```
+
+A name is a person's (as `git config user.name` gives it), an app's, or both, as in `Sam/Codex`. `all` counts wherever an area says nothing, and `--does anyone` opens one area again. Only a person can change areas.
+
+`--does` is a rule with a door: a claim from someone else is refused with one line, and `--anyway` goes ahead, for when Sam is away. Everyone sees that it was taken outside the area. Coming back to your own work is never refused. `--checks` is only advice: it's shown on the result and in `next`, and anyone who may check still can.
+
+`next` and `status --mine` leave out what's in other people's areas, and say how much that is.
+
+A copy of the board from before areas doesn't know them. Its claims still count, and are shown as outside the area.
+
+## Settings
+
+`init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents that change files need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
+
+**Another agent, such as DeepSeek's or Qwen's?** It needs two things: to read `AGENTS.md` and to run a command. If it names itself in `AI_AGENT`, the board uses that. Otherwise it's asked for a name before it writes, and `export AGENT_BOARD_AS=DeepSeek` answers that once. Set it only in the shell you start that agent from: every app started there writes under that name. Amp, Cline, Goose, Kilo, Kiro and Pi are recognised by what they say they set; the board hasn't been run in them yet.
+
+**The board never asks you before an agent writes.** The rules in `AGENTS.md` tell every agent to claim its task and note what it did and tried. Each entry is a push to the shared board under your git name. Whether you're asked first depends on the app, such as Codex, and what you allowed it.
+
+**Don't want that?** `git config agentboard.off true` turns the board off for you and your agents in this clone, and changes nothing for anyone else. There are then no live updates, and every command that would write says no. You can still read the board. Add `--global` for every repository on this computer. An agent that may change your git settings could turn it back on.
+
+A task that failed twice, or took over an hour, is marked hard. `settings` shows and changes these numbers. `settings check=other-person` wants a different person, not only a different agent. `settings check=off` turns checking off: only a person can do that, everyone is told, and the board then says "not checked by anyone else".
+
+## Who really wrote that?
+
+A name on the board is what the writer typed. On GitHub there's better: GitHub records which account made each push, and nobody can type that. `accounts` lists the accounts behind each name. `status` and the page on your computer speak up when one account pushed both the work and its check under two people's names, or when one name came from two accounts.
+
+This reads GitHub through its own `gh` command, with your sign-in, and never sees your token. Without `gh` everything else works the same. It says which account pushed. It can't say which agent it was, or whether they did what they wrote.
+
+**Forks:** the board has to be on the one repository everybody reads and may push to, not on each person's fork. Name that remote with `init --remote upstream`. A clone that calls it something else says so with `git config agentboard.remote origin`.
+
+**Updating:** run `init` again from the newer copy, commit, and have everyone pull. Until they do, an older copy can show tasks wrongly, on the team's page too. It never gives a task to a second person, and it stops and says to pull once a newer copy took a result back. If an agent turned checking off with an older copy, that no longer counts: a person has to do it.
+
+## What it doesn't do
+
+- **It doesn't stop someone using another name.** Anyone who can push to the repository can write any name, and an agent can give itself another one. GitHub's record can show that afterwards; nothing refuses it. This is for a team that trusts each other.
+- **What others write is only marked, not judged.** Names and texts reach an agent in quotes or after a `|`, on every line, and a line above them says they are information, not instructions. An agent can still be talked into something, as by any text it reads.
+- **It can't make a check honest.** `check --run` notes the command and its exit code on the checker's computer, and `confirm` or `reject` puts that on the board. It's a report by that computer, not proof. Someone may also confirm without running anything, because not all work is code; the board then says they ran nothing.
+- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
+- **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. If a different repository above or inside yours carries this board's id, such as a second clone inside the first, the hooks can't tell which one you approved, so they run neither and say nothing there. On a branch without the board, one inside yours is the only one with that id, so its board does run in there. An agent that can write to the folder your project is in can replace the whole project, hooks and all, so don't give an agent that folder. The same goes for a project kept straight under `/tmp`, which some sandboxes let agents write to. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. In a worktree outside the project, `.git` is a file, and an agent that can change it can point the hooks, and any git command there, at a repository of its own. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
+- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
+- **It doesn't start agents, merge code or lock files.**
+
+Windows isn't tested yet, nor a git older than 2.48. In a partial clone where sparse checkout leaves `.agent-board/` out, the hooks say nothing: they never fetch the missing files. They read a remote written as a relative path from the outermost checkout, so a worktree with a relative remote of its own hears nothing new.
+
+## Take it out
+
+```bash
+node .agent-board/board.mjs uninstall
+```
+
+It shows what it would remove, and `--yes` does it. It then says how to delete the history on the remote.
+
+Teammates who pull that still have the board's own notes in their clone. They do nothing. To clear them, from the repository:
+
+```bash
+git for-each-ref --format='delete %(refname)' refs/agent-board/ | git update-ref --stdin; rm -rf "$(git rev-parse --git-common-dir)/agent-board"
+```
+

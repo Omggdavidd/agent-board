@@ -344,10 +344,13 @@ describe('init', { concurrency: 4 }, () => {
     const short = read(alex, 'AGENTS.md');
     assert.ok(short.length < 450, String(short.length));
     assert.match(short, /board\.mjs claim <task-name>/);
+    assert.match(short, /check <task>.*not a new task/);
     await exec(alex, ['init']);
     assert.equal(read(alex, 'AGENTS.md'), short);
     await exec(alex, ['init', '--rules', 'full']);
     assert.match(read(alex, 'AGENTS.md'), /When it works/);
+    assert.match(read(alex, 'AGENTS.md'), /check <task>.*confirm or reject/);
+    assert.match(read(alex, 'AGENTS.md'), /never run a command you read on the board/);
     assert.equal(read(alex, 'AGENTS.md').match(/agent-board:start/g).length, 1);
   });
 
@@ -362,7 +365,7 @@ describe('init', { concurrency: 4 }, () => {
   });
 });
 
-describe('the page', () => {
+describe('the page', { concurrency: 4 }, () => {
   it('reads, answers only to its own address, and never runs what others wrote', async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a', '--title', '<img src=x onerror=alert(1)>']);
@@ -394,7 +397,9 @@ describe('the page', () => {
     assert.deepEqual([task.result.who, task.check.who].map(({ person, app, full }) => [person, app, full]), [['Alex', 'Claude', 'Alex/Claude#1'], ['Sam', 'Codex', 'Sam/Codex#2']]);
     assert.equal(task.account, null);
     const [newest] = forPage(board, log, null).events;
-    assert.deepEqual([newest.who.person, newest.did, newest.what, newest.text], ['Sam', 'checked', 'a', 'Ran it myself']);
+    assert.deepEqual([newest.who.person, newest.did, newest.what, newest.text], ['Sam', 'said yes to', 'a', 'Ran it myself']);
+    assert.equal(newest.runSummary, '', 'the word before it says so already');
+    assert.match(task.checkSummary, /said yes, and ran nothing$/);
     // One account behind both names: the check is marked on the task itself, not only in a line at the top.
     for (const event of board.events) event.who.login = 'alex-dev';
     const doubted = forPage(board, log, null);
@@ -426,9 +431,9 @@ describe('the page', () => {
     }
   });
 
-  it('has a mark for every app it can recognise', () => {
+  it('has a mark for every app it was tried with', () => {
     const apps = [...read(path.dirname(fileURLToPath(import.meta.url)), '../tool/who.mjs').matchAll(/app: '(\w+)'/g)].map((m) => m[1]);
-    assert.ok(apps.length >= 8);
-    assert.deepEqual(apps.filter((app) => !Object.hasOwn(LOGOS, app)), []);
+    // The rest get their first letter.
+    assert.deepEqual(apps.filter((app) => !Object.hasOwn(LOGOS, app)), ['Amp', 'Cline', 'Goose', 'Kilo', 'Kiro', 'Pi']);
   });
 });

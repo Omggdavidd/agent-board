@@ -67,7 +67,7 @@ export function hook(open, { app, checkouts = [], input = readInput() }) {
   if (start || since < 0 || since > (QUIET[fails] ?? QUIET.at(-1))) {
     log.remember('looked', { at: now, fails }); // so another agent doesn't wait for the same thing meanwhile
     try {
-      if (!tip || log.remoteTip(NETWORK) !== tip) tip = log.fetch(NETWORK);
+      tip = log.fetch(NETWORK); // one trip, whether or not there is news
       fails = 0;
     } catch {
       fails += 1;

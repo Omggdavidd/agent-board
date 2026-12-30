@@ -63,9 +63,11 @@ const gap = (tone, text) => el('span', `person nobody ${tone}`, el('span', 'mark
 function chain(t) {
   const work = t.result?.who;
   if (t.state === 'done' || t.state === 'to-check') {
+    const ran = !!t.check?.ran?.length;
+    const same = t.check && t.check.who.person.toLowerCase() === work.person.toLowerCase();
     const check = t.check
-      ? person(t.check.who, work, t.account ? 'warn' : 'ok', icon(t.account ? 'warn' : 'check'), t.account ? 'same account' : 'checked it')
-      : gap(t.state === 'done' ? '' : 'wait', t.state === 'done' ? 'Not checked' : 'Needs a check');
+      ? person(t.check.who, work, t.account ? 'warn' : ran ? 'ok' : '', t.account ? icon('warn') : ran ? icon('check') : null, ran ? 'ran it' : 'said yes, ran nothing', same ? ', same person' : '', t.account ? ', same account' : '')
+      : t.checking?.length ? person(t.checking[0].who, work, '', 'checking it') : gap(t.state === 'done' ? '' : 'wait', t.state === 'done' ? 'Not checked' : 'Needs a check');
     return [person(work, t.check?.who, '', 'did it'), icon('arrow'), check];
   }
   if (t.stale) return [person(t.holder, null, 'warn', 'went quiet ', ago(t.seen))];
@@ -76,10 +78,16 @@ function chain(t) {
   return tried ? [person(tried.who, null, '', 'tried it ', ago(tried.at))] : [];
 }
 
+const runs = (entry) => (entry?.ran ?? []).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+
 /** The one line under a title, when there is something to know before opening the row. */
 function hint(t) {
   if (t.stuck && !t.stale) return t.stuck.text;
-  if (t.stale) return 'Anyone can take it.';
+  if (t.stale) return `${t.takers[0].toUpperCase()}${t.takers.slice(1)} can take it.`;
+  if (t.outside) return `Taken outside ${t.outside}.`;
+  if (t.check) return t.check.ran?.length ? `Ran ${runs(t.check)}` : t.check.checked;
+  if (t.checking?.length) return `Being checked by ${t.checking.map((one) => one.who.full).join(', ')}`;
+  if (t.state === 'to-check' && t.checks?.length) return `Usually checked by ${t.checks.join(', ')}.`;
   if (t.state !== 'open') return '';
   const tried = t.notes.filter((n) => n.tried).at(-1);
   return tried && tried.at >= (t.sentBack?.at ?? 0) ? tried.tried : (t.sentBack?.why ?? '');
@@ -95,10 +103,10 @@ function build(t, open) {
   const task = el('span', 'task', el('span', 'title', t.title || t.id), t.title ? el('span', 'id', t.id) : null, says ? el('span', 'hint', says) : null);
   if (t.hard) task.append(el('span', 'hint warn', `${t.tries} ${t.tries === 1 ? 'try' : 'tries'} and ${t.worked} min of work so far`));
   const more = el('div', 'more');
-  if (t.result) more.append(entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', t.result.proof]]));
-  if (t.check) more.append(entry(t.check.who, 'Checked it', t.check.at, t.check.where, [['', t.check.checked]]));
+  if (t.result) more.append(entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', t.result.proof], ['Ran', runs(t.result)]]));
+  if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
-  if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why]]));
+  if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ['Ran', runs(t.sentBack)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
   if (!more.childNodes.length) more.append(el('p', 'text soft', 'Nobody has worked on it yet.'));
@@ -145,6 +153,14 @@ function summary(b) {
   return (counts.join(', ') || 'Nothing on the board yet') + (b.settings.check === 'off' ? '. Checking is off: nobody has to check finished work.' : '');
 }
 
+const both = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+function areaLine(a) {
+  const parts = [];
+  if (a.does?.length) parts.push(`${both(a.does)} ${a.does.length === 1 ? 'builds' : 'build'}`);
+  if (a.checks?.length) parts.push(`${both(a.checks)} ${a.checks.length === 1 ? 'checks' : 'check'}`);
+  return `${a.name}: ${parts.join(', ')}`;
+}
+
 let drawn = '';
 let everything = false;
 let board = null;
@@ -161,6 +177,9 @@ function draw(b) {
   set($('sum'), summary(b));
   $('sum').classList.toggle('warn', !!b.problem);
   document.body.classList.remove('loading');
+  const areas = b.areas ?? [];
+  $('areas').hidden = !areas.length;
+  set($('areas'), areas.length ? `Areas: ${areas.map(areaLine).join(' · ')}` : '');
   if (!b.groups) return $('work').replaceChildren();
   $('online').hidden = !b.online;
   if (b.online) $('online').href = b.online;
@@ -185,7 +204,7 @@ function draw(b) {
     ...b.events.slice(0, everything ? undefined : RECENT).map((e) => {
       const line = el('p', 'line', e.who ? el('b', '', e.who.person) : null, `${e.who ? ' ' : ''}${e.did} `, e.what ? el('b', '', e.what) : null);
       if (e.who) line.title = e.who.full;
-      const item = el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.text ? el('p', 'words', e.text) : null, el('p', 'when', ago(e.at))));
+      const item = el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.runSummary ? el('p', 'words', e.runSummary) : null, e.text ? el('p', 'words', e.text) : null, el('p', 'when', ago(e.at))));
       item.tabIndex = -1;
       return item;
     }),

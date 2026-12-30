@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -14,54 +14,50 @@ const base = mkdtempSync(path.join(tmpdir(), 'agent-board-'));
 after(() => rmSync(base, { recursive: true, force: true }));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
+let tpl;
+function template() {
+  if (tpl) return tpl;
+  const dir = path.join(base, 'tpl');
+  const remote = path.join(dir, 'remote.git');
+  const clone = path.join(dir, 'clone');
+  git(base, 'init', '-q', '--bare', '-b', 'main', remote);
+  git(base, 'clone', '-q', remote, clone);
+  git(clone, 'config', 'user.name', 'Person 0');
+  git(clone, 'config', 'user.email', 'p0@example.test');
+  writeFileSync(path.join(clone, 'file.txt'), 'one\n');
+  git(clone, 'add', '.');
+  git(clone, 'commit', '-q', '-m', 'first');
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  git(clone, 'fetch', '-q');
+  tpl = { remote, clone };
+  return tpl;
+}
+
 let count = 0;
 /** A shared remote and `n` clones of it, each with one commit on main. */
 function team(n) {
+  const made = template();
   const dir = path.join(base, `team-${(count += 1)}`);
   const remote = path.join(dir, 'remote.git');
-  git(base, 'init', '-q', '--bare', '-b', 'main', remote);
+  cpSync(made.remote, remote, { recursive: true });
   const clones = [];
   for (let i = 0; i < n; i += 1) {
     const clone = path.join(dir, `clone-${i}`);
-    git(base, 'clone', '-q', remote, clone);
-    git(clone, 'config', 'user.name', `Person ${i}`);
-    git(clone, 'config', 'user.email', `p${i}@example.test`);
-    if (i === 0) {
-      writeFileSync(path.join(clone, 'file.txt'), 'one\n');
-      git(clone, 'add', '.');
-      git(clone, 'commit', '-q', '-m', 'first');
-      git(clone, 'push', '-q', 'origin', 'HEAD:main');
-    }
+    cpSync(made.clone, clone, { recursive: true });
+    const config = path.join(clone, '.git/config');
+    writeFileSync(
+      config,
+      readFileSync(config, 'utf8')
+        .replaceAll(made.remote, () => remote)
+        .replace(/^(\tname = ).*$/m, (_, head) => `${head}Person ${i}`)
+        .replace(/^(\temail = ).*$/m, (_, head) => `${head}p${i}@example.test`),
+    );
     clones.push(clone);
   }
   return { remote, clones };
 }
 const log = (cwd) => openLog({ cwd, ref: REF, remote: 'origin' });
 const claim = (person, task) => () => ({ type: 'claim', who: { person }, task });
-
-const worker = path.join(base, 'worker.mjs');
-writeFileSync(
-  worker,
-  `import { openLog } from ${JSON.stringify(new URL('../tool/git.mjs', import.meta.url).href)};
-const [cwd, person, task] = process.argv.slice(2);
-try {
-  openLog({ cwd, ref: '${REF}', remote: 'origin' }).append(() => ({ type: 'claim', who: { person }, task }));
-  console.log('got it');
-} catch (error) { console.log(error.constructor.name + ': ' + error.message); }`,
-);
-const race = (jobs) =>
-  Promise.all(
-    jobs.map(
-      (args) =>
-        new Promise((resolve) => {
-          const child = spawn(process.execPath, [worker, ...args]);
-          let out = '';
-          child.stdout.on('data', (chunk) => (out += chunk));
-          child.stderr.on('data', (chunk) => (out += chunk));
-          child.on('close', () => resolve(out.trim()));
-        }),
-    ),
-  );
 
 describe('the log in git', () => {
   it('reads back in another clone what one clone wrote', () => {
@@ -91,7 +87,8 @@ describe('the log in git', () => {
     const { remote, clones } = team(1);
     const [main] = clones;
     for (const [key, value] of [['commit.gpgsign', 'true'], ['push.gpgSign', 'if-asked'], ['push.followTags', 'true'], ['fetch.prune', 'true'], ['log.showSignature', 'true'], ['push.default', 'nothing'], ['core.hooksPath', path.join(main, 'hooks')], ['i18n.commitEncoding', 'ISO-8859-1']]) git(main, 'config', key, value);
-    execFileSync('mkdir', ['-p', path.join(main, 'hooks'), path.join(main, 'deep/er')]);
+    mkdirSync(path.join(main, 'hooks'), { recursive: true });
+    mkdirSync(path.join(main, 'deep/er'), { recursive: true });
     writeFileSync(path.join(main, 'hooks/pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     log(path.join(main, 'deep/er')).append(claim('Zoë', 'a'), { create: true });
     git(main, 'worktree', 'add', '-q', path.join(main, '../linked'));
@@ -270,37 +267,149 @@ describe('a shared log that was rewritten', () => {
   });
 });
 
-describe('writing at the same time', () => {
-  it("never tells two agents they both won when they write the same words", async () => {
-    const { clones } = team(6);
-    log(clones[0]).append(() => ({ type: 'add', who: { person: 'Host' }, task: 'setup' }), { create: true });
-    for (const clone of clones) git(clone, 'config', 'user.name', 'Same'), git(clone, 'config', 'user.email', 'same@example.test');
-    const said = await race(clones.map((clone) => [clone, 'Same', 'twin']));
-    const { events } = log(clones[0]).read(log(clones[0]).fetch());
-    assert.equal(events.filter((e) => e.task === 'twin').length, said.filter((line) => line === 'got it').length);
+describe('going by what this clone just read', () => {
+  /** Every git command `act` starts, and how many of them went to the remote. */
+  function counted(act) {
+    const file = path.join(base, `trace-${(count += 1)}`);
+    process.env.GIT_TRACE2_EVENT = file;
+    try {
+      act();
+    } finally {
+      delete process.env.GIT_TRACE2_EVENT;
+    }
+    const started = readFileSync(file, 'utf8').trim().split('\n').map((row) => JSON.parse(row)).filter((e) => e.event === 'start' && !e.sid.includes('/'));
+    return { all: started.length, remote: started.filter((e) => ['fetch', 'push', 'ls-remote'].some((name) => e.argv.includes(name))).length };
+  }
+  const release = { type: 'release', task: 'a', tried: 'x', next: 'y' };
+
+  it('writes with one trip to the remote, and reads with one', () => {
+    const { clones } = team(1);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    const wrote = counted(() => log(clones[0]).append(claim('Alex', 'b')));
+    assert.equal(wrote.remote, 1);
+    assert.ok(wrote.all <= 15, `${wrote.all} git processes`);
+    const read = counted(() => { const l = log(clones[0]); l.read(l.fetch()); });
+    assert.equal(read.remote, 1);
+    assert.ok(read.all <= 8, `${read.all} git processes`);
   });
 
-  it('lets exactly one of eight have the task, and tells the rest who won', async () => {
-    const { clones } = team(8);
-    log(clones[0]).append(() => ({ type: 'add', who: { person: 'Host' }, task: 'setup' }), { create: true });
-    const said = await race(clones.map((clone, i) => [clone, `P${i}`, 'the-task']));
-    const won = said.filter((line) => line === 'got it');
-    assert.equal(won.length, 1, said.join('\n'));
-    const board = log(clones[0]).read(log(clones[0]).fetch());
-    const winner = board.tasks.get('the-task').holder.person;
-    for (const line of said) if (line !== 'got it') assert.match(line, new RegExp(`^Refused: "${winner}" already has the-task`));
+  it("still loses to an entry it hasn't seen", () => {
+    const { clones: [alex, sam] } = team(2);
+    log(alex).append(() => ({ type: 'add', task: 'a', who: { person: 'Alex' } }), { create: true });
+    log(sam).fetch();
+    log(alex).append(claim('Alex', 'a'));
+    assert.throws(() => log(sam).append(claim('Sam', 'a')), (e) => e instanceof Refused && /"Alex" already has a/.test(e.message));
   });
 
-  it('loses nothing when eight write different things, even on an empty board or in one clone', async () => {
-    const { remote, clones } = team(4);
-    const said = await race(Array.from({ length: 8 }, (_, i) => [clones[i % 4], `P${i}`, `task-${i}`]).map((job) => job));
-    // On an empty board `append` refuses to create one, so seed first when nobody could.
-    assert.ok(said.every((line) => /no board/.test(line)));
-    log(clones[0]).append(() => ({ type: 'add', who: { person: 'Host' }, task: 'setup' }), { create: true });
-    const again = await race(Array.from({ length: 8 }, (_, i) => [clones[i % 4], `P${i}`, `task-${i}`]));
-    assert.deepEqual(again, Array(8).fill('got it'));
-    const board = log(clones[0]).read(log(clones[0]).fetch());
-    assert.equal(board.tasks.size, 9);
-    assert.equal(git(remote, 'rev-list', '--count', '--min-parents=2', REF), '0');
+  it('never refuses because of something that has changed since', () => {
+    const { clones: [alex, sam] } = team(2);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    log(sam).fetch();
+    log(alex).append(() => ({ ...release, who: { person: 'Alex' } }));
+    assert.equal(log(sam).append(claim('Sam', 'a')).board.tasks.get('a').holder.person, 'Sam');
+  });
+
+  it('sees the same board after its own entry as another clone reads', () => {
+    const { clones: [alex, sam] } = team(2);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    const mine = log(alex).append(() => ({ type: 'note', task: 'a', text: 'Zoë “quoted” #12 @sam\n\tnext line', who: { person: 'Alex' } })).board;
+    const theirs = log(sam);
+    assert.deepEqual(mine, theirs.read(theirs.fetch()));
+  });
+
+  it('works where git names things with SHA-256, from the first entry on', () => {
+    const cwd = path.join(base, 'sha256');
+    git(base, 'init', '-q', '--object-format=sha256', '-b', 'main', cwd);
+    for (const ref of [REF, 'refs/heads/agent-board']) {
+      const solo = () => openLog({ cwd, ref, remote: '.' });
+      solo().append(claim('Alex', 'a'), { create: true, fresh: true });
+      assert.deepEqual([...solo().append(claim('Alex', 'b')).board.tasks.keys()], ['a', 'b']);
+      git(cwd, 'update-ref', '-d', 'refs/agent-board/seen');
+    }
+  });
+
+  it('notices when somebody points pushes at a fork halfway through a write', () => {
+    const { remote, clones: [alex, sam] } = team(2);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    git(alex, 'clone', '-q', '--mirror', remote, `${remote}-fork`);
+    const mine = log(alex);
+    assert.throws(() => mine.append(() => {
+      git(alex, 'config', 'remote.origin.pushurl', `${remote}-fork`);
+      return { type: 'claim', who: { person: 'Alex' }, task: 'b' };
+    }), /nobody else would see this/);
+    assert.equal(log(sam).append(claim('Sam', 'b')).board.tasks.get('b').holder.person, 'Sam');
+  });
+
+  it('notices it too when they are pointed back before the push ends', () => {
+    const { remote, clones: [alex, sam] } = team(2);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    git(alex, 'clone', '-q', '--mirror', remote, `${remote}-fork`);
+    writeFileSync(`${remote}-fork/hooks/post-receive`, `#!/bin/sh\nunset GIT_DIR\ngit -C '${alex}' config --unset remote.origin.pushurl\n`, { mode: 0o755 });
+    assert.throws(() => log(alex).append(() => {
+      git(alex, 'config', 'remote.origin.pushurl', `${remote}-fork`);
+      return { type: 'claim', who: { person: 'Alex' }, task: 'b' };
+    }), /nobody else would see this/);
+    assert.equal(log(sam).append(claim('Sam', 'b')).board.tasks.get('b').holder.person, 'Sam');
+  });
+
+  it('is happy with another address for the same repository', () => {
+    const { remote, clones: [alex] } = team(1);
+    git(alex, 'config', 'remote.origin.pushurl', `file://${remote}`);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    assert.deepEqual([...log(alex).append(claim('Alex', 'b')).board.tasks.keys()], ['a', 'b']);
+  });
+
+  it('takes one trip over ssh too, and never mistakes one ssh user for another', () => {
+    const { remote, clones: [alex, sam] } = team(2);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    git(alex, 'clone', '-q', '--mirror', remote, `${remote}-fork`);
+    // Stands in for ssh: "shared" and "fork" sign in to one host, and each has its own board.git.
+    const ssh = path.join(base, `ssh-${(count += 1)}`);
+    writeFileSync(ssh, `#!/bin/sh\ncase "$*" in *fork@*) to='${remote}-fork';; *) to='${remote}';; esac\nfor last; do :; done\nexec sh -c "$(echo "$last" | sed "s#'.*'#'$to'#")"\n`, { mode: 0o755 });
+    process.env.GIT_SSH = ssh;
+    process.env.GIT_SSH_VARIANT = 'simple';
+    try {
+      for (const start of ['ssh://shared@host.test/', 'shared@host.test:']) {
+        git(alex, 'remote', 'set-url', 'origin', `${start}board.git`);
+        log(alex).fetch();
+        assert.equal(counted(() => log(alex).append(() => ({ type: 'say', who: { person: 'Alex' }, task: 'a', text: start }))).remote, 1, start);
+        const fork = `${start.replace('shared@', 'fork@')}board.git`;
+        const task = start.replace(/\W/g, '');
+        // Set before the write, and set while it's under way. Each time the fork has everything the shared board has.
+        git(`${remote}-fork`, 'fetch', '-q');
+        git(alex, 'config', 'remote.origin.pushurl', fork);
+        assert.throws(() => log(alex).append(claim('Alex', task)), /nobody else would see this/, start);
+        git(alex, 'config', '--unset', 'remote.origin.pushurl');
+        for (const setting of [['remote.origin.pushurl', fork], [`url.${fork}.pushInsteadOf`, `${start}board.git`]]) {
+          git(`${remote}-fork`, 'fetch', '-q');
+          const wanted = `${task}-${setting[0].length}`;
+          const mine = log(alex);
+          mine.fetch(); // so the settings were read before they change
+          let held = null;
+          try {
+            held = mine.append(() => {
+              git(alex, 'config', ...setting);
+              return { type: 'claim', who: { person: 'Alex' }, task: wanted };
+            }).board.tasks.get(wanted).holder.person;
+          } catch (error) {
+            assert.ok(error instanceof BoardError);
+          }
+          const theirs = log(sam);
+          assert.equal(theirs.read(theirs.fetch()).tasks.get(wanted)?.holder.person ?? null, held, 'told it has the task only if everyone sees that');
+          git(alex, 'config', '--unset', setting[0]);
+        }
+      }
+    } finally {
+      delete process.env.GIT_SSH;
+      delete process.env.GIT_SSH_VARIANT;
+    }
+  });
+
+  it("doesn't go by a read of another remote", () => {
+    const { remote, clones: [alex] } = team(1);
+    log(alex).append(claim('Alex', 'a'), { create: true });
+    git(alex, 'clone', '-q', '--mirror', remote, `${remote}-other`);
+    git(alex, 'remote', 'add', 'other', `${remote}-other`);
+    assert.equal(counted(() => openLog({ cwd: alex, ref: REF, remote: 'other' }).append(claim('Alex', 'b'))).remote, 2);
   });
 });

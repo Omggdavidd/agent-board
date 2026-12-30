@@ -11,7 +11,7 @@ const PAGES = 60; // of 100 pushes each; the time runs out first
 export function place(log) {
   if (log.remote === '.') return null;
   // The address as written, then as git would use it: people shorten GitHub's to things like "gh:".
-  const urls = [log.config(`remote.${log.remote}.url`) ?? '', log.git(['ls-remote', '--get-url', log.remote], { allow: true }).out.trim()];
+  const urls = [log.config(`remote.${log.remote}.url`) ?? '', ...(log.rewrites('insteadof') ? [log.git(['ls-remote', '--get-url', log.remote], { allow: true }).out.trim()] : [])];
   for (const url of urls) {
     const [, web, ssh, short, owner, name] = ADDRESS.exec(url) ?? [];
     const host = (web ?? ssh ?? short ?? '').toLowerCase();
@@ -40,7 +40,8 @@ export function online(log) {
 /**
  * The GitHub account behind each entry, as { logins: Map(entry id => login), why }. Only a push that added exactly one
  * entry says who wrote it: someone who moves a board pushes everybody's. Uses the GitHub CLI's own sign-in, and never
- * sees its token. `why` says what stood in the way when nothing new could be learned.
+ * sees its token. `why` says what stood in the way when nothing new could be learned. With no time at all it asks
+ * nobody, and gives what an earlier look learned.
  */
 export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   const at = place(log);
@@ -54,7 +55,7 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   const saved = last?.source === source ? last : {};
   const logins = new Map(Object.entries(saved.logins ?? {}).filter(([id]) => before.has(id)));
   const age = Date.now() - (saved.at ?? 0);
-  if (saved.tip === tip || (!again && saved.tried === tip && age >= 0 && age < AGAIN)) return { logins, why: saved.why ?? null };
+  if (ms === 0 || saved.tip === tip || (!again && saved.tried === tip && age >= 0 && age < AGAIN)) return { logins, why: saved.why ?? null };
   let why = null;
   let pages = 0;
   const until = Date.now() + ms;

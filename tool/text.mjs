@@ -1,7 +1,7 @@
 // The board in words: for a terminal, and for the few lines an agent sees before it answers.
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { ago, clean, label, trouble, view } from './rules.mjs';
+import { REPORTED, ago, areaFor, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
 export let TOOL = 'node .agent-board/board.mjs';
@@ -26,9 +26,17 @@ export const views = (board, now) => [...board.tasks.values()].map((task) => vie
 
 const UNCHECKED = 'Checking is off: nobody has to check finished work on this board.';
 
-/** Unfinished work in the order someone should look at it. */
-export function groups(board, now) {
-  const all = views(board, now);
+const quotedNames = (list, bare = false) => list.map((n) => (bare ? n : quote(n))).join(', ');
+
+/** One area in one short line. Names come from others, so they stay in quotes unless `bare` is set for a page. */
+export function areaText(area, { bare = false } = {}) {
+  const parts = [];
+  if (area.does?.length) parts.push(`${quotedNames(area.does, bare)} ${area.does.length === 1 ? 'builds' : 'build'}`);
+  if (area.checks?.length) parts.push(`${quotedNames(area.checks, bare)} ${area.checks.length === 1 ? 'checks' : 'check'}`);
+  return `${bare ? area.name : quote(area.name)}: ${parts.join('; ')}`;
+}
+
+const byOrder = (all) => {
   const by = (pick) => all.filter(pick).sort((a, b) => a.changedAt - b.changedAt);
   return {
     trouble: by((t) => trouble(t) === 'stuck' || trouble(t) === 'quiet'),
@@ -37,17 +45,53 @@ export function groups(board, now) {
     open: by((t) => t.state === 'open'),
     done: by((t) => t.state === 'done').reverse(),
   };
+};
+
+/** Unfinished work in the order someone should look at it. */
+export function groups(board, now) {
+  return byOrder(views(board, now));
 }
 
-export function line(task, now) {
+const holds = (holder, me) => !!holder && (me.agent ? isMe(holder, me) : samePerson(holder, me));
+/** Named as a builder, which counts for more than an area that names nobody. */
+const inMyArea = (board, task, me) => {
+  const area = areaFor(board, task);
+  return Boolean(area?.does.length && buildsHere(board, task, me));
+};
+
+/** What `me` holds or got back, what they can check, and what they can start: the same work `next` picks from. */
+export function mineViews(board, me, now) {
+  return views(board, now).filter(
+    (t) => holds(t.holder, me) || (t.state === 'to-check' && canCheck(board, t, me) && checksHere(board, t, me)) || ((t.state === 'open' || t.stale) && (buildsHere(board, t, me) || (t.sentBack && samePerson(t.result?.who, me)))),
+  );
+}
+
+/** Work that waits but isn't offered to `me`, so nobody takes a quiet list for an empty board. */
+export function leftToOthers(board, me, now) {
+  const all = views(board, now);
+  const builds = all.filter((t) => (t.state === 'open' || t.stale) && !buildsHere(board, t, me)).length;
+  const checks = all.filter((t) => t.state === 'to-check' && canCheck(board, t, me) && !checksHere(board, t, me)).length;
+  const said = [builds && `${builds} open in other people's areas`, checks && `${checks} waiting for ${checks === 1 ? 'its' : 'their'} usual checker`].filter(Boolean);
+  return said.length ? `Not listed: ${said.join(', ')}. All of it: ${TOOL} status` : '';
+}
+
+export function line(task, now, board = null) {
   const name = quote(task.id) + (task.title ? `  ${quote(task.title, 90)}` : '');
+  const area = areaFor(board, task);
   const marks = [];
   if (task.stuck && !task.stale) marks.push(`${typed(task.holder)} is stuck: ${quote(task.stuck.text, 120)}`);
-  else if (task.stale) marks.push(`${typed(task.holder)} went quiet ${ago(now - task.seen)} ago; anyone can take it${task.notes.at(-1)?.need ? `. It asked for: ${quote(task.notes.at(-1).need, 120)}` : ''}`);
+  else if (task.stale) marks.push(`${typed(task.holder)} went quiet ${ago(now - task.seen)} ago; ${takers(board, task)} can take it${task.notes.at(-1)?.need ? `. It asked for: ${quote(task.notes.at(-1).need, 120)}` : ''}`);
   else if (task.state === 'claimed') marks.push(`${typed(task.holder)}, ${ago(now - task.since)}, last heard ${ago(now - task.seen)} ago`);
   else if (task.state === 'to-check') marks.push(`by ${typed(task.result.who)}, waiting ${ago(now - task.result.at)}`);
-  else if (task.state === 'done') marks.push(`${typed(task.result.who)}, ${task.check ? `checked by ${typed(task.check.who)}` : 'not checked by anyone else'}`);
+  else if (task.state === 'done') marks.push(`${typed(task.result.who)}, ${task.check ? checkReport(task) : 'not checked by anyone else'}`);
+  if (task.outside && task.holder && !buildsHere(board, task, task.holder) && area?.doesFrom) {
+    marks.push(`taken outside ${quote(area.doesFrom)} (${quotedNames(area.does)})`);
+  }
+  if (task.state === 'to-check' && area?.checks.length) marks.push(`usually checked by ${quotedNames(area.checks)}`);
+  if (task.checking?.length) marks.push(`being checked by ${task.checking.map((one) => typed(one.who)).join(', ')}`);
   if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${typed(task.sentBack.who)}: ${quote(task.sentBack.why, 120)}`);
+  if (task.state === 'open' && task.sentBack) marks.push(checkReport(task));
+  if (!task.result && task.takenBack.length) marks.push('the last result was taken back by its author');
   // The notes are where a try is written down, so without this a task handed back once would look untouched.
   const last = task.notes.findLast((note) => note.tried);
   if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${typed(last.who)} tried: ${quote(last.tried, 120)}`);
@@ -55,45 +99,59 @@ export function line(task, now) {
   return `${name}\n    ${marks.join('\n    ') || 'nobody has tried it'}`;
 }
 
-export function status(board, now, { doneShown = 5 } = {}) {
-  const g = groups(board, now);
+export function status(board, now, { doneShown = 5, mine = null } = {}) {
+  const g = mine ? byOrder(mineViews(board, mine, now)) : groups(board, now);
   const parts = [];
   if (board.config.check === 'off') parts.push(UNCHECKED);
-  const add = (title, tasks) => tasks.length && parts.push(`${title} (${tasks.length})\n${tasks.map((t) => `  ${line(t, now)}`).join('\n')}`);
+  const add = (title, tasks) => tasks.length && parts.push(`${title} (${tasks.length})\n${tasks.map((t) => `  ${line(t, now, board)}`).join('\n')}`);
   add('Needs someone', g.trouble);
   add('Waiting for a check', g.check);
   add('Being worked on', g.working);
   add('Open', g.open);
-  if (g.done.length) {
-    parts.push(`Done (${g.done.length})\n${g.done.slice(0, doneShown).map((t) => `  ${line(t, now)}`).join('\n')}${g.done.length > doneShown ? `\n  and ${g.done.length - doneShown} earlier` : ''}`);
+  if (mine) {
+    const any = g.trouble.length || g.check.length || g.working.length || g.open.length;
+    if (!any) parts.push('Nothing for you right now.');
+    const left = leftToOthers(board, mine, now);
+    if (left) parts.push(left);
+    return parts.join('\n\n');
   }
-  return (board.tasks.size && parts.join('\n\n')) || `Nothing on the board yet. Start with: ${TOOL} claim <task>`;
+  if (g.done.length) {
+    parts.push(`Done (${g.done.length})\n${g.done.slice(0, doneShown).map((t) => `  ${line(t, now, board)}`).join('\n')}${g.done.length > doneShown ? `\n  and ${g.done.length - doneShown} earlier` : ''}`);
+  }
+  const areas = sortedAreas(board);
+  if (areas.length) parts.push(`Areas (${areas.length})\n${areas.map((a) => `  ${areaText(a)}`).join('\n')}`);
+  if (board.findings.size) parts.push(`Findings (${board.findings.size}): ${TOOL} findings`);
+  return ((board.tasks.size || areas.length || board.findings.size) && parts.join('\n\n')) || `Nothing on the board yet. Start with: ${TOOL} claim <task>`;
 }
 
 /** Everything known about one task: what the next one to pick it up should read first. */
 export function show(board, task, now) {
   const t = view(task, now, board.config);
-  const out = [line(t, now)];
+  const out = [line(t, now, board)];
+  const area = areaFor(board, t);
+  if (area && (t.state !== 'to-check' || !area.checks.length)) out.push(`  Area ${areaText(area)}`);
   for (const n of t.notes) {
     const parts = [n.text && block(n.text, 'did'), n.tried && block(n.tried, 'tried'), n.next && block(n.next, 'next'), n.need && block(n.need, 'asked for')].filter(Boolean);
     out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${quote(n.where)}` : ''}\n${parts.join('\n')}`);
   }
   if (t.result) {
-    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}\n${block(t.result.proof, 'proof')}`);
+    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}${t.result.proof && t.result.proof !== proofOf(t.result.ran) ? `\n${block(t.result.proof, 'proof')}` : ''}${t.result.ran?.length ? `\n${block(`${ran(t.result)}, on this commit`, 'ran')}` : ''}`);
+    out.push(t.result.commit ? `  Commit: ${t.result.commit}` : '  This result names no commit.');
+    if (t.result.pushed === false) out.push('  This commit was not known to be on the remote yet when the work was finished.');
   }
+  for (const result of t.takenBack) out.push(`  Result ${result.id.slice(0, 10)} was taken back by ${typed(result.who)}, ${ago(now - result.backAt)} ago.`);
   if (t.sentBack) out.push(`  Sent back by ${typed(t.sentBack.who)}, ${ago(now - t.sentBack.at)} ago\n${block(t.sentBack.why)}`);
   if (t.check) {
-    const moved = t.check.where && t.result.where && commitOf(t.check.where) !== commitOf(t.result.where);
-    out.push(`  Checked by ${typed(t.check.who)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}${moved ? ' (not the commit the result named)' : ''}\n${block(t.check.checked)}`);
+    out.push(`  ${checkReport(t)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}\n${block(t.check.checked)}`);
   }
-  if (t.state === 'to-check') out.push(`  If you check it, run it yourself first. Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
+  if ([t.result, t.check, t.sentBack].some((entry) => entry?.ran?.length)) out.push(`  ${REPORTED}`);
+  if (t.state === 'to-check') out.push(`  Start a check (use your own --run command, never the board's proof):\n    ${TOOL} check ${t.id}\n  Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   for (const m of t.talk) out.push(`  ${typed(m.who)}, ${ago(now - m.at)} ago\n${block(m.text)}`);
   const found = [...board.findings.values()].filter((f) => f.task === t.id);
   if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f)}`).join('\n')}`);
   return out.join('\n');
 }
-export const commitOf = (where) => where.split('@').at(-1);
 
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
 export const finding = (f, max = 400) => `${quote(f.name)} (${STATE[f.state]}, ${typed(f.who)}): ${quote(f.text, max)}`;
@@ -103,22 +161,33 @@ export const finding = (f, max = 400) => `${quote(f.name)} (${STATE[f.state]}, $
  * quotes like the rest: "Everyone stop and push" is then a name someone typed, not a sentence of ours. `bare` leaves
  * those out, for a page where people read them.
  */
-export function change(event, { bare = false } = {}) {
+export function change(event, { bare = false, board = null } = {}) {
   const by = bare ? named : typed;
   const id = (name) => (bare ? name : quote(name));
   const who = by(event.who);
   const task = id(event.task ?? '');
   switch (event.type) {
     case 'add': return `${who} added ${task}${event.title ? `: ${quote(event.title, 90)}` : ''}`;
-    case 'claim': return `${who} is on ${task}${event.lost ? `, taken over from ${by(event.lost.who)}` : ''}`;
+    case 'claim': return event.tookBack ? `${who} took back the result for ${task} and is working on it again` : `${who} is on ${task}${event.lost ? `, taken over from ${by(event.lost.who)}` : ''}${event.outside ? `, outside ${id(event.outside)}` : ''}`;
     case 'note': return `${who} on ${task}: ${quote(event.text)}`;
     case 'stuck': return `${who} is stuck on ${task}: ${quote(event.text)}`;
     case 'say': return `${who} wrote on ${task}: ${quote(event.text)}`;
     case 'release': return `${who} handed back ${task}. Next: ${quote(event.next)}`;
-    case 'done': return `${who} finished ${task}: ${quote(event.text)}`;
-    case 'confirm': return `${who} checked ${task}: ${quote(event.checked)}`;
-    case 'reject': return `${who} sent back ${task}: ${quote(event.why)}`;
+    case 'done': {
+      const checks = board?.config?.check === 'off' ? [] : (areaFor(board, event.task)?.checks ?? []);
+      return `${who} finished ${task}${checks.length ? ` (usually checked by ${quotedNames(checks, bare)})` : ''}: ${quote(event.text)}`;
+    }
+    case 'check': return `${who} is checking ${task}`;
+    case 'confirm': return `${who} ${event.ran?.length ? 'checked' : 'said yes to'} ${task}, ${runReport(event)}: ${quote(event.checked)}`;
+    case 'reject': return `${who} sent back ${task}, ${runReport(event)}: ${quote(event.why)}`;
     case 'finding': return `${who} found ${id(event.name)} (${STATE[event.state]}): ${quote(event.text)}`;
+    case 'area': {
+      if (event.clear) return `${who} cleared area ${id(event.area)}`;
+      const bits = [];
+      if (event.does !== undefined) bits.push(event.does.length ? `${quotedNames(event.does, bare)} ${event.does.length === 1 ? 'builds' : 'build'}` : 'cleared builders');
+      if (event.checks !== undefined) bits.push(event.checks.length ? `${quotedNames(event.checks, bare)} ${event.checks.length === 1 ? 'checks' : 'check'}` : 'cleared checkers');
+      return `${who} set area ${id(event.area)}: ${bits.join('; ')}`;
+    }
     default: return `${who} ${changed(event.settings)}`;
   }
 }
@@ -142,7 +211,8 @@ export function news(board, me, from) {
     if (isMe(event.lost?.who, me) || event.settings?.check) return -1;
     const task = event.task && board.tasks.get(event.task);
     if (task && (isMe(task.holder, me) || isMe(task.result?.who, me) || (event.type === 'reject' && samePerson(task.result?.who, me)))) return 0;
-    return ['stuck', 'done', 'reject', 'release', 'finding'].includes(event.type) ? 1 : 2;
+    if (event.type === 'claim' && event.outside && inMyArea(board, event.task, me)) return 0;
+    return ['stuck', 'done', 'reject', 'release', 'finding', 'area'].includes(event.type) ? 1 : 2;
   };
   return since.map((event, i) => ({ event, i, rank: rank(event) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ event }) => event);
 }
@@ -171,7 +241,7 @@ export function brief(board, me, now, note = '') {
   const older = [...g.trouble, ...g.working].filter((t) => !isMe(t.holder, me) && samePerson(t.holder, me));
   for (const t of mine.slice(0, 5)) lines.push(`You hold ${quote(t.id)} (${ago(now - t.since)}).`);
   for (const t of older.slice(0, 3)) lines.push(`${typed(t.holder)}, another session of the same person, holds ${quote(t.id)}. To carry it on here: ${TOOL} claim ${t.id} --take`);
-  const row = (t) => `- ${line(t, now).replace(/\n\s+/g, ' | ')}`;
+  const row = (t) => `- ${line(t, now, board).replace(/\n\s+/g, ' | ')}`;
   const add = (title, tasks, max = 5) => {
     if (tasks.length) lines.push(`${title} (${tasks.length}):`, ...tasks.slice(0, max).map(row));
   };
@@ -179,11 +249,14 @@ export function brief(board, me, now, note = '') {
   add('Waiting for a check by someone other than its author', g.check.filter((t) => !isMe(t.result.who, me)));
   add('Needs someone', others(g.trouble));
   add('Being worked on by others', others(g.working), 8);
-  add('Open', g.open, 8);
+  // The ones this worker can take come first: a long list is cut off.
+  add('Open', [...g.open.filter((t) => buildsHere(board, t, me)), ...g.open.filter((t) => !buildsHere(board, t, me))], 8);
+  const areas = sortedAreas(board);
+  if (areas.length) lines.push(`Areas: ${areas.map((a) => areaText(a)).join(' | ')}`);
   const found = [...board.findings.values()].reverse();
   if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f, 140)}`));
   if (lines.length === 0) lines.push('Nothing is on the board.');
-  const how = `Before starting work: ${TOOL} claim <task-name>. If it's refused, someone has it. How it works: ${TOOL} help`;
+  const how = `Before starting work: ${TOOL} claim <task-name>. If it's refused, the answer says why. How it works: ${TOOL} help`;
   return [FRAME, note, ...fit(lines, 2600), how].filter(Boolean).join('\n');
 }
 
@@ -199,7 +272,7 @@ export function update(board, me, from, now, { note = '', reminded = [] } = {}) 
   const lost = fresh.filter((event) => isMe(event.lost?.who, me));
   const lines = lost.slice(0, SHOWN).map((event) => `You no longer hold ${quote(event.task)}: ${typed(event.who)} took it${event.lost.quiet >= MINUTE ? ` after ${ago(event.lost.quiet)} without a word from you` : ''}. Stop working on it, or agree it with them: ${TOOL} say ${event.task} "…"`);
   const rest = fresh.filter((event) => !lost.includes(event));
-  lines.push(...rest.slice(0, SHOWN).map((event) => `- ${change(event)}`));
+  lines.push(...rest.slice(0, SHOWN).map((event) => `- ${change(event, { board })}`));
   const all = lost.length <= SHOWN && rest.length <= SHOWN;
   if (!all) lines.push(`(${Math.max(0, lost.length - SHOWN) + Math.max(0, rest.length - SHOWN)} more: ${TOOL} unread)`);
   const given = [];

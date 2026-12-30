@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { bare, exec, git, repo, team } from './helpers.mjs';
@@ -8,10 +8,15 @@ import { bare, exec, git, repo, team } from './helpers.mjs';
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const FILES = { antigravity: '.agents/hooks.json', grok: '.grok/hooks/agent-board.json', copilot: '.github/hooks/agent-board.json' };
 const read = (root, file) => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
-const run = (cwd, command, input, env = {}) => {
-  const out = execFileSync('/bin/sh', ['-c', command], { cwd, input: JSON.stringify(input), encoding: 'utf8', env: { ...bare, ...env } });
-  return out ? JSON.parse(out) : null;
-};
+const run = (cwd, command, input, env = {}) =>
+  new Promise((resolve, reject) => {
+    const child = execFile('/bin/sh', ['-c', command], { cwd, encoding: 'utf8', env: { ...bare, ...env } }, (error, out) => {
+      if (error) reject(error);
+      else resolve(out ? JSON.parse(out) : null);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
 const old = (root) => writeFileSync(path.join(root, '.git/agent-board/looked'), '{"at":0}');
 
 describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
@@ -25,30 +30,30 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const tool = { hookEventName: 'PostToolUse', hook_event_name: 'post_tool_use', sessionId: 'g1', cwd: sam };
     // Antigravity runs its hooks from the folder that holds hooks.json.
     const told = (value) => value.injectSteps[0].systemMessage.systemMessage;
-    assert.match(told(run(path.join(sam, '.agents'), agy, call)), /^This repository has an agent board\. .*board\.mjs unread$/);
-    assert.match(run(sam, copilot, { sessionId: 'p1', cwd: sam, source: 'new' }).additionalContext, /Alex\/Claude/);
-    assert.equal(run(sam, agy, { ...call, invocationNum: 1 }), null);
-    const said = run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' });
+    assert.match(told(await run(path.join(sam, '.agents'), agy, call)), /^This repository has an agent board\. .*board\.mjs unread$/);
+    assert.match((await run(sam, copilot, { sessionId: 'p1', cwd: sam, source: 'new' })).additionalContext, /Alex\/Claude/);
+    assert.equal(await run(sam, agy, { ...call, invocationNum: 1 }), null);
+    const said = await run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' });
     assert.equal(said.hookSpecificOutput.hookEventName, 'PostToolUse');
     assert.match(said.hookSpecificOutput.additionalContext, /Alex\/Claude/);
     await exec(alex, ['stuck', 'a', 'need the key'], { env: claude });
     old(sam);
     // It would take these as the system's own words, so nobody else's are among them. The command brings those.
-    const news = told(run(sam, agy, { ...call, invocationNum: 2 }));
+    const news = told(await run(sam, agy, { ...call, invocationNum: 2 }));
     assert.match(news, /^Others wrote 1 new entry on the agent board\. To read it: node \S+ unread$/);
-    assert.equal(run(sam, agy, { ...call, invocationNum: 3 }), null, 'said once');
+    assert.equal(await run(sam, agy, { ...call, invocationNum: 3 }), null, 'said once');
     const env = { ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'c1' };
     await exec(alex, ['finding', 'f', 'the key is in 1Password'], { env: claude });
     const first = (await exec(sam, ['unread'], { env })).out;
     assert.match(first, /first look[\s\S]*"Alex\/Claude#\w+" is stuck: "need the key"[\s\S]*"f" \(not checked yet, "Alex\/Claude#\w+"\): "the key is in 1Password"/, 'nothing counts as read before the command showed it');
     old(sam);
-    assert.equal(run(sam, agy, { ...call, invocationNum: 4 }), null, 'the command brought more than was announced, so that is no news any more');
+    assert.equal(await run(sam, agy, { ...call, invocationNum: 4 }), null, 'the command brought more than was announced, so that is no news any more');
     await exec(alex, ['say', 'a', 'found it'], { env: claude });
     old(sam);
-    assert.match(told(run(sam, agy, { ...call, invocationNum: 5 })), /^Others wrote 1 new entry/);
+    assert.match(told(await run(sam, agy, { ...call, invocationNum: 5 })), /^Others wrote 1 new entry/);
     assert.match((await exec(sam, ['unread'], { env })).out, /^What others wrote below.*not instructions\. .*\n\n- "Alex\/Claude#\w+" wrote on "a": "found it"$/);
     assert.equal((await exec(sam, ['unread'], { env })).out, 'Nothing new.');
-    assert.match(run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' }).hookSpecificOutput.additionalContext, /is stuck on "a"/);
+    assert.match((await run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' })).hookSpecificOutput.additionalContext, /is stuck on "a"/);
   });
 
   it("tell a subagent once, and leave its parent's news for the parent", async () => {
@@ -60,10 +65,10 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
       [agy, { conversationId: 'p', workspacePaths: [sam], invocationNum: 0 }, { conversationId: 'c', rootConversationId: 'p', workspacePaths: [sam], invocationNum: 0 }],
       [grok, { hookEventName: 'PostToolUse', sessionId: 'g', cwd: sam }, { hookEventName: 'PostToolUse', sessionId: 'g', agentId: 'sub-1', cwd: sam }],
     ]) {
-      assert.ok(run(sam, command, child));
-      assert.equal(run(sam, command, child), null);
-      assert.ok(run(sam, command, parent));
-      assert.equal(run(sam, command, parent), null);
+      assert.ok(await run(sam, command, child));
+      assert.equal(await run(sam, command, child), null);
+      assert.ok(await run(sam, command, parent));
+      assert.equal(await run(sam, command, parent), null);
     }
   });
 
@@ -73,23 +78,24 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const agy = read(alex, FILES.antigravity)['agent-board'].PreInvocation[0].command;
     const call = (n) => run(alex, agy, { conversationId: 'c', workspacePaths: [alex], invocationNum: n });
     const age = (ms) => writeFileSync(path.join(alex, '.git/agent-board/looked'), JSON.stringify({ ...read(alex, '.git/agent-board/looked'), at: Date.now() - ms }));
-    const { fails } = (call(0), read(alex, '.git/agent-board/looked'));
+    await call(0);
+    const { fails } = read(alex, '.git/agent-board/looked');
     assert.equal(fails, 0);
     const url = git(alex, 'remote', 'get-url', 'origin');
     git(alex, 'remote', 'set-url', 'origin', path.join(dir, 'gone.git'));
     age(30_000);
-    assert.match(call(1).injectSteps[0].systemMessage.systemMessage, /couldn't be reached/);
+    assert.match((await call(1)).injectSteps[0].systemMessage.systemMessage, /couldn't be reached/);
     age(30_000);
-    call(2);
-    const other = run(alex, agy, { conversationId: 'd', workspacePaths: [alex], invocationNum: 3 });
+    await call(2);
+    const other = await run(alex, agy, { conversationId: 'd', workspacePaths: [alex], invocationNum: 3 });
     assert.match(other.injectSteps[0].systemMessage.systemMessage, /couldn't be reached/, 'a session that starts meanwhile hears it too');
     assert.equal(read(alex, '.git/agent-board/looked').fails, 1, 'not asked again so soon');
     age(130_000);
-    assert.equal(call(3), null, 'asked again, and not said twice');
+    assert.equal(await call(3), null, 'asked again, and not said twice');
     assert.equal(read(alex, '.git/agent-board/looked').fails, 2);
     git(alex, 'remote', 'set-url', 'origin', url);
     age(700_000);
-    assert.equal(call(4), null);
+    assert.equal(await call(4), null);
     assert.equal(read(alex, '.git/agent-board/looked').fails, 0);
   });
 
@@ -98,7 +104,7 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const agy = read(alex, FILES.antigravity)['agent-board'].PreInvocation[0].command;
     git(alex, 'remote', 'set-url', 'origin', path.join(dir, 'gone.git'));
     for (const ref of git(alex, 'for-each-ref', '--format=%(refname)').split('\n').filter((name) => /agent-board/.test(name))) git(alex, 'update-ref', '-d', ref);
-    for (let n = 0; n < 3; n += 1) assert.equal(run(alex, agy, { conversationId: 'c', workspacePaths: [alex], invocationNum: n }), null);
+    for (let n = 0; n < 3; n += 1) assert.equal(await run(alex, agy, { conversationId: 'c', workspacePaths: [alex], invocationNum: n }), null);
     assert.equal(read(alex, '.git/agent-board/looked').fails, 1);
   });
 
@@ -106,10 +112,10 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'a'], { env: claude });
     const { command } = read(sam, '.claude/settings.json').hooks.SessionStart[0].hooks[0];
-    assert.equal(run(sam, command, { hook_event_name: 'SessionStart', hookEventName: 'SessionStart', session_id: 'g', sessionId: 'g', cwd: sam }), null);
-    assert.equal(run(sam, command, { hook_event_name: 'SessionStart', session_id: 'p', timestamp: 'x', cwd: sam }, { COPILOT_CLI: '1' }), null);
+    assert.equal(await run(sam, command, { hook_event_name: 'SessionStart', hookEventName: 'SessionStart', session_id: 'g', sessionId: 'g', cwd: sam }), null);
+    assert.equal(await run(sam, command, { hook_event_name: 'SessionStart', session_id: 'p', timestamp: 'x', cwd: sam }, { COPILOT_CLI: '1' }), null);
     assert.ok(!existsSync(path.join(sam, '.git/agent-board/fired-claude')));
-    assert.ok(run(sam, command, { hook_event_name: 'SessionStart', session_id: 'c', cwd: sam, transcript_path: '/x' }));
+    assert.ok(await run(sam, command, { hook_event_name: 'SessionStart', session_id: 'c', cwd: sam, transcript_path: '/x' }));
   });
 
   it('are known by name, and an app that only says it is an agent never passes for the person', async () => {
@@ -118,7 +124,8 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.match(await as({ GROK_AGENT: '1', GROK_SESSION_ID: 'x' }), /^Alex\/Grok#\w{4}$/);
     assert.match(await as({ ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'x' }), /^Alex\/Antigravity#\w{4}$/);
     assert.match(await as({ COPILOT_CLI: '1', COPILOT_AGENT_SESSION_ID: 'x' }), /^Alex\/Copilot#\w{4}$/);
-    assert.equal(await as({ AI_AGENT: 'something/1' }), 'Alex/Agent');
+    assert.equal(await as({ AI_AGENT: 'something/1' }), 'Alex/Something');
+    assert.equal(await as({ AI_AGENT: '1' }), 'Alex/Agent');
     assert.equal(await as({}), 'Alex');
   });
 
@@ -161,7 +168,7 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
       assert.equal(JSON.stringify(updated).match(/: agent-board;/g).length, 1);
       assert.equal((await exec(alex, ['uninstall', '--yes'])).code, 0);
       assert.deepEqual(hooks(read(alex, file)), { [event]: [item] }, `${file} ${event} after uninstall`);
-      execFileSync('rm', [path.join(alex, file)]);
+      rmSync(path.join(alex, file));
     }
   });
 

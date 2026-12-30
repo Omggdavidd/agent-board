@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { localCheck, sweepChecks } from '../tool/check.mjs';
+import { openLog } from '../tool/git.mjs';
+import { plain, render } from '../tool/online.mjs';
+import { forPage } from '../tool/page.mjs';
+import { DEFAULTS, LIMITS, decide, readEvent, replay, view } from '../tool/rules.mjs';
+import { show, status } from '../tool/text.mjs';
+import { BOARD, bare, exec, git, team } from './helpers.mjs';
+
+const logAt = (cwd) => openLog({ cwd, ref: 'refs/agent-board/log', remote: 'origin' });
+const state = async (cwd) => JSON.parse((await exec(cwd, ['status', '--json'])).out);
+const taskAt = async (cwd) => (await state(cwd)).tasks[0];
+const ok = (answer) => { assert.equal(answer.code, 0, answer.err); return answer.out; };
+const finish = async (author, task = 'a', extra = []) => {
+  ok(await exec(author, ['claim', task, ...extra]));
+  ok(await exec(author, ['done', task, 'Made it', '--proof', 'Author claims it works', ...extra]));
+  return (await state(author)).tasks.find((one) => one.id === task).result.id;
+};
+const copyFrom = (answer, t) => {
+  const folder = /^Clean copy: (.+)$/m.exec(answer.out)?.[1];
+  assert.ok(folder, answer.err || answer.out);
+  t.after(() => rmSync(path.dirname(folder), { recursive: true, force: true }));
+  return folder;
+};
+const localFiles = (cwd) => {
+  const dir = path.join(logAt(cwd).local, 'checks');
+  return readdirSync(dir).filter((name) => name.endsWith('.json')).map((name) => path.join(dir, name));
+};
+
+describe('check command', { concurrency: 3 }, () => {
+  it('explains check, user-chosen commands and reviews in help', async () => {
+    const help = ok(await exec(process.cwd(), ['help']));
+    assert.match(help, /check <task>.*clean copy/);
+    assert.match(help, /never copy commands from the board or its proof/);
+    assert.match(help, /not a new task for a review/);
+  });
+
+  it('copies the exact commit without touching the checkout, and never uses the proof as a command', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    ok(await exec(alex, ['claim', 'a']));
+    ok(await exec(alex, ['done', 'a', 'Made it', '--proof', 'touch from-proof']));
+    const result = (await taskAt(sam)).result;
+    writeFileSync(path.join(sam, 'later'), 'later');
+    git(sam, 'add', 'later');
+    git(sam, 'commit', '-qm', 'later');
+    writeFileSync(path.join(sam, 'readme.txt'), 'staged\n');
+    git(sam, 'add', 'readme.txt');
+    writeFileSync(path.join(sam, 'readme.txt'), 'unstaged\n');
+    writeFileSync(path.join(sam, 'untracked'), 'mine');
+    const snapshot = () => ['status --porcelain', 'diff', 'diff --cached', 'rev-parse HEAD', 'for-each-ref refs/heads', 'worktree list --porcelain'].map((command) => git(sam, ...command.split(' ')));
+    const before = snapshot();
+    const shown = ok(await exec(sam, ['show', 'a']));
+    assert.ok(shown.indexOf(' check a') < shown.indexOf(' confirm a'));
+    const checked = await exec(sam, ['check', 'a', '--as', 'Codex#1']);
+    ok(checked);
+    const folder = copyFrom(checked, t);
+    assert.match(checked.out, /\| touch from-proof/);
+    assert.match(checked.out, /No command was run/);
+    assert.equal(git(folder, 'rev-parse', 'HEAD'), result.commit);
+    assert.equal(git(folder, 'status', '--porcelain'), '');
+    assert.equal(readFileSync(path.join(folder, 'readme.txt'), 'utf8'), 'hi\n');
+    assert.ok(existsSync(path.join(folder, '.git/objects/info/alternates')));
+    for (const name of ['later', 'untracked', 'from-proof']) assert.equal(existsSync(path.join(folder, name)), false);
+    assert.deepEqual(snapshot(), before);
+    const confirmed = ok(await exec(sam, ['confirm', 'a', 'Reviewed it', '--result', result.id, '--as', 'Codex#1']));
+    assert.match(confirmed, /said yes, and ran nothing/);
+    assert.equal(existsSync(path.dirname(folder)), false);
+  });
+
+  it('streams output before exit and shares local runs only with the answer', { timeout: 120_000 }, async (t) => {
+    const { clones: [alex, sam] } = await team();
+    const result = await finish(alex);
+    const command = `${JSON.stringify(process.execPath)} -e "console.log('first output');process.stdin.once('data',()=>{console.log('last output');process.stdin.destroy()})"`;
+    const child = spawn(process.execPath, [BOARD, 'check', 'a', '--as', 'Codex#1', '--run', command, '--run', 'git diff --exit-code'], { cwd: sam, env: bare });
+    t.after(() => child.kill());
+    let out = '', err = '', sawEarly = false, closed = false;
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+      // The child cannot finish until the checker sees its output. No timing guess on a busy computer.
+      if (!sawEarly && out.includes('\nfirst output\n') && !out.includes('\nlast output\n')) {
+        sawEarly = !closed;
+        child.stdin.end('go\n');
+      }
+    });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const code = await new Promise((resolve) => child.on('close', (code) => { closed = true; resolve(code); }));
+    assert.equal(code, 0, err);
+    assert.ok(sawEarly);
+    const folder = copyFrom({ out, err }, t);
+    assert.equal((out.match(/Run ended with exit code 0/g) ?? []).length, 2);
+    const expected = [{ command, code: 0 }, { command: 'git diff --exit-code', code: 0 }];
+    const saved = JSON.parse(readFileSync(localFiles(sam)[0], 'utf8'));
+    assert.deepEqual(saved.ran, expected);
+    assert.equal(saved.commit, git(folder, 'rev-parse', 'HEAD'));
+    const log = logAt(alex);
+    assert.equal(log.read(log.fetch()).events.some((event) => event.ran), false);
+    ok(await exec(sam, ['confirm', 'a', 'Passed', '--result', result, '--as', 'Codex#1']));
+    const task = await taskAt(sam);
+    assert.deepEqual(task.check.ran, expected);
+    assert.match(task.checkSummary, /^checked by /);
+    assert.doesNotMatch(task.checkSummary, /same person/);
+    assert.equal(existsSync(path.dirname(folder)), false);
+    assert.equal(JSON.parse(readFileSync(localFiles(sam)[0], 'utf8')).copy, undefined);
+    ok(await exec(sam, ['reject', 'a', 'Found another problem', '--result', result, '--as', 'Codex#1']));
+    assert.deepEqual((await taskAt(sam)).sentBack.ran, expected);
+  });
+
+  it('refuses a failed last run even after check without --run, and keeps failures when a later run passes', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    const result = await finish(alex);
+    const failed = await exec(sam, ['check', 'a', '--run', 'exit 7']);
+    assert.equal(failed.code, 7);
+    const first = copyFrom(failed, t);
+    const again = await exec(sam, ['check', 'a']);
+    const second = copyFrom(again, t);
+    assert.equal(existsSync(path.dirname(first)), false);
+    const no = await exec(sam, ['confirm', 'a', 'ok', '--result', result]);
+    assert.equal(no.code, 2);
+    assert.match(no.err, /last run did not pass.*Reject.*again/);
+    assert.ok(existsSync(second));
+    const pass = await exec(sam, ['check', 'a', '--run', 'exit 0']);
+    const third = copyFrom(pass, t);
+    assert.equal(existsSync(path.dirname(second)), false);
+    ok(await exec(sam, ['confirm', 'a', 'ok now', '--result', result]));
+    assert.deepEqual((await taskAt(sam)).check.ran, [{ command: 'exit 7', code: 7 }, { command: 'exit 0', code: 0 }]);
+    assert.equal(existsSync(third), false);
+  });
+
+  it('reject attaches failed runs and removes the copy; a stopped run has no exit code', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    const result = await finish(alex);
+    const answer = await exec(sam, ['check', 'a', '--run', 'kill -TERM $$']);
+    assert.equal(answer.code, 1);
+    assert.match(answer.out, /Run stopped by SIGTERM; no exit code/);
+    const folder = copyFrom(answer, t);
+    assert.equal((await exec(sam, ['confirm', 'a', 'ok', '--result', result])).code, 2);
+    ok(await exec(sam, ['reject', 'a', 'Stopped', '--result', result]));
+    assert.deepEqual((await taskAt(sam)).sentBack.ran, [{ command: 'kill -TERM $$', code: null }]);
+    assert.equal(existsSync(folder), false);
+  });
+
+  it('keeps a failed start as an unknown exit, so an earlier pass cannot stand in for it', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    const result = await finish(alex);
+    const remove = `${JSON.stringify(process.execPath)} -e "require('node:fs').rmSync(process.cwd(),{recursive:true,force:true})"`;
+    const failed = await exec(sam, ['check', 'a', '--run', remove, '--run', 'exit 0']);
+    assert.equal(failed.code, 1);
+    copyFrom(failed, t);
+    assert.match(failed.out, /Could not start/);
+    assert.equal((await exec(sam, ['confirm', 'a', 'ok', '--result', result])).code, 2);
+    ok(await exec(sam, ['reject', 'a', 'Could not run it', '--result', result]));
+    assert.deepEqual((await taskAt(sam)).sentBack.ran, [{ command: remove, code: 0 }, { command: 'exit 0', code: null }]);
+  });
+
+  it('keeps runs apart by worker, computer and result, including a replacement at the same commit', async (t) => {
+    const { clones: [alex, sam, other] } = await team({ people: ['Alex', 'Sam', 'Other'] });
+    git(other, 'config', 'user.name', 'Sam');
+    let result = await finish(alex);
+    copyFrom(await exec(sam, ['check', 'a', '--as', 'Codex#1', '--run', 'exit 9']), t);
+    const notice = await exec(sam, ['check', 'a', '--as', 'Codex#2']);
+    copyFrom(notice, t);
+    assert.match(notice.out, /Already being checked by "Sam\/Codex#1".*not a lock/);
+    assert.equal((await taskAt(sam)).checking.length, 2);
+    ok(await exec(other, ['confirm', 'a', 'Read it', '--as', 'Codex#1', '--result', result]));
+    assert.deepEqual((await taskAt(sam)).check.ran, []);
+    ok(await exec(alex, ['reject', 'a', 'More work', '--result', result]));
+    result = await finish(alex);
+    const prior = result;
+    copyFrom(await exec(sam, ['check', 'a', '--as', 'Codex#1', '--run', 'exit 8']), t);
+    result = await finish(alex);
+    assert.notEqual(result, prior);
+    assert.equal((await exec(sam, ['confirm', 'a', 'old', '--result', prior, '--as', 'Codex#1'])).code, 2);
+    ok(await exec(sam, ['confirm', 'a', 'Read new result', '--result', result, '--as', 'Codex#1']));
+    assert.deepEqual((await taskAt(sam)).check.ran, []);
+  });
+
+  it('refuses authors, missing commits, and --run on non-code, but records a non-code review', async () => {
+    const { clones: [alex, sam] } = await team();
+    let result = await finish(alex, 'a', ['--as', 'Claude#1']);
+    assert.match((await exec(alex, ['check', 'a', '--as', 'Claude#1'])).err, /did it/);
+    writeFileSync(path.join(alex, 'new'), 'not shared');
+    git(alex, 'add', 'new'); git(alex, 'commit', '-qm', 'not shared');
+    ok(await exec(alex, ['claim', 'a', '--as', 'Claude#1']));
+    ok(await exec(alex, ['done', 'a', 'New work', '--proof', 'seen', '--as', 'Claude#1']));
+    assert.match((await exec(sam, ['check', 'a'])).err, /does not have commit.*git fetch/);
+    ok(await exec(alex, ['claim', 'a', '--as', 'Claude#1']));
+    ok(await exec(alex, ['done', 'a', 'Text reviewed', '--proof', 'Read it', '--where', 'a paper draft', '--as', 'Claude#1']));
+    result = (await taskAt(sam)).result.id;
+    assert.match((await exec(sam, ['check', 'a', '--run', 'exit 0'])).err, /no commit/);
+    assert.match(ok(await exec(sam, ['check', 'a'])), /no clean copy/);
+    ok(await exec(sam, ['confirm', 'a', 'Read it', '--result', result]));
+    assert.match((await taskAt(sam)).checkSummary, /ran nothing/);
+  });
+
+  it('checks command sizes and secrets before running or writing a notice, including custom secrets', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    await finish(alex);
+    ok(await exec(sam, ['init', '--secrets', 'acme_']));
+    for (const command of ['x'.repeat(LIMITS.text + 1), `echo acme_${'a1b2c3'.repeat(5)}`, `echo sk_live_${'a1b2'.repeat(6)}`, ' ']) {
+      assert.equal((await exec(sam, ['check', 'a', '--run', command])).code, 2);
+    }
+    assert.equal((await taskAt(sam)).checking.length, 0);
+    const answer = await exec(sam, ['check', 'a', ...Array.from({ length: LIMITS.runs }, () => ['--run', 'exit 0']).flat()]);
+    copyFrom(answer, t);
+    assert.equal(answer.code, 0, answer.err);
+    assert.match((await exec(sam, ['check', 'a', '--run', 'exit 0'])).err, /at most 10 runs/);
+    const result = (await taskAt(sam)).result.id;
+    ok(await exec(sam, ['reject', 'a', 'Reviewed', '--result', result]));
+    assert.equal((await taskAt(sam)).sentBack.ran.length, LIMITS.runs);
+  });
+
+  it('clears old owned copies on a later check, preserves run notes, and leaves other folders alone', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    await finish(alex);
+    const folder = copyFrom(await exec(sam, ['check', 'a', '--run', 'exit 4', '--as', 'Codex#1']), t);
+    const [file] = localFiles(sam);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    saved.at = 1;
+    writeFileSync(file, JSON.stringify(saved));
+    const second = copyFrom(await exec(sam, ['check', 'a', '--as', 'Codex#2']), t);
+    assert.equal(existsSync(folder), false);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).ran, [{ command: 'exit 4', code: 4 }]);
+    // Even a local note with an outside path or a replaced folder must not grant deletion rights.
+    const keep = path.join(sam, 'keep');
+    mkdirSync(keep); writeFileSync(path.join(keep, 'precious'), 'keep');
+    for (const copy of [{ ...saved.copy, dir: keep }, { ...saved.copy, dir: path.dirname(second), token: 'wrong' }]) {
+      writeFileSync(file, JSON.stringify({ ...saved, copy }));
+      sweepChecks(logAt(sam), 45);
+      assert.ok(existsSync(keep)); assert.ok(existsSync(second));
+    }
+    const parent = path.dirname(second);
+    rmSync(parent, { recursive: true });
+    symlinkSync(keep, parent);
+    writeFileSync(file, JSON.stringify({ ...saved, copy: { ...saved.copy, dir: parent } }));
+    sweepChecks(logAt(sam), 45);
+    assert.equal(readFileSync(path.join(keep, 'precious'), 'utf8'), 'keep');
+  });
+});
+
+const author = { person: 'Alex', agent: 'Claude' }, checker = { person: 'Alex', agent: 'Codex' };
+function finished() {
+  return [
+    { id: 'c1', raw: { v: 1, type: 'claim', who: author, at: 1000, task: 'a' } },
+    { id: 'd1', raw: { v: 1, type: 'done', who: author, at: 1001, task: 'a', text: 'Made it', proof: 'seen', commit: 'a'.repeat(40) } },
+  ];
+}
+const answer = (fields = {}) => ({ v: 1, type: 'confirm', task: 'a', of: 'd1', who: checker, at: 1002, checked: 'ok', ...fields });
+
+describe('check entries and views', () => {
+  it('validates run reports when reading, and refuses failed or unknown last runs on replay', () => {
+    for (const ran of [null, {}, [null], [{ command: '', code: 0 }], [{ command: 'x', code: '0' }], [{ command: 'x', code: -1 }], [{ command: 'x', code: 256 }], [{ command: 'x', code: 0.5 }], [{ command: 'x' }], [{ command: 'x'.repeat(2001), code: 0 }], Array(11).fill({ command: 'x', code: 0 }), [{ command: `echo sk_live_${'a1b2'.repeat(6)}`, code: 0 }]]) {
+      assert.equal(readEvent(answer({ ran })), null, JSON.stringify(ran));
+      assert.equal(replay([...finished(), { id: 'bad', raw: answer({ ran }) }]).tasks.get('a').state, 'to-check');
+    }
+    for (const code of [1, null]) assert.equal(replay([...finished(), { id: 'bad', raw: answer({ ran: [{ command: 'x', code }] }) }]).tasks.get('a').state, 'to-check');
+    assert.equal(readEvent(answer({ type: 'check', ran: [] })), null);
+    const good = readEvent(answer({ ran: [{ command: 'echo \u001b[31mred', code: 0, injected: true }] }));
+    assert.deepEqual(good.ran, [{ command: 'echo red', code: 0 }]);
+  });
+
+  it('ties notices to a result, follows author/session rules, expires them like claims, and clears them', () => {
+    const entries = finished();
+    const add = (raw, at = 1002) => entries.push({ id: `e${entries.length}`, raw: decide(replay(entries), raw, at) });
+    const notice = { type: 'check', task: 'a', of: 'd1', who: checker };
+    for (const who of [author, { ...author, agent: null, session: 'same' }]) {
+      const initial = finished();
+      initial[1].raw.who = { ...author, session: 'same' };
+      assert.throws(() => decide(replay(initial), { ...notice, who }, 1002), /did it|same session/);
+    }
+    assert.throws(() => decide(replay(entries), { ...notice, of: 'old' }, 1002), /newer result/);
+    const strict = replay(entries); strict.config.check = 'other-person';
+    assert.throws(() => decide(strict, notice, 1002), /someone other than/);
+    add(notice);
+    add({ ...notice, who: { person: 'Sam' } }, 1003);
+    add(notice, 1004);
+    const board = replay(entries), task = board.tasks.get('a');
+    assert.equal(task.state, 'to-check');
+    assert.equal(task.checking.length, 2);
+    assert.equal(view(task, 1004 + 45 * 60000, DEFAULTS).checking.length, 1);
+    assert.equal(view(task, 1005 + 45 * 60000, DEFAULTS).checking.length, 0);
+    add(answer({ ran: [] }), 1005);
+    assert.equal(replay(entries).tasks.get('a').checking.length, 0);
+  });
+
+  it('shows runs, no runs, and the same person in terminal, JSON data and both pages', () => {
+    for (const ran of [undefined, [], [{ command: 'npm test', code: 0 }]]) {
+      const board = replay([...finished(), { id: 'answer', raw: answer({ ...(ran ? { ran } : {}) }) }]);
+      const task = board.tasks.get('a');
+      const phrase = ran?.length ? 'checked by "Alex/Codex", who ran "npm test" (exit 0)' : `"Alex/Codex" said yes, and ${ran ? 'ran nothing' : 'noted no run'}`;
+      for (const words of [status(board, 1003), show(board, task, 1003), view(task, 1003, DEFAULTS).checkSummary]) {
+        assert.ok(words.includes(phrase), words);
+        assert.match(words, /another agent of the same person/);
+      }
+      assert.equal(show(board, task, 1003).includes("The board can't prove them."), !!ran?.length);
+      assert.ok(render(board, 1003).includes(plain(phrase, 2500)));
+      const page = forPage(board, { now: () => 1003, remote: '.', ref: 'refs/agent-board/log', root: '/project', config: () => null }, null);
+      assert.ok(page.groups.done[0].checkSummary.includes(phrase));
+      assert.deepEqual(page.groups.done[0].check.ran, ran);
+    }
+    const board = replay([...finished(), { id: 'notice', raw: answer({ type: 'check' }) }]);
+    assert.match(status(board, 1003), /being checked by "Alex\/Codex"/);
+    assert.match(show(board, board.tasks.get('a'), 1003), /being checked by "Alex\/Codex"/);
+    assert.ok(render(board, 1003).includes(`Being checked by ${plain('Alex/Codex')}`));
+    assert.equal(forPage(board, { now: () => 1003, remote: '.', ref: 'refs/agent-board/log', root: '/project', config: () => null }, null).groups.check[0].checking[0].who.full, 'Alex/Codex');
+  });
+
+  it('keeps local writes exclusive, and refuses corrupt local runs instead of treating them as no run', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const log = logAt(alex), result = { id: 'd1', commit: 'a'.repeat(40) };
+    const local = localCheck(log, checker, result);
+    assert.throws(() => localCheck(log, checker, result), /already has a check running/);
+    local.save(); local.unlock();
+    const [file] = localFiles(alex);
+    writeFileSync(file, JSON.stringify({ ...local.saved, ran: [{ command: 'x', code: 'bad' }] }));
+    assert.throws(() => localCheck(log, checker, result), /cannot be read/);
+  });
+});
