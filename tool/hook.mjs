@@ -52,7 +52,7 @@ export function hook(open, { app, checkouts = [], input = readInput() }) {
   const at = moment(app, input);
   if (!at) return '';
   const { session, start } = at;
-  const cwd = at.cwd ?? (typeof input.cwd === 'string' ? input.cwd : process.cwd());
+  const cwd = at.cwd ?? (typeof input.cwd === 'string' && existsSync(input.cwd) ? input.cwd : process.cwd());
   runFrom(cwd, file(checkouts));
   const log = open({ cwd, timeout: NETWORK, deadline: Date.now() + TOTAL });
   const now = log.now();

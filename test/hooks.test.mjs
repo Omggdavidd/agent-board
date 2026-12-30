@@ -57,31 +57,37 @@ describe('the hooks', { concurrency: 4 }, () => {
     assert.match(fire(alex, files[0], 'SessionStart', { cwd: tree, session_id: 'y' }).additionalContext, /- "a" \|/);
   });
 
-  it('read a remote that is written as a relative path, from a subfolder too', async () => {
-    const { clones: [alex, sam] } = await team();
-    const tree = path.join(sam, 'trees/x');
-    git(sam, 'worktree', 'add', '-q', '-b', 'x', tree);
-    git(sam, 'config', 'extensions.worktreeConfig', 'true');
-    git(sam, 'config', '--worktree', 'remote.origin.url', '../remote.git');
-    git(sam, 'config', '--unset', 'remote.origin.url');
-    git(tree, 'config', '--worktree', 'remote.origin.url', '../../../remote.git');
+  it('work when the app names a folder that is gone', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart.at(-1).hooks[0];
+    const input = JSON.stringify({ hook_event_name: 'SessionStart', cwd: path.join(dir, 'gone'), session_id: 'g' });
+    assert.match(execFileSync('/bin/sh', ['-c', command], { cwd: alex, input, encoding: 'utf8', env: bare }), /Everything in quotes/);
+  });
+
+  it('read a remote that is written as a relative path, wherever the checkout and its git folder are', async () => {
+    const { dir, clones: [alex, sam] } = await team();
+    const at = (name) => path.join(dir, name);
+    git(sam, 'config', 'remote.origin.url', '../remote.git');
+    git(sam, 'worktree', 'add', '-q', '-b', 'x', path.join(sam, 'trees/x'));
+    git(sam, 'worktree', 'add', '-q', '-b', 'y', at('before'));
+    renameSync(at('before'), at('moved'));
+    mkdirSync(at('before')); // what is there now has nothing to do with it
+    git(dir, 'clone', '-q', '--separate-git-dir', at('metadata'), at('remote.git'), at('apart'));
+    git(dir, 'clone', '-q', at('remote.git'), at('linked'));
+    mkdirSync(at('storage/deep'), { recursive: true });
+    renameSync(at('linked/.git'), at('storage/deep/.git'));
+    symlinkSync(at('storage/deep/.git'), at('linked/.git'));
+    for (const name of ['apart', 'linked']) git(at(name), 'config', 'remote.origin.url', '../remote.git');
     let nth = 0;
-    for (const root of [sam, tree]) {
+    for (const root of [sam, path.join(sam, 'trees/x'), at('moved'), at('apart'), at('linked')]) {
       const deep = path.join(root, 'src/deep');
       mkdirSync(deep, { recursive: true });
       await exec(alex, ['claim', `t-${(nth += 1)}`]);
       const said = fire(sam, files[1], 'SessionStart', { cwd: deep, session_id: `s${nth}` }).additionalContext;
-      assert.match(said, new RegExp(`"t-${nth}"`));
-      assert.doesNotMatch(said, /couldn't be reached/);
+      assert.match(said, new RegExp(`"t-${nth}"`), root);
+      assert.doesNotMatch(said, /couldn't be reached/, root);
     }
-  });
-
-  it('work in a worktree that someone moved', async () => {
-    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
-    await exec(alex, ['claim', 'a']);
-    git(alex, 'worktree', 'add', '-q', '-b', 'x', path.join(dir, 'before'));
-    renameSync(path.join(dir, 'before'), path.join(dir, 'after'));
-    assert.match(fire(alex, files[1], 'SessionStart', { cwd: path.join(dir, 'after'), session_id: 'm' }).additionalContext, /- "a" \|/);
   });
 
   it("don't read a relative remote from a folder an agent made", async () => {
