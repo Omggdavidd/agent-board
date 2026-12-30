@@ -65,7 +65,8 @@ function tasksFor(board, names) {
   for (const event of board?.events ?? []) if (event.task && event.where) latest.set(event.task, event);
   const tasks = [];
   for (const [task, event] of latest) {
-    const branch = event.where.replace(/@[0-9a-f]{4,64}$/i, '');
+    // The form puts the files on a line of their own under the branch.
+    const branch = event.where.split('\n')[0].replace(/@[0-9a-f]{4,64}$/i, '');
     if (names.has(branch)) tasks.push({ task, worker: label(event.who) });
   }
   return tasks;

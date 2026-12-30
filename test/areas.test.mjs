@@ -266,7 +266,7 @@ describe('text, status --mine, and pages', () => {
     assert.equal(pageWorking.groups.working[0].outside, 'web');
 
     const md = render(afterDone, T0 + 4 * MIN);
-    assert.ok(md.includes('Areas: web: Sam builds, Kim and Codex check.'));
+    assert.ok(md.includes('| web | Sam | Kim, Codex |  |  | 1 |'));
     assert.ok(md.includes('Usually checked by Kim, Codex.'));
     const mdWorking = render(afterClaim, T0 + 2 * MIN);
     assert.ok(mdWorking.includes('Taken outside web.'));
@@ -274,7 +274,7 @@ describe('text, status --mine, and pages', () => {
     // Escaping on online page for names with slash
     b.act(5, alexHuman, 'area', undefined, { area: 'api', does: ['Sam/Codex'] });
     const md2 = render(b.read(), T0 + 6 * MIN);
-    assert.ok(md2.includes(`api: ${plain('Sam/Codex')} builds`));
+    assert.ok(md2.includes(`| api | ${plain('Sam/Codex')} |`));
   });
 
   it('filters status --mine to held, my checks (or unowned checks), and open in my areas', () => {

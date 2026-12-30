@@ -27,9 +27,10 @@ const icon = (name) => svg(`icon ${name}`, '0 0 16 16', [{ arrow: 'M2.5 8h11M9.5
 
 // Times are updated where they stand. Rebuilding a row would drop a selection and lose a screen reader's place.
 let now = 0;
+const long = (m) => (m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} days`);
 const span = (at) => {
   const m = Math.max(0, Math.floor((now - at) / 60_000));
-  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} days ago`;
+  return m < 1 ? 'just now' : `${long(m)} ago`;
 };
 const ago = (at) => {
   const node = el('time', '', span(at));
@@ -39,6 +40,31 @@ const ago = (at) => {
 const set = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
+/** How much of something there is. The words beside it say the same, so nobody has to see it. */
+const bar = (part) => {
+  const fill = el('i', '');
+  fill.style.width = `${Math.round(part * 100)}%`;
+  const node = el('span', 'bar', fill);
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+};
+/** How long a task stays with the one who has it, when nothing more is heard from them. */
+const left = (t) => {
+  const node = el('span', 'free', el('span', 'said'), bar(0));
+  Object.assign(node.dataset, { until: t.until, stays: t.until - t.seen });
+  count(node);
+  return node;
+};
+function count(node) {
+  const { until, stays } = node.dataset;
+  const m = Math.ceil((until - now) / 60_000);
+  set(node.firstChild, m > 0 ? `Free to take in ${long(m)}` : 'Free to take now');
+  node.lastChild.firstChild.style.width = `${Math.max(0, Math.min(100, ((until - now) / stays) * 100))}%`;
+}
+function tick() {
+  for (const node of document.querySelectorAll('[data-at]')) set(node, span(+node.dataset.at));
+  for (const node of document.querySelectorAll('[data-until]')) count(node);
+}
 
 /** The app's own mark; for one we have no mark for, its first letter; for a person, a plain head and shoulders. */
 function mark(who) {
@@ -72,7 +98,8 @@ function chain(t) {
   }
   if (t.stale) return [person(t.holder, null, 'warn', 'went quiet ', ago(t.seen))];
   if (t.stuck) return [person(t.holder, null, 'warn', 'is stuck')];
-  if (t.state === 'claimed') return [person(t.holder, null, '', 'on it, heard ', ago(t.seen))];
+  if (t.ahead) return [person(t.holder, null, 'warn', 'has a wrong clock')];
+  if (t.state === 'claimed') return [person(t.holder, null, '', 'heard ', ago(t.seen)), el('span', ''), left(t)];
   if (t.sentBack) return [person(t.sentBack.who, null, 'warn', 'sent it back')];
   const tried = t.notes.filter((n) => n.tried).at(-1);
   return tried ? [person(tried.who, null, '', 'tried it ', ago(tried.at))] : [];
@@ -84,6 +111,7 @@ const runs = (entry) => (entry?.ran ?? []).map(({ command, code, here, untracked
 function hint(t) {
   if (t.stuck && !t.stale) return t.stuck.text;
   if (t.stale) return `${t.takers[0].toUpperCase()}${t.takers.slice(1)} can take it.`;
+  if (t.ahead) return 'Written with a wrong clock, so --take takes it.';
   if (t.outside) return `Taken outside ${t.outside}.`;
   if (t.check) return t.check.ran?.length ? `Ran ${runs(t.check)}` : t.check.checked;
   if (t.checking?.length) return `Being checked by ${t.checking.map((one) => one.who.full).join(', ')}`;
@@ -95,32 +123,40 @@ function hint(t) {
 
 function entry(who, what, at, where, parts) {
   const by = el('p', 'by', mark(who), el('b', '', what), el('span', '', who.full), ago(at), where ? el('code', '', where) : null);
-  return el('div', 'entry', by, ...parts.filter(([, text]) => text).map(([label, text]) => el('p', 'text', label ? el('span', 'label', `${label} `) : null, text)));
+  return el('div', 'entry', by, ...parts.filter(([, text]) => text).map(([label, text]) => fact(label, text)));
 }
+const fact = (label, text, tone = '') => (label ? el('p', `text fact ${tone}`, el('span', 'label', `${label} `), el('span', '', text)) : el('p', 'text', text));
 
-function build(t, open) {
+function build(t) {
   const says = hint(t);
   const task = el('span', 'task', el('span', 'title', t.title || t.id), t.title ? el('span', 'id', t.id) : null, says ? el('span', 'hint', says) : null);
   if (t.hard) task.append(el('span', 'hint warn', `${t.tries} ${t.tries === 1 ? 'try' : 'tries'} and ${t.worked} min of work so far`));
+  if (t.dead) task.append(el('span', 'hint warn', `Built on a dead end: ${someDead(t, 1)}`));
   const more = el('div', 'more');
-  if (t.result) more.append(entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', t.result.proof], ['Ran', runs(t.result)]]));
+  if (t.until) more.append(el('p', 'text soft', `After ${long(Math.round((t.until - t.seen) / 60_000))} without a word from ${t.holder.person}, others can take it.`));
+  if (t.result) {
+    // Proof made up from the runs says nothing that the runs don't.
+    const proof = t.result.ran?.length && t.result.proof === `Ran ${t.result.ran.map((run) => run.command).join(' && ')}` ? '' : t.result.proof;
+    const did = entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', proof], ['Ran', runs(t.result)], ['Tried', t.result.tried], ['Next', t.result.next], ['Built on', t.result.built?.join(', ')]]);
+    if (t.dead) did.append(fact('Look again', `${someDead(t)} turned out wrong`, 'warn'));
+    if (t.helped) did.append(fact('Helped by', t.helped.map(({ who, how }) => `${who.person} (${how})`).join(', ')));
+    more.append(did);
+  }
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
   if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ['Ran', runs(t.sentBack)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
   if (!more.childNodes.length) more.append(el('p', 'text soft', 'Nobody has worked on it yet.'));
-  const node = el('details', '', el('summary', '', task, el('span', 'chain', ...chain(t)), icon('open')), more);
-  node.dataset.id = t.id;
-  node.open = open.has(t.id);
-  return node;
+  return el('details', '', keyed(el('summary', '', task, el('span', 'chain', ...chain(t)), icon('open')), `task ${t.id}`), more);
 }
 const rows = new Map();
-function row(t, open) {
-  const key = JSON.stringify({ ...t, worked: t.hard ? t.worked : 0 });
+const rowKey = (t) => JSON.stringify({ ...t, worked: t.hard ? t.worked : 0 });
+function row(t) {
+  const key = rowKey(t);
   const old = rows.get(t.id);
   if (old?.key === key) return old.node;
-  const node = build(t, open);
+  const node = build(t);
   rows.set(t.id, { key, node });
   return node;
 }
@@ -134,17 +170,19 @@ function doubts(b) {
   box.hidden = !same.length && !b.accounts.length;
   if (box.hidden) return;
   const said = [same.length && `${many(same.length, 'check')} came from the same GitHub account as the work`, b.accounts.length && `${many(b.accounts.length, 'name')} came from more than one account`].filter(Boolean).join(', and ');
-  const list = el('ul', '');
-  for (const t of same) list.append(el('li', '', el('code', '', t.id), ` ${t.result.who.label} and ${t.check.who.label}, both pushed by @${t.account}`));
-  for (const { person: name, logins } of b.accounts) list.append(el('li', '', `${name}: ${logins.map((l) => `@${l}`).join(', ')}`));
-  box.replaceChildren(el('summary', '', icon('warn'), el('span', '', said), icon('open')), el('div', '', el('p', '', 'Names are what each writer typed. The account is GitHub’s own record of who pushed.'), list));
+  part('doubts', [said, same, b.accounts], () => {
+    const list = el('ul', '');
+    for (const t of same) list.append(el('li', '', el('code', '', t.id), ` ${t.result.who.label} and ${t.check.who.label}, both pushed by @${t.account}`));
+    for (const { person: name, logins } of b.accounts) list.append(el('li', '', `${name}: ${logins.map((l) => `@${l}`).join(', ')}`));
+    return [el('summary', '', icon('warn'), el('span', '', said), icon('open')), el('div', '', el('p', '', 'Names are what each writer typed. The account is GitHub’s own record of who pushed.'), list)];
+  });
 }
 
 const GROUPS = { trouble: 'Needs someone', check: 'Waiting for a check', working: 'Being worked on', open: 'Open', done: 'Done' };
 const SAID = { trouble: 'need someone', check: 'to check', working: 'being worked on', open: 'open', done: 'done' };
-const STATE = { untested: 'Not checked yet', checked: 'Checked', dead: 'Dead end' };
+const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
 const SHOWN = 100;
-const RECENT = 8; // changes shown before the rest are asked for
+const FEW = { areas: 8, done: 10, findings: 6, people: 12, events: 8 }; // shown before the rest are asked for
 
 function summary(b) {
   if (b.problem) return b.problem + (b.groups ? ' Showing the last copy.' : '');
@@ -154,61 +192,213 @@ function summary(b) {
 }
 
 const both = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-function areaLine(a) {
-  const parts = [];
-  if (a.does?.length) parts.push(`${both(a.does)} ${a.does.length === 1 ? 'builds' : 'build'}`);
-  if (a.checks?.length) parts.push(`${both(a.checks)} ${a.checks.length === 1 ? 'checks' : 'check'}`);
-  return `${a.name}: ${parts.join(', ')}`;
+/** A list that may be long, in a line that may not. */
+const some = (names, max = 3, more = 0, least = false) => (names.length + more > max ? `${names.slice(0, max).join(', ')} and ${least ? 'at least ' : ''}${names.length + more - max} more` : both(names));
+/** The dead ends under something: the server names a few and counts on, up to a point. */
+const someDead = ({ dead, more, least }, max) => some(dead, max, more, least);
+const roles = ({ does = [], checks = [] }, max) => [does.length && `${some(does, max)} ${does.length === 1 ? 'builds' : 'build'}`, checks.length && `${some(checks, max)} ${checks.length === 1 ? 'checks' : 'check'}`].filter(Boolean).join(', ');
+
+let board = null;
+const whole = new Set(); // the lists someone asked to see all of
+const parts = new Map();
+const keyed = (node, key) => {
+  node.dataset.key = key;
+  return node;
+};
+/** Rebuilds one part of the page, and only when what it shows is different: a refresh must not move or drop anything. */
+function part(id, shows, make) {
+  const key = JSON.stringify(shows);
+  if (parts.get(id) === key) return;
+  parts.set(id, key);
+  const box = $(id);
+  const at = box.contains(document.activeElement) && document.activeElement.dataset.key;
+  const open = new Set([...box.querySelectorAll('details[open] summary')].map((node) => node.dataset.key));
+  box.replaceChildren(...make());
+  for (const node of box.querySelectorAll('[data-key]')) {
+    if (open.has(node.dataset.key)) node.parentNode.open = true;
+    if (at === node.dataset.key) node.focus({ preventScroll: true });
+  }
+}
+/** The first few of a list, and a button for the rest. `items` finds the lines, so the keyboard goes on from the first new one. */
+function few(name, all, items, text) {
+  const open = whole.has(name);
+  if (all.length <= FEW[name]) return [all, null];
+  const button = keyed(el('button', 'all', open ? 'Show fewer' : text), `all ${name}`);
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    if (open) whole.delete(name);
+    else whole.add(name);
+    draw(board);
+    const line = open ? null : document.querySelectorAll(items)[FEW[name]];
+    if (!line) return;
+    const to = line.querySelector('summary, button') ?? line;
+    if (to === line) line.tabIndex = -1;
+    to.focus();
+  });
+  return [open ? all : all.slice(0, FEW[name]), button];
+}
+/** A number in a table. None stays empty, so a glance finds what's there; a screen reader still hears it. */
+const number = (n, tone = '') => el('span', n ? tone : 'hidden', String(n));
+/** A table with its roles said out loud: on a phone its rows become grids, and a browser may then forget what they are. */
+function table(cls, head, body) {
+  const line = (tag, cells) => {
+    const tr = el('tr', '', ...cells.map((cell, i) => {
+      const node = el(tag === 'th' || !i ? 'th' : 'td', '', cell);
+      node.setAttribute('role', tag === 'th' ? 'columnheader' : i ? 'cell' : 'rowheader');
+      return node;
+    }));
+    return is(tr, 'row');
+  };
+  const is = (node, role) => (node.setAttribute('role', role), node);
+  return is(el('table', cls, is(el('thead', '', line('th', head)), 'rowgroup'), is(el('tbody', '', ...body.map((cells) => line('td', cells))), 'rowgroup')), 'table');
 }
 
-let drawn = '';
-let everything = false;
-let board = null;
+/** The area in the address, so a narrowed page can be sent to someone; null for the whole board. '' is work in no area. */
+const picked = () => new URLSearchParams(location.hash.slice(1)).get('area');
+function pick(name) {
+  if (name === null) history.pushState(null, '', location.pathname);
+  else location.hash = `area=${name}`;
+  if (board) draw(board);
+}
+/** Every area with work or rules, and how its work stands. "all" says who works where nothing else is said, so it's no area. */
+function areasOf(b) {
+  const rule = new Map((b.areas ?? []).map((a) => [a.name, a]));
+  const from = (name, key) => (rule.get(name)?.[key].length ? rule.get(name) : rule.get('all'))?.[key] ?? [];
+  const all = new Map();
+  const at = (name) => all.get(name) ?? all.set(name, { name, does: from(name, 'does'), checks: from(name, 'checks'), trouble: 0, check: 0, working: 0, open: 0, done: 0 }).get(name);
+  for (const name of rule.keys()) if (name !== 'all') at(name);
+  for (const key of Object.keys(GROUPS)) for (const t of b.groups[key]) at(areaIn(b, t))[key] += 1;
+  return [...all.values()].sort((x, y) => !x.name - !y.name || x.name.localeCompare(y.name));
+}
+const areaIn = (b, t) => t.area ?? (b.areas?.some((a) => a.name === t.id && a.name !== 'all') ? t.id : '');
+
+function drawAreas(b, areas, only) {
+  // One area is nothing to pick from. Who works there still fits on a line.
+  const ruled = b.areas?.length ? b.areas.map((a) => `${a.name === 'all' ? 'Everywhere' : a.name}: ${roles(a, 20)}`).join('. ') : '';
+  $('areas').hidden = areas.length < 2;
+  $('who').hidden = areas.length > 1 || !ruled;
+  set($('who'), ruled);
+  $('whole').hidden = only === null;
+  set($('only'), only === null ? '' : `Showing only ${only || 'work in no area'}`);
+  if (areas.length < 2) return;
+  // Too many to list: the ones where something is going on, still in their usual order.
+  const busy = [...areas].sort((x, y) => (y.name === only) - (x.name === only) || y.trouble - x.trouble || y.check - x.check || y.working - x.working || y.open - x.open);
+  const first = new Set(busy.slice(0, FEW.areas));
+  part('places', [areas, only, whole.has('areas')], () => {
+    const [shown, all] = few('areas', whole.has('areas') ? areas : [...areas].sort((x, y) => first.has(y) - first.has(x)), '#places tbody tr', `Show all ${areas.filter((a) => a.name).length} areas`);
+    const body = table('places', [el('span', 'hidden', 'Area'), el('span', 'hidden', 'Who works there'), 'Needs someone', 'To check', 'Under way', 'Done'], shown.map((a) => {
+      const total = a.trouble + a.check + a.working + a.open + a.done;
+      const button = keyed(el('button', '', a.name || 'No area'), `area ${a.name}`);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', a.name === only);
+      button.addEventListener('click', () => pick(a.name === only ? null : a.name));
+      const does = el('span', 'does', roles(a));
+      does.title = roles(a, Infinity);
+      return [button, does, number(a.trouble, 'warn'), number(a.check), number(a.working), el('span', 'much', el('span', '', total ? `${a.done} of ${total}` : 'No tasks'), bar(total ? a.done / total : 0))];
+    }));
+    return [el('div', 'rows', body, all)];
+  });
+}
+
+function drawWork(b, only) {
+  const until = b.settings.staleMinutes * 60_000;
+  const mine = Object.fromEntries(Object.keys(GROUPS).map((key) => [key, b.groups[key].filter((t) => only === null || areaIn(b, t) === only).map((t) => (key === 'working' && !t.ahead ? { ...t, until: t.seen + until } : t))]));
+  const shown = Object.keys(GROUPS).filter((key) => mine[key].length);
+  part('work', [shown.map((key) => [key, mine[key].map(rowKey)]), whole.has('done'), only], () => {
+    return [
+      ...shown.map((key) => {
+        const [tasks, all] = key === 'done' ? few('done', mine.done.slice(0, SHOWN), '#done details', `Show all ${mine.done.length > SHOWN ? `the last ${SHOWN}` : mine.done.length}`) : [mine[key].slice(0, SHOWN), null];
+        const more = mine[key].length - SHOWN;
+        const group = el('section', 'group', el('h2', '', GROUPS[key], el('span', '', String(mine[key].length))), el('div', 'rows', ...tasks.map(row), all), more > 0 && (key !== 'done' || whole.has('done')) ? el('p', 'text soft', `and ${more} more: run status in the terminal`) : null);
+        group.id = key;
+        return group;
+      }),
+      ...(shown.length ? [] : only === null ? [el('p', 'empty', 'Ask an agent to start something, or run ', el('code', '', 'node .agent-board/board.mjs claim <task>'), '.')] : [el('p', 'empty', 'No tasks here yet.')]),
+    ];
+  });
+}
+
+function found(f) {
+  const line = el('p', 'line', el('b', '', f.name), ` ${[f.kind, STATE[f.state]].filter(Boolean).join(', ')}`);
+  const near = f.near ?? [];
+  const sound = f.from.filter((name) => !near.includes(name));
+  const by = el('p', 'when', f.who.full);
+  return el('li', f.state === 'dead' ? 'dead' : '', line, f.text.length > 90 ? el('details', '', keyed(el('summary', 'words', f.text), `find ${f.name}`)) : el('p', 'words', f.text), // too long for two lines: open it to read on
+    sound.length ? el('p', 'when', `Rests on ${some(sound)}`) : null,
+    near.length ? el('p', 'when warn', `Rests on ${some(near)}, ${near.length === 1 ? 'a dead end' : 'which are dead ends'}`) : null,
+    f.dead && !near.length ? el('p', 'when warn', `${f.dead.length === 1 ? 'A dead end' : 'Dead ends'} further down: ${someDead(f, 1)}`) : null,
+    f.state === 'dead' && f.leads.length ? el('p', 'when warn', `Look again at ${some(f.leads)}, built on it`) : null, by);
+}
+function drawFindings(b) {
+  $('found').hidden = !b.findings.length;
+  $('look').hidden = b.findings.length <= FEW.findings;
+  const words = $('look').hidden ? [] : $('look').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const match = b.findings.filter((f) => words.every((word) => [f.name, f.kind, STATE[f.state], f.text, f.who.full].join(' ').toLowerCase().includes(word)));
+  set($('f').lastChild, String(match.length));
+  part('findings', [match, words.length > 0, whole.has('findings')], () => {
+    const [shown, all] = words.length ? [match.slice(0, SHOWN), null] : few('findings', match, '#findings li', `Show all ${match.length}`);
+    return [el('ul', 'list', ...shown.map(found)), all, match.length ? null : el('p', 'soft', 'No finding has those words.')].filter(Boolean);
+  });
+}
+
+function drawPeople(b) {
+  // By name: this says who did what, and isn't a contest.
+  const people = (b.people ?? []).filter((p) => p.done || p.helped || p.checked || p.caught).sort((x, y) => x.person.localeCompare(y.person));
+  $('team').hidden = !people.length;
+  part('people', [people, b.apps, b.settings.check, whole.has('people')], () => {
+    const [shown, all] = few('people', people, '#people .who tbody tr', `Show all ${people.length}`);
+    const apps = [...(b.apps ?? [])].sort((x, y) => x.app.localeCompare(y.app));
+    return [
+      table('who', ['Person', 'Done', 'Helped', 'Checked', 'Caught'], shown.map((p) => [el('span', '', p.person), number(p.done), number(p.helped), number(p.checked), number(p.caught)])),
+      all,
+      el('p', 'why', b.settings.check === 'off' ? 'Checking is off, so nobody else looked at what counts as done.' : 'Only checked work counts. Helped means a note, a finding or a caught mistake of theirs went into it.'),
+      ...(apps.length ? [table('apps', ['App', 'Right the first time'], apps.map((a) => [el('span', 'app', mark({ app: a.app }), a.app), `${a.first} of ${a.checked}`]))] : []),
+    ].filter(Boolean);
+  });
+}
+
+function drawEvents(b) {
+  const kind = $('kind').value;
+  const events = b.events.filter((e) => !kind || e.kind === kind);
+  $('happened').hidden = !b.events.length;
+  $('kind').parentNode.hidden = b.events.length <= FEW.events; // nothing to narrow
+  part('events', [events, kind, whole.has('events')], () => {
+    const [shown, all] = few('events', events, '#events li', 'Show earlier');
+    return [
+      el('ol', 'list', ...shown.map((e) => {
+        const line = el('p', 'line', e.who ? el('b', '', e.who.person) : null, `${e.who ? ' ' : ''}${e.did} `, e.what ? el('b', '', e.what) : null);
+        if (e.who) line.title = e.who.full;
+        return keyed(el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.runSummary ? el('p', 'words', e.runSummary) : null, e.text ? el('p', 'words', e.text) : null, el('p', 'when', ago(e.at)))), `${e.at} ${e.did} ${e.what}`);
+      })),
+      all,
+      events.length ? null : el('p', 'soft', `None of the last ${b.events.length} changes.`),
+    ].filter(Boolean);
+  });
+}
+
 function draw(b) {
   board = b;
   now = b.now;
   set($('repo'), b.repo);
   document.title = `${b.repo} board`;
-  for (const node of document.querySelectorAll('[data-at]')) set(node, span(+node.dataset.at));
-  const { now: _, ...rest } = b;
-  const same = JSON.stringify(rest);
-  if (same === drawn) return;
-  drawn = same;
   set($('sum'), summary(b));
   $('sum').classList.toggle('warn', !!b.problem);
   document.body.classList.remove('loading');
-  const areas = b.areas ?? [];
-  $('areas').hidden = !areas.length;
-  set($('areas'), areas.length ? `Areas: ${areas.map(areaLine).join(' · ')}` : '');
-  if (!b.groups) return $('work').replaceChildren();
+  if (!b.groups) {
+    for (const id of ['who', 'doubts', 'areas', 'found', 'team', 'happened']) $(id).hidden = true;
+    return part('work', null, () => []);
+  }
   $('online').hidden = !b.online;
   if (b.online) $('online').href = b.online;
+  const areas = areasOf(b);
+  const only = areas.length > 1 && areas.some((a) => a.name === picked()) ? picked() : null; // an address can say anything
+  drawAreas(b, areas, only);
   doubts(b);
-  const open = new Set([...document.querySelectorAll('#work details[open]')].map((node) => node.dataset.id));
-  const focus = document.activeElement?.closest?.('#work details')?.dataset.id;
-  const shown = Object.keys(GROUPS).filter((key) => b.groups[key].length);
-  $('work').replaceChildren(
-    ...shown.map((key) => {
-      const tasks = b.groups[key];
-      const left = tasks.length - SHOWN;
-      return el('section', 'group', el('h2', '', GROUPS[key], el('span', '', String(tasks.length))), el('div', 'rows', ...tasks.slice(0, SHOWN).map((t) => row(t, open))), left > 0 ? el('p', 'text soft', `and ${left} more: run status in the terminal`) : null);
-    }),
-    ...(shown.length ? [] : [el('p', 'empty', 'Ask an agent to start something, or run ', el('code', '', 'node .agent-board/board.mjs claim <task>'), '.')]),
-  );
-  if (focus) [...document.querySelectorAll('#work details')].find((node) => node.dataset.id === focus)?.firstChild.focus();
-  $('found').hidden = !b.findings.length;
-  $('findings').replaceChildren(...b.findings.slice(0, 30).map((f) => el('li', '', el('p', 'line', el('b', '', f.name), ` ${STATE[f.state]}`), el('p', 'words', f.text), el('p', 'when', f.who.full))));
-  $('happened').hidden = !b.events.length;
-  $('all').hidden = everything || b.events.length <= RECENT;
-  $('events').replaceChildren(
-    ...b.events.slice(0, everything ? undefined : RECENT).map((e) => {
-      const line = el('p', 'line', e.who ? el('b', '', e.who.person) : null, `${e.who ? ' ' : ''}${e.did} `, e.what ? el('b', '', e.what) : null);
-      if (e.who) line.title = e.who.full;
-      const item = el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.runSummary ? el('p', 'words', e.runSummary) : null, e.text ? el('p', 'words', e.text) : null, el('p', 'when', ago(e.at))));
-      item.tabIndex = -1;
-      return item;
-    }),
-  );
+  drawWork(b, only);
+  drawFindings(b);
+  drawPeople(b);
+  drawEvents(b);
+  tick();
 }
 
 async function load(from = '/board.json') {
@@ -216,17 +406,23 @@ async function load(from = '/board.json') {
     draw(await (await fetch(from)).json());
   } catch {
     document.body.classList.remove('loading');
-    set($('sum'), 'This page lost its connection. Start it again in the terminal.');
+    set($('sum'), ['127.0.0.1', 'localhost'].includes(location.hostname) ? 'This page lost its connection. Start it again in the terminal.' : 'This page can’t get the board just now. Load it again in a moment.');
     $('sum').classList.add('warn');
-    drawn = '';
   }
 }
-$('all').addEventListener('click', () => {
-  everything = true;
-  drawn = '';
-  draw(board);
-  $('events').children[RECENT]?.focus(); // the button is gone, so the keyboard goes on from the first new line
+$('whole').addEventListener('click', () => {
+  const at = keyFor(picked());
+  pick(null);
+  document.querySelector(`#places [data-key="${at}"]`)?.focus(); // the button is gone, so the keyboard goes back to the area
 });
+const keyFor = (name) => CSS.escape(`area ${name}`);
+$('look').addEventListener('input', () => drawFindings(board));
+$('kind').addEventListener('change', () => {
+  drawEvents(board);
+  tick();
+});
+addEventListener('hashchange', () => board && draw(board));
+addEventListener('popstate', () => board && draw(board));
 // This computer's own copy first, so there is something to read while git asks the remote.
 const first = await (await fetch('/last.json')).json().catch(() => null);
 if (first?.groups) draw(first);

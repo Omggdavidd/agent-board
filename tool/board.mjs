@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, fstatSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -11,11 +11,13 @@ import { localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, isAreaName, isMember, isName, isTaskId, label, lessons, proofOf, readRuns, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn } from './known.mjs';
+import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, doctor, hookPrint, isOff, lastRan, plan, reach, removal, remove, steps, write } from './setup.mjs';
-import { THEIRS, TOOL, areaText, change, finding, leftToOthers, mineViews, news, runFrom, show, status, views } from './text.mjs';
+import { THEIRS, TOOL, areaText, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
 const HELP = `The board says who is on what, what they found, and whether someone else checked it.
@@ -28,9 +30,13 @@ Working on something
   note <task> "what you did"        keeps it yours. Add --tried "…" and --next "…" for whoever comes after you
   stuck <task> "what you need"      asks for help, and keeps it yours
   release <task> --tried "…" --next "…"
+  form <task>                       a longer note to fill in, with what git and earlier tries know already.
+                                    Then: note <task> --form <file>, or release <task> --form <file>
   done <task> "what changed" --run "npm test"
                                     runs your test in this folder and keeps the result as proof; may be repeated
                                     with no test to run: --proof "what you did and saw"
+                                    --built-on <names> says which findings or tasks it uses. --tried and --next say
+                                    what failed on the way and what is left
                                     commit tracked changes first; untracked files only get a warning
                                     --where <commit or branch> names the work despite changes in this folder
                                     --where <link or words> names work with no commit; missing commit ids are refused
@@ -53,12 +59,14 @@ Checking someone else's work: show <task> gives the exact lines to use
 Looking
   clash [--known] [--all]           which active branches yours would conflict with; --all looks at every pair of
                                     branches; --known doesn't fetch first; --days 14, --main <branch>, --json
-  status [--mine]                   everything unfinished, or only yours  (--json for a program)
+  status [--mine] [--area api]      everything unfinished, only yours, or one area  (--json for a program)
   next                              what you could do now, best first: a result that waits comes before new work
-  show <task>                       notes, failed tries, proof
+  show <task or finding>            notes, failed tries, proof; for a finding, what it rests on and what rests on it
+  people                            who finished, helped and checked what, and how often each app is right first time
+  log [--last 20]                   the last things that happened
   unread                            what others did since you last looked
-  wait [--minutes 5]                waits until someone does something
-  findings [words]                  what the team learned
+  wait [--minutes 5] [--mine]       waits until someone does something; --mine only for what concerns you
+  findings [words] [--kind schema]  what the team learned; --map draws how it hangs together (Mermaid)
   checked [commit]                  for CI or before a merge: fails unless someone else confirmed exactly this commit
   page [--port 4777]                the board in your browser, on this computer only
   online                            the address of the page your whole team can open
@@ -67,7 +75,10 @@ Looking
 Adding
   add <task> [--title "…"]          for someone to pick up
   say <task> "…"                    a message on a task, whoever has it
-  finding <name> "what it is" [--state checked|dead] [--task <task>]
+  finding <name> "what it is" [--state checked|dead] [--task <task>] [--kind decision]
+                                    --from <names> says what it rests on, --leads-to <names> what rests on it. Either one
+                                    replaces the list there was, and none clears it. When one turns out to be a dead
+                                    end, everything above it says so
 
 Setting up
   join [--name "Sam"]               on a computer that just pulled the board: checks it works, and says what's left
@@ -97,24 +108,27 @@ const text = { type: 'string' };
 const flag = { type: 'boolean' };
 const COMMANDS = {
   claim: { args: ['task'], options: { title: text, take: flag, anyway: flag }, run: claim },
-  note: { args: ['task', 'text'], options: { tried: text, next: text, where: text }, run: simple('note', { where: true }) },
+  note: { args: ['task', 'text?'], options: { tried: text, next: text, where: text, form: text }, run: simple('note', { where: true }) },
   stuck: { args: ['task', 'text'], run: simple('stuck') },
-  release: { args: ['task'], options: { tried: text, next: text, where: text }, run: simple('release', { where: true }) },
-  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text }, run: done },
+  release: { args: ['task'], options: { tried: text, next: text, where: text, form: text }, run: simple('release', { where: true }) },
+  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text }, run: done },
+  form: { args: ['task'], run: form },
   check: { args: ['task'], options: { run: { type: 'string', multiple: true }, here: flag }, run: check },
   confirm: { args: ['task', 'checked'], options: { where: text, result: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
   add: { args: ['task'], options: { title: text }, run: add },
-  finding: { args: ['name', 'text'], options: { state: text, task: text }, run: addFinding },
-  findings: { args: ['words?'], run: findings },
+  finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
+  findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
+  people: { args: [], options: { json: flag }, run: showPeople },
+  log: { args: [], options: { last: text }, run: showLog },
   checked: { args: ['commit?'], run: checked },
-  status: { args: [], options: { json: flag, mine: flag }, run: showStatus },
+  status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   unread: { args: [], run: unread },
-  wait: { args: [], options: { minutes: text }, run: wait },
+  wait: { args: [], options: { minutes: text, mine: flag }, run: wait },
   settings: { args: ['change?'], run: settings },
   area: { args: ['name?'], options: { does: text, checks: text, clear: flag }, run: area },
   page: { args: [], options: { port: text }, run: page },
@@ -218,7 +232,7 @@ function fits(ctx, entry) {
   // A name goes into every entry too, and one given with --as can hold as much as a short token.
   noSecret(label(ctx.me), own);
   for (const run of entry.ran ?? []) noSecret(run.command, own);
-  for (const item of [...(entry.does ?? []), ...(entry.checks ?? [])]) noSecret(item, own);
+  for (const key of ['does', 'checks', 'from', 'leads', 'built']) for (const item of entry[key] ?? []) noSecret(item, own);
   for (const [key, value] of Object.entries(entry)) {
     if (typeof value !== 'string') continue;
     const max = key === 'title' ? LIMITS.title : LIMITS.text;
@@ -252,10 +266,14 @@ function here(log) {
 
 function simple(type, { where = false } = {}) {
   return (ctx, args, options) => {
-    const { result, ...rest } = options;
+    const { result, form: page, ...rest } = options;
     if (result !== undefined && !/^[0-9a-f]{7,64}$/.test(result)) throw new Refused(`--result takes the id that this gives: show ${args.task}`);
-    const entry = { type, ...args, ...rest, ...(result ? { of: result } : {}), task: task(args.task) };
-    if (where && !entry.where) entry.where = here(ctx.log);
+    const said = { ...args, ...rest };
+    const entry = { type, ...(page === undefined ? {} : filled(page, { given: said, keep: type === 'release' ? ['tried', 'next'] : [] })), ...said, ...(result ? { of: result } : {}), task: task(args.task) };
+    if (type === 'note' && !entry.text) throw new Refused(page === undefined ? 'Say what happened: note <task> "<what you did and found>". For a long one, get a page to fill in: form <task>' : 'Fill in "What happened" too: every note needs it.');
+    // Someone who names where the work is has looked for themselves, and is spared this one.
+    const folder = type === 'release' && !rest.where ? inFolder(ctx.log) : null;
+    if (where && !entry.where) entry.where = folder ? folder.where : here(ctx.log);
     let local;
     if (['confirm', 'reject'].includes(type)) entry.ran = [];
     if (['confirm', 'reject'].includes(type) && result) {
@@ -277,9 +295,82 @@ function simple(type, { where = false } = {}) {
       });
       local?.clear();
       say(AFTER[type](args.task, board));
+      if (folder) leftBehind(ctx.log, folder);
       if (type === 'confirm') say(view(board.tasks.get(entry.task), ctx.log.now(), board.config).checkSummary);
     } finally { local?.unlock(); }
   };
+}
+
+/** Which file this is, by a path or an open one, or null when it isn't an ordinary file. */
+function fileId(at) {
+  try {
+    const stat = typeof at === 'number' ? fstatSync(at) : statSync(at);
+    return stat.isFile() ? `${stat.dev}:${stat.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+let handedIn = null; // the form's own file, which isn't work left behind
+
+/** A filled-in form from a file, or from standard input for "-". */
+function formAt(file) {
+  const said = file === '-' ? 'This form' : quote(file);
+  let bytes;
+  try {
+    handedIn = fileId(file === '-' ? 0 : file);
+    bytes = readFileSync(file === '-' ? 0 : file);
+  } catch (error) {
+    throw new Refused(`${error.code === 'EISDIR' ? `${quote(file)} is a folder, not a form` : `There is no form at ${quote(file)}`}. Get one to fill in with: form <task>`);
+  }
+  // Older PowerShell writes UTF-16 for `form <task> > file`, and says so in the first two bytes.
+  const kind = { fffe: 'utf-16le', feff: 'utf-16be' }[bytes.toString('hex', 0, 2)] ?? 'utf-8';
+  try {
+    return new TextDecoder(kind, { fatal: true }).decode(bytes);
+  } catch {
+    throw new Refused(`${said} isn't plain text. Save it as UTF-8, then try again.`);
+  }
+}
+
+/** A form to fill in, with what git and the board know already. Goes by what this clone last saw: nothing here is final. */
+function form(ctx, { task: id }) {
+  const board = recent(ctx) ?? current(ctx);
+  const found = board.tasks.get(task(id));
+  const own = fileId(1); // `form <task> > notes.md` makes that file first, and it isn't part of the work
+  const main = ['HEAD', 'main', 'master'].map((name) => `refs/remotes/${ctx.log.remote}/${name}`);
+  const there = ctx.log.git(['for-each-ref', '--format=%(refname)', ...main], { allow: true }).out.split('\n');
+  const base = main.find((ref) => there.includes(ref));
+  // What's changed, and what's new and unknown to git.
+  const looks = [['diff', '--name-only', '-z', ...(base ? ['--merge-base', base] : ['HEAD'])], ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--full-name', '-z', '--', ':/']];
+  const files = looks.flatMap((args) => ctx.log.git(args, { allow: true }).out.split('\0').filter((file) => file && !(own && fileId(path.resolve(ctx.log.root, file)) === own)));
+  const before = (found ? notesOf(board, found) : []).filter((note) => note.tried).slice(-3).map((note) => `${quote(shown(note.who))} tried: ${quote(note.tried)}`);
+  if (found?.sentBack) before.push(`${quote(shown(found.sentBack.who))} sent it back: ${quote(found.sentBack.why)}`);
+  const some = files.slice(0, 12).map((file) => clean(file, 120)); // with the branch, this has to fit in one part
+  say(blank(id, { where: here(ctx.log), files: files.length > some.length ? [...some, `and ${files.length - some.length} more`] : some, before }));
+}
+
+/** What `here` says, and whether all of it is in a commit on the remote: one look at git where `here` takes two. */
+function inFolder(log) {
+  const rows = log.git(['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=normal'], { allow: true }).out.split('\n').filter(Boolean);
+  const said = (key) => rows.find((row) => row.startsWith(`# branch.${key} `))?.slice(`# branch.${key} `.length) ?? '';
+  const commit = /^[0-9a-f]+$/.test(said('oid')) ? said('oid') : null;
+  const branch = said('head') === '(detached)' ? '' : `${said('head')}@`;
+  return { commit, where: commit ? branch + commit.slice(0, 10) : '', changed: rows.some((row) => !/^[#?]/.test(row)), untracked: rows.some((row) => row.startsWith('? ') && !(handedIn && fileId(path.resolve(log.root, row.slice(2))) === handedIn)), pushed: said('upstream').startsWith(`${log.remote}/`) && said('ab') === '+0 -0' };
+}
+
+/** Someone who hands work back is about to leave, and what isn't in a commit on the remote doesn't reach the next one. */
+function leftBehind(log, { commit, changed, untracked, pushed }) {
+  if (changed) say(`This folder has changes that aren't in a commit, so nobody else can see them. To pass them on, commit ${log.remote === '.' ? '' : 'and push '}them on a branch.`);
+  else if (commit && !pushed && onRemote(log, commit) === false) say("Your last commit isn't known to be on the remote. Push it if the next one needs it.");
+  if (untracked) say("New files here aren't in git, so nobody else gets them.");
+}
+
+/** Names given with commas between them. "none" takes away what was there. */
+function named(value, flag) {
+  const list = value.split(',').map((one) => one.trim()).filter(Boolean);
+  if (list.length === 1 && list[0] === 'none') return [];
+  const links = list.length ? readLinks(list) : null;
+  if (!links) throw new Refused(`--${flag} takes the names of findings or tasks, separated by commas, at most ${LIMITS.links}.`);
+  return links;
 }
 
 /** Commands this worker typed, as they may be kept on the board. */
@@ -328,8 +419,8 @@ async function check(ctx, { task: id }, { run: commands = [], here: inPlace }) {
     if (local.saved.ran.length + commands.length > LIMITS.runs) throw new Refused(`A check can keep at most ${LIMITS.runs} runs. Reject this result if it needs more work.`);
     const { before, board: written } = put(ctx, { type: 'check', task: id, of: work.id });
     const others = view(before.tasks.get(id), ctx.log.now(), before.config).checking.filter((one) => label(one.who).toLowerCase() !== label(ctx.me).toLowerCase());
-    if (others.length) say(`Already being checked by ${others.map((one) => JSON.stringify(label(one.who))).join(', ')}. This is a notice, not a lock; you may go on.`);
-    say(`${id} is being checked by ${JSON.stringify(label(ctx.me))}.`);
+    if (others.length) say(`Already being checked by ${others.map((one) => JSON.stringify(shown(one.who))).join(', ')}. This is a notice, not a lock; you may go on.`);
+    say(`${id} is being checked by ${JSON.stringify(shown(ctx.me))}.`);
     tell(ctx, show(written, written.tasks.get(id), ctx.log.now()));
     if (!work.commit) return say('There is no clean copy: this result names no commit.');
     const again = commands.filter((command) => work.ran?.some((run) => run.command === command && run.code === 0));
@@ -360,17 +451,26 @@ function claim(ctx, { task: id }, options) {
     if (cover?.doesFrom) say(`Taken outside ${cover.doesFrom} (${cover.does.map((n) => `"${n}"`).join(', ')}).`);
   }
   if (before.tasks.get(id)?.state === 'to-check') say('You took back your unchecked result. It does not count as a failed try.');
-  if (had && label(had) !== label(ctx.me)) say(`"${label(had)}" had it${options.take ? '' : ' and went quiet'}.`);
+  if (had && label(had) !== label(ctx.me)) say(`"${shown(had)}" had it${options.take ? '' : ' and went quiet'}.`);
   alone(ctx);
   const near = alike(before, id, options.title);
   if (near.length) {
-    say(`\nThis looks close to ${near.map((t) => `"${t.id}"${t.holder ? ` ("${label(t.holder)}" has it)` : ''}`).join(', ')}. If it's the same work, release yours.`);
+    say(`\nThis looks close to ${near.map((t) => `"${t.id}"${t.holder ? ` ("${shown(t.holder)}" has it)` : ''}`).join(', ')}. If it's the same work, release yours.`);
   }
-  const found = [...board.findings.values()].some((f) => f.task === id);
+  const meant = !before.tasks.has(id) && mistyped(before, id);
+  if (meant) say(`\nNothing else on the board starts with "${id.split('/')[0]}/". If you meant "${meant}/", release this one and claim that: ${TOOL} release ${id} --tried "nothing yet" --next none`);
+  const found = [...board.findings.values()].filter((f) => f.task === id);
+  const team = had && label(had) === label(ctx.me) ? [] : related(board, id, taken.title);
+  if (team.length) say(`\nWhat the team found before that may be about this.${theirs(ctx)}\n${team.map((f) => `- ${finding(f, 200, board)}`).join('\n')}`);
   const learned = had && label(had) === label(ctx.me) ? [] : lessons(before, id);
-  if (learned.length) say(`\nWhy other results here were sent back, so yours isn't. ${THEIRS}\n${learned.map((event) => `- ${change(event)}`).join('\n')}`);
-  if (taken.notes.length || taken.sentBack || taken.talk.length || found) say(`\nSomeone worked on this before. ${THEIRS}\n\n${show(board, taken, ctx.log.now())}`);
+  if (learned.length) say(`\nWhy other results here were sent back, so yours isn't.${theirs(ctx)}\n${learned.map((event) => `- ${change(event)}`).join('\n')}`);
+  const notes = before.tasks.get(id)?.state === 'to-check' ? taken.notes : notesOf(board, taken); // who takes a result back knows what they tried
+  if (notes.length || taken.sentBack || taken.talk.length || found.length) say(`\nSomeone worked on this before.${theirs(ctx)}\n\n${show(board, taken, ctx.log.now())}`);
+  ctx.told = new Set([...team, ...found].map((f) => f.name));
 }
+
+/** What others' words are, said once by each command. */
+const theirs = (ctx) => (ctx.warned ? '' : ((ctx.warned = true), ` ${THEIRS}`));
 
 /** A board started before there was a remote stays on this computer, and a claim nobody else sees means nothing. */
 function alone(ctx) {
@@ -404,7 +504,8 @@ async function done(ctx, args, options) {
     if (commitAt(ctx.log, 'HEAD') !== commit) throw new Refused('HEAD changed while finishing the work. Nothing was written. Try again, or name the commit with --where.');
   };
   const pushed = commit ? onRemote(ctx.log, commit) : undefined;
-  const entry = { type: 'done', task: task(args.task), text: args.text, proof: options.proof, where, ...(commit ? { commit, pushed } : {}) };
+  const built = options['built-on'] === undefined ? undefined : named(options['built-on'], 'built-on');
+  const entry = { type: 'done', task: task(args.task), text: args.text, proof: options.proof, tried: options.tried, next: options.next, ...(built?.length ? { built } : {}), where, ...(commit ? { commit, pushed } : {}) };
   const commands = options.run ?? [];
   if (commands.length) {
     if (explicit) throw new Refused('--run tests the commit this folder is at, so leave out --where.');
@@ -437,7 +538,9 @@ async function done(ctx, args, options) {
   say(commit ? `Commit: ${commit}` : 'This result names no commit.');
   if (untracked) say('Untracked files are not in this commit. They did not stop done.');
   if (pushed === false) say('This commit is not known to be on the remote yet. Push it if needed so someone on another computer can check it.');
-  const [more] = next(board, ctx.me, ctx.log.now(), { max: 1, skip: args.task });
+  const [more] = next(offered(board), ctx.me, ctx.log.now(), { max: 1, skip: args.task });
+  const dead = built?.length ? deadBelow(board, asTask(board, args.task)) : [];
+  if (dead.length) say(`Careful: this is built on ${fewDead(dead)}, which the board calls a dead end.`);
   if (board.tasks.get(args.task).state !== 'done') say(`Don't wait for the check.${more ? ` Next: ${suggestion(more, ctx.log.now())}` : ' Go on with your next task.'}`);
   await clash.tell(say);
 }
@@ -483,16 +586,30 @@ function addFinding(ctx, args, options) {
   const state = options.state ?? 'untested';
   if (!isTaskId(args.name)) throw new Refused('Give the finding a short name in small letters, such as orders-api-v2.');
   if (!FINDING_STATES.includes(state)) throw new Refused(`--state takes ${FINDING_STATES.join(', ')}.`);
-  put(ctx, { type: 'finding', name: args.name, text: args.text, state, ...(options.task ? { task: task(options.task) } : {}) });
+  if (options.kind !== undefined && !isKind(options.kind)) throw new Refused('--kind takes one word in small letters, such as decision, endpoint or schema.');
+  const { board } = put(ctx, {
+    type: 'finding', name: args.name, text: args.text, state,
+    ...(options.task ? { task: task(options.task) } : {}),
+    ...(options.kind ? { kind: options.kind } : {}),
+    ...(options.from === undefined ? {} : { from: named(options.from, 'from') }),
+    ...(options['leads-to'] === undefined ? {} : { leads: named(options['leads-to'], 'leads-to') }),
+  });
   say(`${args.name} is on the board.`);
+  if (state !== 'dead') return;
+  // The one who finds out is the one who can tell the others what falls with it.
+  const above = [...new Set([...restingOn(board, args.name)].map(nameOf))];
+  if (above.length) say(`These rest on it, so look at them again: ${few(above, 20)}`);
 }
 
 /** One thing to do next, with the exact line for it. A task's name can hold only small letters, digits and a few marks. */
 const suggestion = ({ task: t, why, at, command }, now, me) => `${t.id}, ${why}${at ? ` (${ago(now - at)})` : ''}: ${TOOL} ${command} ${t.id}${me?.unknown && command !== 'show' ? ' --as <your app>' : ''}`;
 
+/** The board without what isn't worth offering. */
+const offered = (board) => ({ ...board, tasks: new Map([...board.tasks].filter(([, one]) => !empty(board, one))) });
+
 function showNext(ctx) {
   const board = current(ctx);
-  const found = next(board, ctx.me, ctx.log.now());
+  const found = next(offered(board), ctx.me, ctx.log.now());
   if (found.length) say(found.map((one) => suggestion(one, ctx.log.now(), ctx.me)).join('\n'));
   else say(`Nothing waits for you. For work that isn't on the board yet: ${TOOL} claim <task-name>`);
   const left = !found.length && leftToOthers(board, ctx.me, ctx.log.now());
@@ -519,14 +636,15 @@ function withAccounts(ctx, board, ms, again = false) {
 }
 
 /** Others' words, with a line above that says what they are when it's an agent that reads them. */
-const tell = (ctx, words) => say(ctx.me.agent || ctx.me.unknown ? `${THEIRS}\n\n${words}` : words);
+const tell = (ctx, words) => say(ctx.me.agent || ctx.me.unknown ? `${theirs(ctx).trim()}\n\n${words}` : words);
 
-function showStatus(ctx, _args, { json, mine }) {
+function showStatus(ctx, _args, { json, mine, area: only }) {
+  if (only !== undefined && !isAreaName(only)) throw new Refused('--area takes the first part of a task name, such as api.');
   const { board } = withAccounts(ctx, current(ctx), ctx.me.agent || ctx.me.unknown ? 0 : 3_000);
   const now = ctx.log.now();
-  if (!json) return tell(ctx, [status(board, now, mine ? { mine: ctx.me } : {}), ...doubts(board).map((line) => `Look at this: ${line}`)].join('\n\n'));
+  if (!json) return tell(ctx, [status(board, now, { mine: mine ? ctx.me : null, area: only }), ...doubts(board).map((line) => `Look at this: ${line}`)].join('\n\n'));
   const areas = sortedAreas(board);
-  const list = mine ? mineViews(board, ctx.me, now) : views(board, now);
+  const list = (mine ? mineViews(board, ctx.me, now) : views(board, now)).filter((t) => inArea(t.id, only));
   const tasks = list.map(({ holder, ...t }) => ({ ...t, holder: holder && label(holder), trouble: trouble({ holder, ...t }) }));
   say(JSON.stringify({ now, me: label(ctx.me), settings: board.config, ...(areas.length ? { areas } : {}), tasks, findings: [...board.findings.values()] }, null, 2));
 }
@@ -534,15 +652,33 @@ function showStatus(ctx, _args, { json, mine }) {
 function showTask(ctx, { task: id }) {
   const { board } = withAccounts(ctx, current(ctx), ctx.me.agent || ctx.me.unknown ? 0 : 3_000);
   const found = board.tasks.get(id);
-  if (!found) throw new Refused(`${clean(id, 80)} isn't on the board.`);
-  tell(ctx, show(board, found, ctx.log.now()));
+  const known = board.findings.get(id);
+  if (!found && !known) throw new Refused(`${clean(id, 80)} isn't on the board.`);
+  const both = found && known ? '\n\nA finding has this name too:\n' : '';
+  tell(ctx, `${found ? show(board, found, ctx.log.now()) : ''}${both}${known ? showFinding(board, known, ctx.log.now()) : ''}`);
 }
 
-function findings(ctx, { words = '' }) {
+function findings(ctx, { words = '' }, { kind, map: drawing }) {
   const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = [...current(ctx).findings.values()].filter((f) => wanted.every((w) => `${f.name} ${f.text} ${f.task ?? ''}`.toLowerCase().includes(w))).reverse();
+  const board = current(ctx);
+  if (drawing) return say(map(board) || 'No finding is linked to another yet: finding <name> "…" --from <name>');
+  const found = [...board.findings.values()].filter((f) => (!kind || f.kind === kind) && wanted.every((w) => `${f.name} ${f.text} ${f.kind ?? ''} ${f.task ?? ''}`.toLowerCase().includes(w))).reverse();
   if (!found.length) return say('Nothing found.');
-  tell(ctx, found.map((f) => finding(f)).join('\n'));
+  tell(ctx, found.map((f) => finding(f, 400, board)).join('\n'));
+}
+
+function showPeople(ctx, _args, { json }) {
+  const board = current(ctx);
+  if (json) return say(JSON.stringify({ people: people(board), apps: apps(board) }, null, 2));
+  tell(ctx, peopleText(board, ctx.me));
+}
+
+/** The last things that happened, whoever did them, oldest first like the rest of a terminal. */
+function showLog(ctx, _args, { last = '20' }) {
+  if (!/^[1-9]\d{0,3}$/.test(last)) throw new Refused('--last takes a number, such as 20.');
+  const board = current(ctx);
+  const now = ctx.log.now();
+  tell(ctx, board.events.slice(-Number(last)).map((event) => `- ${ago(now - event.at)} ago: ${change(event, { board })}`).join('\n'));
 }
 
 const seenKey = (me) => `me:${label(me)}`;
@@ -553,7 +689,7 @@ function unread(ctx) {
   ctx.log.remember('unread', { ...seen, [seenKey(ctx.me)]: board.events.at(-1)?.id });
   if (!from || !board.events.some((e) => e.id === from)) {
     const found = [...board.findings.values()].reverse();
-    const learned = found.length ? `\n\nFindings (${found.length}), newest first\n${found.map((f) => `  ${finding(f)}`).join('\n')}` : '';
+    const learned = found.length ? `\n\nFindings (${found.length}), newest first\n${found.map((f) => `  ${finding(f, 400, board)}`).join('\n')}` : '';
     return tell(ctx, `Your first look, so here is everything.\n\n${status(board, ctx.log.now())}${learned}`);
   }
   const fresh = news(board, ctx.me, from);
@@ -561,12 +697,12 @@ function unread(ctx) {
   tell(ctx, fresh.map((e) => `- ${change(e, { board })}`).join('\n'));
 }
 
-async function wait(ctx, _args, { minutes = '5' }) {
+async function wait(ctx, _args, { minutes = '5', mine = false }) {
   const limit = Number(minutes);
   if (!(limit > 0 && limit <= 60)) throw new Refused('--minutes takes a number up to 60.');
   const board = current(ctx);
   const from = board.events.at(-1)?.id;
-  const tip = board.tip;
+  let { tip } = board;
   const end = Date.now() + limit * 60_000;
   while (Date.now() < end) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, Math.max(0, end - Date.now()))));
@@ -575,14 +711,15 @@ async function wait(ctx, _args, { minutes = '5' }) {
     try {
       if (ctx.log.remoteTip() === tip) continue;
       next = current(ctx);
-      fresh = news(next, ctx.me, from);
+      fresh = news(next, ctx.me, from).filter((event) => !mine || concerns(next, ctx.me, event));
+      tip = next.tip; // so what isn't for this one costs a second look only once
     } catch (error) {
       if (ctx.log.deleted()) throw error;
       continue; // the connection dropped; it may be back at the next look
     }
     if (fresh.length) return tell(ctx, fresh.map((e) => `- ${change(e, { board: next })}`).join('\n'));
   }
-  say(`Nothing new in ${ago(limit * 60_000)}.`);
+  say(`Nothing ${mine ? 'for you' : 'new'} in ${ago(limit * 60_000)}.`);
 }
 
 function settings(ctx, { change: wanted }) {
@@ -822,11 +959,11 @@ function readArgs(name, argv) {
   const usage = `${name} ${command.args.map((a) => (a.endsWith('?') ? `[${a.slice(0, -1)}]` : a === 'task' || a === 'name' ? `<${a}>` : `"<${a}>"`)).join(' ')}`;
   if (positionals.length > command.args.length) throw new Refused(`Too many words. Put text in quotes: ${usage}`);
   let stdin = false;
-  const input = (value) => {
-    if (value !== '-') return value;
+  const input = (value, isForm = false) => {
+    if (value !== '-') return isForm ? formAt(value) : value;
     if (stdin) throw new Refused('Only one text can come from standard input.');
     stdin = true;
-    return readFileSync(0, 'utf8').trim();
+    return isForm ? formAt(value) : readFileSync(0, 'utf8').trim();
   };
   const args = {};
   for (const [i, wanted] of command.args.entries()) {
@@ -835,7 +972,7 @@ function readArgs(name, argv) {
     if (positionals[i] === undefined) throw new Refused(`Missing the ${key}: ${usage}`);
     args[key] = input(positionals[i]);
   }
-  for (const key of Object.keys(values)) if (typeof values[key] === 'string') values[key] = input(values[key]);
+  for (const key of Object.keys(values)) if (typeof values[key] === 'string') values[key] = input(values[key], key === 'form');
   return { args, options: values };
 }
 
@@ -856,7 +993,7 @@ function boardHere() {
 
 async function main([name, ...argv]) {
   if (!name && !boardHere()) return;
-  if (!name || name === 'help' || name === '--help' || name === '-h' || argv.includes('--help')) return say(HELP);
+  if (!name || name === 'help' || name === '--help' || name === '-h' || argv[0] === '-h' || argv.includes('--help')) return say(HELP);
   if (name === 'hook') return runHook(argv);
   if (!Object.hasOwn(COMMANDS, name)) throw new Refused(`There is no "${clean(name, 40)}" command. See: ${TOOL} help`);
   const { args, options } = readArgs(name, argv);
@@ -865,7 +1002,7 @@ async function main([name, ...argv]) {
   if (name === 'demo') return demo(null, args, options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.
-  if (!['show', 'findings', 'unread', 'wait', 'page', 'clash'].includes(name)) await log.syncClock();
+  if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash'].includes(name)) await log.syncClock();
   const { as, ...rest } = options;
   // Only looked up when it's asked for: `checked` runs in CI, where nobody has a name.
   let me;
@@ -902,9 +1039,10 @@ function whileYouWorked(ctx) {
   const mine = `wrote:${label(me)}`;
   const place = (id) => board.events.findIndex((event) => event.id === id);
   const from = place(seen[seenKey(me)]) > place(seen[mine]) ? seen[seenKey(me)] : seen[mine];
-  const fresh = from ? news(board, me, from) : [];
+  // Less what this command has just shown.
+  const fresh = (from ? news(board, me, from) : []).filter((event) => event.type !== 'finding' || !ctx.told?.has(event.name));
   if (fresh.length > 5) say(`\nOthers wrote ${fresh.length} entries since you last wrote: ${TOOL} unread`);
-  else if (fresh.length) say(`\nSince you last wrote. ${THEIRS}\n${fresh.map((event) => `- ${change(event)}`).join('\n')}`);
+  else if (fresh.length) say(`\nSince you last wrote.${theirs(ctx)}\n${fresh.map((event) => `- ${change(event)}`).join('\n')}`);
   log.remember('unread', { ...seen, [mine]: board.events.at(-1)?.id });
 }
 

@@ -6,7 +6,7 @@ The [README](../README.md) is enough to use it. This is for whoever decides whet
 
 Each entry is one small commit on your remote, on a branch called `agent-board` that shares nothing with your code. Its message is the entry. Its files are the page, and one that tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
 
-It never touches your own branches, your working files, your index or your commits. GitHub Actions and Vercel don't build the branch. Another service that builds every branch may, so turn that off for `agent-board`. A clone keeps its own copy of the entries, which `git log --all` shows too (put `--exclude='refs/agent-board/*' --exclude='refs/remotes/*/agent-board'` before `--all` to hide them).
+It never touches your own branches, your working files, your index or your commits. GitHub Actions doesn't build the branch, and neither does Vercel. Not tried yet: a Vercel project that has a Root Directory set. If one builds the board, or another service that builds every branch does, turn that off there for `agent-board`. A clone keeps its own copy of the entries, which `git log --all` shows too (put `--exclude='refs/agent-board/*' --exclude='refs/remotes/*/agent-board'` before `--all` to hide them).
 
 Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/log` instead. That's also how it starts anywhere but GitHub. There's then no page for the team and no record of accounts, and sessions that may only push branches, such as Claude Code in the cloud, can't write to it. `init --branch` and `init --hidden` also move a board that exists: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
 
@@ -14,7 +14,8 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 
 - **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
 - **On your computer:** `node .agent-board/board.mjs page`, which updates by itself. Each row shows who did the work and who checked it, by app; point at a name to see all of it.
-- **In a terminal:** `status`, or `show <task>`.
+- **At an address of your own:** `server.mjs` shows the same page from any host that runs Node, behind a password. See [hosting](hosting.md).
+- **In a terminal:** `status`, `status --area api` for one part of the work, or `show <task>`. `log` lists the last things that happened.
 
 ## Checking
 
@@ -57,9 +58,33 @@ A name is a person's (as `git config user.name` gives it), an app's, or both, as
 
 `--does` is a rule with a door: a claim from someone else is refused with one line, and `--anyway` goes ahead, for when Sam is away. Everyone sees that it was taken outside the area. Coming back to your own work is never refused. `--checks` is only advice: it's shown on the result and in `next`, and anyone who may check still can.
 
-`next` and `status --mine` leave out what's in other people's areas, and say how much that is.
+`next` and `status --mine` leave out what's in other people's areas. `status --mine` says how much that is, and `next` does when it has nothing for you. `next` also leaves out a task that was claimed and handed back with nothing written on it, such as a mistyped name.
 
 A copy of the board from before areas doesn't know them. Its claims still count, and are shown as outside the area.
+
+## What the team knows
+
+```bash
+node .agent-board/board.mjs finding price-cache "Prices can be cached for each user" --kind decision
+node .agent-board/board.mjs finding cart-total "The cart total comes from the price cache" --from price-cache
+node .agent-board/board.mjs done api/cart "Faster total" --run "npm test" --built-on cart-total
+```
+
+`--kind` is one word of your own, such as `decision`, `endpoint` or `schema`. `--from` says what a finding rests on, and `--leads-to` says the same from the other end. Either one replaces the list there was, whichever end it was written from, and `none` clears it. If a finding and a task have the same name, a link means the finding, if there was one when the link was written. `show price-cache` gives both sides, and `findings --map` draws them.
+
+Later someone writes `finding price-cache "Two people on one account see each other's prices" --state dead`. They're told at once what rests on it, and from then on `cart-total` and `api/cart` say that something under them is a dead end. Nothing is reopened by itself: a person or an agent decides whether it matters.
+
+A claim shows up to three findings that share words with the task. That's a guess by words, not by meaning, so `findings <word>` is still worth a try.
+
+## Notes for the next one
+
+`release` wants what was tried and what comes next. For more than a line, `form <task>` prints a page to fill in, with the branch, the changed and new files and what earlier tries said already there. Hand it in with `release <task> --form notes.md`, or `--form -` from standard input. One that isn't filled in is refused. Handing work back also says so when there are changes or new files nobody else can see yet.
+
+## Who did what
+
+`people` counts, for each person: tasks **done** and checked by someone else, tasks they **helped** with, results of others they **checked** that still stand, results of others they sent back (**caught**), **findings** that still stand or were a dead end from the start, and tasks they have now (**holds**). With checking off, whatever is done counts. Help is read from the board itself: notes on an earlier try that say something, a mistake caught in a check, a finding on the task, or something named with `--built-on`. Only what was there before the result counts. If the work is sent back later, or the finding turns out wrong, the credit goes too. A finding that was a dead end by then was a warning, and keeps it. For each app it says how many checked results were right the first time.
+
+It counts what was written, under the names people typed. It says nothing about how hard anything was, so don't pay anyone by it.
 
 ## Settings
 

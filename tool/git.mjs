@@ -326,6 +326,8 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     // would tell both of them their push went through.
     const json = JSON.stringify({ ...entry, n: randomBytes(6).toString('hex') }).replace(/[#@\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
     const message = `${headline(entry)}${ref.startsWith('refs/heads/') ? ' [skip ci]' : ''}\n\n${json}\n`;
+    // Everyone skips an entry over the limit, so writing one would look like it worked. git adds a few lines of its own.
+    if (Buffer.byteLength(message) > MAX_ENTRY - 4096) throw new BoardError('That is too much for one entry, and nobody would see it. Nothing was written. Say it shorter, or with fewer or shorter commands.');
     return { commit: run([...identity(), 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-F', '-'], { input: message }).out.trim(), json };
   }
 

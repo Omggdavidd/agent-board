@@ -458,7 +458,7 @@ process.exit(child.status ?? 1);
     await exec(alex, ['finding', 'orders-api', 'v2 needs a version header', '--state', 'checked']);
     assert.match((await exec(sam, ['unread'])).out, /"Alex" found "orders-api"/);
     assert.equal((await exec(sam, ['unread'])).out, 'Nothing new.');
-    assert.match((await exec(sam, ['findings', 'version header'])).out, /"orders-api" \(checked, "Alex"\)/);
+    assert.match((await exec(sam, ['findings', 'version header'])).out, /"orders-api" \(checked by the one who found it, "Alex"\)/);
     assert.equal((await exec(sam, ['findings', 'nothing-like-it'])).out, 'Nothing found.');
     for (let i = 0; i < 11; i += 1) await exec(alex, ['finding', `more-${i}`, `the whole text of number ${i} is here`]);
     for (const args of [['findings'], ['unread', '--as', 'New']]) {

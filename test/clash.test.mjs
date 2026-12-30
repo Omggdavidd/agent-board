@@ -100,6 +100,22 @@ test('real clashes carry author and exact board task and worker', async () => {
   assert.deepEqual(report.clashes[0].right.tasks, [{ task: 'work', worker: 'Sam/Claude#2' }]);
 });
 
+test('a note from the form still says whose branch it is', async () => {
+  const { clones: [cwd, sam] } = await team();
+  fork(cwd, 'theirs', 'readme.txt', 'theirs\n');
+  git(cwd, 'push', '-q', 'origin', 'theirs');
+  const claimed = await exec(cwd, ['claim', 'api/one']);
+  assert.equal(claimed.code, 0, claimed.err);
+  const form = (await exec(cwd, ['form', 'api/one'])).out;
+  assert.match(form, /theirs@[0-9a-f]{10}\nFiles: readme\.txt$/);
+  const note = await exec(cwd, ['note', 'api/one', '--form', '-'], { input: form.replaceAll('(fill in)', 'x') });
+  assert.equal(note.code, 0, note.err);
+  fork(sam, 'ours', 'readme.txt', 'ours\n');
+  await exec(sam, ['status']); // clash goes by the board this clone last saw
+  const { out } = await exec(sam, ['clash', '--json']);
+  assert.deepEqual(JSON.parse(out).clashes[0].right.tasks.map(({ task }) => task), ['api/one'], out);
+});
+
 test('dirty staged, unstaged, untracked and deleted files leave no index or ref changes', async () => {
   const { clones: [cwd] } = repo();
   commit(cwd, 'deleted.txt', 'base\n');

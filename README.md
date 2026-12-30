@@ -62,7 +62,9 @@ You don't need two apps. An app the board has never heard of works too: it says 
 
 **Everyone doing everything.** `area web --does "Sam" --checks "Kim, Codex"` says who builds and who checks. An agent that isn't Sam's is told so before it starts there. `next` gives each agent what is theirs to do.
 
-**The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too. Whoever starts on `api/…` is shown why earlier results there were sent back.
+**The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too, and `--from` says what it rests on. Whoever starts on `api/…` is shown what the team found that seems to be about it, and why earlier results there were sent back. When a finding turns out wrong, everything built on it says so.
+
+**Help nobody hears about.** Someone's notes, finding or caught mistake is in the work you finish? They get credit for it, without anyone typing that. `people` shows who did what. Only work that someone else checked counts, so nobody gets ahead by saying done.
 
 ## It doesn't slow you down
 
@@ -71,7 +73,7 @@ You don't need two apps. An app the board has never heard of works too: it says 
 - **Agents read less.** A passing test shows them its last few lines; the rest stays in a file. When nothing changed on the board, they're told nothing.
 - **It costs one push.** Claiming, writing a note, finishing, checking and confirming usually make one trip to your git host: two if you've been quiet for five minutes, three if someone else wrote in the meantime.
 
-You can look too: `status` in a terminal, `page` in a browser, or, on GitHub, the `agent-board` branch, which is a page your whole team can open.
+You can look too: `status` in a terminal, `page` in a browser, or, on GitHub, the `agent-board` branch, which is a page your whole team can open. Want it at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
 
 ## Why not GitHub issues and pull request reviews?
 

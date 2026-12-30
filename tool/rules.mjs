@@ -12,7 +12,7 @@ export const DEFAULTS = {
   hardAfterMinutes: 60,
 };
 
-export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20 };
+export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20, links: 20 };
 export const FINDING_STATES = ['untested', 'checked', 'dead'];
 const TASK_ID = /^[a-z0-9](?:[a-z0-9._/-]{0,78}[a-z0-9])?$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,39}$/u;
@@ -20,13 +20,15 @@ const SESSION = /^[A-Za-z0-9_-]{1,20}$/;
 const ENTRY = /^[0-9a-z]{2,64}$/;
 const MINUTE = 60_000;
 /** Two computers whose clocks are further apart than this can't both be right. */
-const SKEW = 10 * MINUTE;
+export const SKEW = 10 * MINUTE;
 
 /** A rule said no. The message is for the agent that asked: what happened, and what to do instead. */
 export class Refused extends Error {}
 
 export const isTaskId = (id) => typeof id === 'string' && TASK_ID.test(id) && !id.includes('//') && !id.includes('..');
 export const isAreaName = (name) => isTaskId(name) && !name.includes('/');
+/** What sort of thing a finding is, in the team's own word: decision, endpoint, schema. */
+export const isKind = (kind) => typeof kind === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(kind);
 export const isName = (name) => typeof name === 'string' && NAME.test(name);
 /** A person ("Sam"), an app ("Codex"), or a person's app ("Sam/Codex"). */
 export function isMember(value) {
@@ -39,7 +41,11 @@ export function isMember(value) {
 
 /** One worker's name on the board: "Alex", "Alex/Claude" or "Alex/Claude#2". */
 export const label = (who) => who.person + (who.agent ? `/${who.agent}` : '') + (who.worker ? `#${who.worker}` : '');
-const same = (a, b) => !!a && !!b && label(a).toLowerCase() === label(b).toLowerCase();
+/** A name for others to read. One with nothing to see in it would look like nobody. */
+export const seen = (name) => clean(name, LIMITS.text) || '(blank name)';
+/** The same for a worker. Only for showing: who is who goes by `label`. */
+export const shown = (who) => label({ ...who, person: seen(who.person), agent: who.agent && seen(who.agent) });
+export const same = (a, b) => !!a && !!b && label(a).toLowerCase() === label(b).toLowerCase();
 export const samePerson = (a, b) => !!a && !!b && a.person.toLowerCase() === b.person.toLowerCase();
 /** One session that writes under two names is still one session. */
 const sameSession = (a, b) => samePerson(a, b) && !!a.session && a.session === b.session;
@@ -55,7 +61,8 @@ export function clean(value, max = LIMITS.text, lines = false) {
   text = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
   text = text.replace(/[\p{Default_Ignorable_Code_Point}\u2028-\u202e\ufff9-\ufffb]/gu, '');
   text = lines ? text.replace(/[^\P{Cc}\n\t]/gu, '') : text.replace(/\p{Cc}+/gu, ' ').replace(/ {2,}/g, ' ');
-  text = text.trim();
+  // More marks on one letter than a language needs would cover the lines around it.
+  text = text.replace(/([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu, '$1').trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
@@ -100,6 +107,12 @@ export function readMembers(raw) {
     out.push(normalized);
   }
   return out;
+}
+
+/** Names of other findings and tasks, without repeats. Null when it isn't such a list. */
+export function readLinks(raw) {
+  if (!Array.isArray(raw) || raw.length > LIMITS.links || !raw.every(isTaskId)) return null;
+  return [...new Set(raw)];
 }
 
 /** Run reports are data, never commands for another reader to use. */
@@ -160,7 +173,13 @@ export function readEvent(raw) {
     event.ran = readRuns(raw.ran);
     if (!event.ran) return null;
   }
-  if (finding) Object.assign(event, { name: raw.name, state: raw.state });
+  if (finding) Object.assign(event, { name: raw.name, state: raw.state, ...(isKind(raw.kind) ? { kind: raw.kind } : {}) });
+  // A bad list is left out and the entry still counts. Older copies don't know these lists, and every copy has to give a
+  // task the same state.
+  for (const key of finding ? ['from', 'leads'] : raw.type === 'done' ? ['built'] : []) {
+    const links = readLinks(raw[key]);
+    if (links) event[key] = links;
+  }
   for (const key of FIELDS) {
     if (typeof raw[key] === 'string') event[key] = clean(raw[key], key === 'title' ? LIMITS.title : LIMITS.text, key !== 'title');
   }
@@ -190,6 +209,7 @@ function newTask(id, at) {
     check: null, // { who, at, checked }: who confirmed it
     checking: [], // notices for this result, newest first for each worker
     sentBack: null, // { who, at, why }: the last refusal of a result
+    caught: [], // who sent a result of this task back, each time
     talk: [], // { who, at, text }
     tries: 0, // attempts that ended without a confirmed result
     worked: 0, // milliseconds of finished attempts, idle time after going stale left out
@@ -218,8 +238,17 @@ function resume(task, { who, at }, config) {
 
 function mustHold(task, who, act) {
   if (!same(task.holder, who)) {
-    const by = task.holder ? `"${label(task.holder)}" has it` : 'nobody has it';
+    const by = task.holder ? `"${shown(task.holder)}" has it` : 'nobody has it';
     throw new Refused(`You can't ${act} ${task.id}: ${by}. ${task.holder ? `Pick another task, or write to them: say ${task.id} "<message>"` : 'Claim it first.'}`);
+  }
+}
+
+/** A link to nothing is most likely a typing mistake. Only said before it's written: what a link names can't go away. */
+function mustExist(board, names = [], self = null) {
+  if (!board.deciding) return;
+  for (const name of names) {
+    if (name === self) throw new Refused(`${name} can't rest on itself.`);
+    if (!board.findings.has(name) && !board.tasks.has(name)) throw new Refused(`There is no finding or task called ${name} on the board. To look for it: findings <word>`);
   }
 }
 
@@ -236,19 +265,19 @@ function mayCheck(task, { who, of }, config, act, deciding) {
   if (act !== 'confirm' && act !== 'check') return;
   const by = task.result.who;
   if (config.check !== 'other-person' && !same(by, who) && sameSession(by, who)) {
-    throw new Refused(`You can't ${act} ${task.id}: this same session did it, as "${label(by)}". Another session, agent or person has to check it.`);
+    throw new Refused(`You can't ${act} ${task.id}: this same session did it, as "${shown(by)}". Another session, agent or person has to check it.`);
   }
   // An agent app that says it's the person, with no session to compare, may well be the agent that did the work.
   // Only before it's written, so that every copy of the tool, older ones too, gives a task the same holder.
   if (deciding && samePerson(by, who) && unnamedAgent(who)) {
-    throw new Refused(`You can't ${act} ${task.id} as "${label(who)}" from inside an agent app: "${label(by)}" did it, and this could be the same one. Run it from your own terminal.`);
+    throw new Refused(`You can't ${act} ${task.id} as "${shown(who)}" from inside an agent app: "${shown(by)}" did it, and this could be the same one. Run it from your own terminal.`);
   }
   if (deciding && samePerson(by, who) && unnamedAgent(by) && isAgent(who)) {
-    throw new Refused(`You can't ${act} ${task.id}: it was finished as "${label(by)}" from inside an agent app, and this could be the same agent. Another person can check it. Or take it back there, and finish it under the agent's own name.`);
+    throw new Refused(`You can't ${act} ${task.id}: it was finished as "${shown(by)}" from inside an agent app, and this could be the same agent. Another person can check it. Or take it back there, and finish it under the agent's own name.`);
   }
   if (config.check === 'other-person' ? samePerson(by, who) : same(by, who)) {
     const other = config.check === 'other-person' ? 'someone other than' : 'an agent or person other than';
-    throw new Refused(`You can't ${act} ${task.id}: "${label(by)}" did it, so ${other} them has to check it.`);
+    throw new Refused(`You can't ${act} ${task.id}: "${shown(by)}" did it, so ${other} them has to check it.`);
   }
 }
 
@@ -275,10 +304,10 @@ const RULES = {
     task.title = event.title ?? '';
   },
   claim(task, { who, at, title, take, anyway }, config, _fresh, board) {
-    if (task.state === 'done') throw new Refused(`${task.id} is done ("${label(task.result.who)}"). Pick another task.`);
+    if (task.state === 'done') throw new Refused(`${task.id} is done ("${shown(task.result.who)}"). Pick another task.`);
     const takingBack = task.state === 'to-check' && same(task.result.who, who);
     if (task.state === 'to-check') {
-      if (!takingBack) throw new Refused(`${task.id} is finished by "${label(task.result.who)}" and waits for a check. Check it, or pick another task.`);
+      if (!takingBack) throw new Refused(`${task.id} is finished by "${shown(task.result.who)}" and waits for a check. Check it, or pick another task.`);
       task.takenBack.push({ ...task.result, backAt: at });
       Object.assign(task, { result: null, check: null, sentBack: null, checking: [] });
     }
@@ -289,10 +318,10 @@ const RULES = {
       const mine = samePerson(task.holder, who);
       if (!isStale(task, at, config) && !(mine && take)) {
         if (task.seen > at + SKEW) {
-          if (!take) throw new Refused(`"${label(task.holder)}" has ${task.id}, but wrote it ${ago(task.seen - at)} in the future, so one of the two computers has the wrong time. If nobody is on it, add --take.`);
+          if (!take) throw new Refused(`"${shown(task.holder)}" has ${task.id}, but wrote it ${ago(task.seen - at)} in the future, so one of the two computers has the wrong time. If nobody is on it, add --take.`);
         } else if (mine) {
-          throw new Refused(`"${label(task.holder)}" already has ${task.id}: the same person, in another session (last heard ${ago(at - task.seen)} ago). Pick another task. If that session is over, add --take.`);
-        } else throw new Refused(`"${label(task.holder)}" already has ${task.id} (${ago(at - task.since)}, last heard ${ago(at - task.seen)} ago). Pick another task.`);
+          throw new Refused(`"${shown(task.holder)}" already has ${task.id}: the same person, in another session (last heard ${ago(at - task.seen)} ago). Pick another task. If that session is over, add --take.`);
+        } else throw new Refused(`"${shown(task.holder)}" already has ${task.id} (${ago(at - task.since)}, last heard ${ago(at - task.seen)} ago). Pick another task.`);
       }
       if (isStale(task, at, config)) task.tries += 1;
       letGo(task, at, config);
@@ -300,7 +329,7 @@ const RULES = {
       letGo(task, at, config);
     } else if (task.holder && !who.worker && !take) {
       // Nothing tells two sessions with this name apart, so a second claim could be a second session.
-      throw new Refused(`"${label(who)}" already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as "${who.agent ?? 'Name'}#2".`);
+      throw new Refused(`"${shown(who)}" already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as "${who.agent ?? 'Name'}#2".`);
     }
     const area = areaFor(board, task.id);
     const outside = !!area?.does.length && !buildsHere(board, task.id, who);
@@ -344,12 +373,13 @@ const RULES = {
     task.tries += 1;
     task.state = 'open';
   },
-  done(task, event, config) {
+  done(task, event, config, _fresh, board) {
     mustHold(task, event.who, 'finish');
     need(event, 'text', 'Say what you did: done <task> "<what changed>" --proof "<how you know>".');
     if (event.ran?.some((run) => run.code !== 0)) throw new Refused('A run did not pass, so this is not done yet. Nothing was written.');
     if (!event.ran?.length) need(event, 'proof', 'Show how you know it works: --run "<your test command>" runs it and keeps the result. With no test: --proof "<what you did and saw, or a link>".');
-    task.result = { ...pick(event), id: event.id, ran: event.ran ?? [], ...(event.commit ? { commit: event.commit } : {}), ...(event.pushed !== undefined ? { pushed: event.pushed } : {}) };
+    mustExist(board, event.built, board.findings.has(task.id) ? null : task.id); // a finding may have the task's name
+    task.result = { ...pick(event), id: event.id, ...(event.built?.length ? { built: event.built } : {}), ran: event.ran ?? [], ...(event.commit ? { commit: event.commit } : {}), ...(event.pushed !== undefined ? { pushed: event.pushed } : {}) };
     letGo(task, event.at, config);
     task.sentBack = null;
     task.checking = [];
@@ -367,6 +397,7 @@ const RULES = {
     mayCheck(task, event, config, 'confirm', board.deciding);
     need(event, 'checked', 'Say what you checked yourself: confirm <task> "<what you ran and saw>".');
     if (event.ran?.length && event.ran.at(-1).code !== 0) throw new Refused('The last run did not pass. Reject the result, or check it again with a command that passes.');
+    event.author = task.result.who;
     task.check = { who: event.who, at: event.at, checked: event.checked, where: event.where ?? '', ran: event.ran };
     task.checking = [];
     task.state = 'done';
@@ -376,7 +407,9 @@ const RULES = {
     if (task.state !== 'to-check' && task.state !== 'done') throw new Refused(`${task.id} has no result to send back.`);
     mayCheck(task, event, config, 'reject');
     need(event, 'why', 'Say what is wrong: reject <task> "<what you saw>".');
+    event.author = task.result.who;
     task.sentBack = { who: event.who, at: event.at, why: event.why, ran: event.ran };
+    task.caught = [...task.caught, event.who];
     Object.assign(task, { state: 'open', check: null, checking: [] });
     task.tries += 1;
   },
@@ -389,13 +422,14 @@ const pick = ({ who, at, text = '', tried = '', next = '', proof = '', where = '
  * checked again here, so a hand-made entry that breaks a rule changes nothing.
  */
 export function replay(entries) {
-  const board = { tasks: new Map(), findings: new Map(), areas: new Map(), config: { ...DEFAULTS } };
+  // `linked` is name => the findings that name it on that side: going through all of them for each entry is slow.
+  const board = { tasks: new Map(), findings: new Map(), areas: new Map(), config: { ...DEFAULTS }, linked: { from: new Map(), leads: new Map() } };
   const events = [];
   let last = 0;
   const newer = new Map(); // entries by a later version, whose rules this one can't know
   for (const { id, raw } of entries) {
     try {
-      if (isNewer(raw)) newer.set(id, { id, by: label(readWho(raw.who)), at: raw.at });
+      if (isNewer(raw)) newer.set(id, { id, by: shown(readWho(raw.who)), at: raw.at });
       const event = readEvent(raw);
       if (!event) continue;
       event.at = timeOf(event.at, last);
@@ -408,7 +442,8 @@ export function replay(entries) {
       // One entry must never stop the board for everyone: whatever is wrong with it, the rest still counts.
     }
   }
-  return { ...board, events, last, newer: [...newer.values()] };
+  const { linked: _, ...rest } = board;
+  return { ...rest, events, last, newer: [...newer.values()] };
 }
 
 const isNewer = (raw) => Number.isInteger(raw?.v) && raw.v > 2 && typeof raw.type === 'string' && Number.isSafeInteger(raw.at) && !!readWho(raw.who);
@@ -454,20 +489,33 @@ function apply(board, event) {
     if (event.task && !board.tasks.has(event.task)) throw new Refused(`${event.task} isn't on the board.`);
     need(event, 'text', 'Say what you found: finding <name> "<what it is>".');
     const before = board.findings.get(event.name);
+    mustExist(board, [...(event.from ?? []), ...(event.leads ?? [])], event.name);
+    // Links written before there was a finding by this name mean the task, and stay as they are.
+    if (!before && board.linked) for (const linked of Object.values(board.linked)) linked.delete(event.name);
+    // A link may have been written at its other end. A new list takes the place of that one too.
+    if (event.from) unlink(board, event.name, 'leads', event.from);
+    if (event.leads) unlink(board, event.name, 'from', event.leads);
     board.findings.set(event.name, {
       name: event.name,
       state: event.state,
       text: event.text,
       task: event.task ?? before?.task ?? null,
+      kind: event.kind ?? before?.kind ?? null,
+      from: event.from ?? before?.from ?? [], // what it rests on
+      leads: event.leads ?? before?.leads ?? [], // what rests on it
       firstBy: before?.firstBy ?? event.who,
+      firstAt: before?.firstAt ?? event.at,
       who: event.who,
       at: event.at,
     });
+    const now = board.findings.get(event.name);
+    for (const [side, linked] of Object.entries(board.linked ?? {})) {
+      for (const name of event[side] ?? []) linked.get(name)?.add(event.name) ?? linked.set(name, new Set([event.name]));
+    }
     if (before) {
       // Newest last, whatever the clocks said.
-      const moved = board.findings.get(event.name);
       board.findings.delete(event.name);
-      board.findings.set(event.name, moved);
+      board.findings.set(event.name, now);
     }
     return;
   }
@@ -485,6 +533,17 @@ function apply(board, event) {
   board.tasks.set(event.task, task);
 }
 
+/** Takes this name out of the links that other findings have on that side, but for the ones to keep. */
+function unlink(board, name, side, keep) {
+  const linked = board.linked?.[side].get(name) ?? []; // not kept for a try, which ends before anyone looks
+  for (const key of linked) {
+    if (keep.includes(key)) continue;
+    linked.delete(key);
+    const f = board.findings.get(key);
+    if (f[side].includes(name)) board.findings.set(key, { ...f, [side]: f[side].filter((one) => one !== name) });
+  }
+}
+
 /** What the board would refuse, thrown before anything is written; returns the entry as it will be stored. */
 export function decide(board, raw, now) {
   const [newer] = board.newer;
@@ -495,6 +554,10 @@ export function decide(board, raw, now) {
   const entry = { v: 1, ...raw, at };
   const event = readEvent(entry);
   if (!event) throw new Refused('That entry is not valid.');
+  // Only here: names that are on the board already have to keep counting.
+  for (const name of [event.who.person, event.who.agent, ...(event.does ?? []), ...(event.checks ?? [])]) {
+    if (name && clean(name) !== name.replace(/ {2,}/g, ' ')) throw new Refused(`Names can't hold letters nobody sees, or end in a space: "${seen(name)}".`);
+  }
   apply({ tasks: new Map(board.tasks), findings: new Map(board.findings), areas: new Map(board.areas), config: board.config, deciding: true }, event);
   const { type, who, task, name, state, settings } = event;
   const stored = {
@@ -505,6 +568,8 @@ export function decide(board, raw, now) {
     who: trim(who),
     ...(task ? { task } : {}),
     ...(name ? { name, state } : {}),
+    ...(event.kind ? { kind: event.kind } : {}),
+    ...Object.fromEntries(['from', 'leads', 'built'].filter((key) => event[key]).map((key) => [key, event[key]])),
     ...(settings ? { settings } : {}),
     ...(type === 'area' ? { area: event.area, ...(event.clear ? { clear: true } : {}), ...(event.does !== undefined ? { does: event.does } : {}), ...(event.checks !== undefined ? { checks: event.checks } : {}) } : {}),
     ...(event.take ? { take: true } : {}),
@@ -528,7 +593,7 @@ export const runReport = (entry) => (entry.ran?.length ? `ran ${ran(entry)}` : e
 export function checkReport(task) {
   const check = task.check ?? task.sentBack;
   if (!check) return '';
-  const who = JSON.stringify(label(check.who)) + (check.who.login ? ` (@${check.who.login})` : '');
+  const who = JSON.stringify(shown(check.who)) + (check.who.login ? ` (@${check.who.login})` : '');
   const relation = !samePerson(task.result?.who, check.who) ? '' : same(task.result.who, check.who) && check.who.agent ? ' (its own author)' : check.who.agent ? ' (another agent of the same person)' : ' (the same person)';
   const said = task.check ? (check.ran?.length ? `checked by ${who}, who` : `${who} said yes, and`) : `${who} sent it back, and`;
   return `${said} ${runReport(check)}${relation}`;
@@ -564,10 +629,11 @@ export function trouble(task) {
   return null;
 }
 
+/** The words in a text that say what it's about, without their endings. */
 const STOP = new Set('a an and are as at be by for from in is it of on or our that the this to we with add fix make update new use'.split(' '));
-const stems = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/(?:ing|ed|s)$/, '') : w)));
+export const stems = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/(?:ing|ed|s)$/, '') : w)));
 
-const areaOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
+export const areaOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
 
 /** Why results in this part of the work were sent back before, newest first: what a checker taught someone else here. */
 export function lessons(board, id, max = 3) {
@@ -665,7 +731,7 @@ export function buildsHere(board, task, who) {
 /** Who can take a task from here, in words: anyone, or the ones its area names. */
 export function takers(board, task, name = (text) => `"${text}"`) {
   const area = areaFor(board, task);
-  return area?.does.length && !area.does.some((one) => one.toLowerCase() === ANYONE) ? area.does.map(name).join(' or ') : 'anyone';
+  return area?.does.length && !area.does.some((one) => one.toLowerCase() === ANYONE) ? area.does.map((one) => name(seen(one))).join(' or ') : 'anyone';
 }
 
 /** Whether this worker usually checks in the task's area: true when no checkers are named, or when they match --checks. */

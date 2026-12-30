@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Refused, alike, clean, decide, isTaskId, readEvent, replay, trouble, view } from '../tool/rules.mjs';
+import { render } from '../tool/online.mjs';
+import { forPage } from '../tool/page.mjs';
+import { Refused, alike, clean, decide, isTaskId, readEvent, replay, takers, trouble, view } from '../tool/rules.mjs';
+import { peopleText, status } from '../tool/text.mjs';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-29T09:00:00Z');
@@ -441,5 +444,38 @@ describe('the same work under another name', () => {
     assert.deepEqual(alike(b.read(), 'db/backups', 'Nightly backups'), []);
     b.act(2, alex, 'claim', 'maths/average', { title: 'Average of a list' });
     assert.deepEqual(alike(b.read(), 'maths/median', 'Median of a list'), []);
+  });
+});
+
+describe('names and texts others see', () => {
+  it('are refused as names before writing when part of them is hidden, and still count when read', () => {
+    const b = board();
+    for (const person of ['\u3164', 'Sam\u3164', 'Sam ', 'S\u115fam']) b.refuse(/Names can't/, 0, { person }, 'claim', 'a');
+    b.refuse(/Names can't/, 0, { person: 'Sam', agent: 'Codex\uffa0' }, 'claim', 'a');
+    assert.throws(() => decide(b.read(), { type: 'area', who: human, area: 'api', does: ['\u3164'] }, T0), /Names can't/);
+    b.act(0, { person: 'Kim  Lee' }, 'claim', 'a'); // from a git name with something taken out of its middle
+    b.log.push({ id: 'blank', raw: { v: 1, type: 'claim', at: T0, task: 'b', who: { person: '\u3164' } } });
+    const read = b.read();
+    assert.equal(read.tasks.get('b').state, 'claimed');
+    assert.match(status(read, T0), /"b"\n {4}"\(blank name\)", under/);
+    assert.match(peopleText(read), /"\(blank name\)" +0/);
+    assert.match(render(read, T0), /\\\(blank name\\\) since/);
+    assert.equal(forPage(read, null, null, { repo: 'x', now: T0 }).groups.working.find((t) => t.id === 'b').holder.person, '(blank name)');
+    b.refuse(/"\(blank name\)" already has b/, 1, sam, 'claim', 'b');
+  });
+
+  it('keep the marks a language needs, and lose a pile of them', () => {
+    const real = ['\u0e17\u0e35\u0e48\u0e19\u0e35\u0e49 \u0e19\u0e49\u0e33', '\u0915\u094d\u0937\u0947\u0924\u094d\u0930\u0940\u092f \u0939\u093f\u0928\u094d\u0926\u0940 \u0921\u093c\u0940\u0902', 'Ti\u1ebfng Vi\u1ec7t', 'Tie\u0302\u0301ng Vie\u0323\u0302t', '\u0627\u0644\u0644\u0651\u064e\u0647\u064f \u0645\u064f\u062d\u064e\u0645\u0651\u064e\u062f\u064c', '\u1019\u103b\u103e\u1031\u102c\u103a', '\u05e9\u05c1\u05bc\u05b8\u0596', '\u{1f44d}\u{1f3fd} \u{1f1f3}\u{1f1ec} 1\u20e3 \u{1f600}'];
+    for (const text of real) assert.equal(clean(text), text);
+    assert.equal(clean(`Z${'\u0301'.repeat(136)}y`), `Z${'\u0301'.repeat(4)}y`);
+    assert.equal(clean(`\u0e2a${'\u0e47\u0e49'.repeat(60)}`).length, 5);
+  });
+
+  it('are whole where an area names who can take a task', () => {
+    const b = board();
+    b.act(0, human, 'area', undefined, { area: 'api', does: ['Sam', 'Kim', 'Codex'] });
+    b.act(0, human, 'add', 'api/open');
+    assert.equal(takers(b.read(), 'api/open', (text, max = 9) => text.slice(0, max)), 'Sam or Kim or Codex');
+    assert.match(render(b.read(), T0), /Sam or Kim or Codex can take it/);
   });
 });

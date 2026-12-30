@@ -1,7 +1,8 @@
 // The board in words: for a terminal, and for the few lines an agent sees before it answers.
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { REPORTED, ago, areaFor, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt } from './known.mjs';
+import { LIMITS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
 export let TOOL = 'node .agent-board/board.mjs';
@@ -14,11 +15,11 @@ const MINUTE = 60_000;
 
 const one = (text, max = 160) => clean(text, max); // one line, whatever was written
 /** Someone else's words, marked as such, on one line. */
-const quote = (text, max = 160) => `"${one(text, max).replaceAll('"', "'")}"`;
+export const quote = (text, max = 160) => `"${one(text, max).replaceAll('"', "'")}"`;
 /** A name, with the GitHub account that pushed the entry where that was looked up. */
-export const named = (who) => label(who) + (who.login ? ` (@${who.login})` : '');
+export const named = (who) => shown(who) + (who.login ? ` (@${who.login})` : '');
 /** The same for an agent: what the writer typed in quotes, and outside them only what GitHub says. */
-const typed = (who) => quote(label(who)) + (who.login ? ` (@${who.login})` : '');
+const typed = (who) => quote(shown(who)) + (who.login ? ` (@${who.login})` : '');
 /** The same for text that may run over several lines, such as test output: whole, with a mark before each line. */
 const block = (text, title = '') => `${title && `    ${title}\n`}${clean(text, 4000, true).replace(/^/gm, '    | ')}`;
 
@@ -26,7 +27,11 @@ export const views = (board, now) => [...board.tasks.values()].map((task) => vie
 
 const UNCHECKED = 'Checking is off: nobody has to check finished work on this board.';
 
-const quotedNames = (list, bare = false) => list.map((n) => (bare ? n : quote(n))).join(', ');
+/** A few names, and how many more there are: anyone can link any number of things to one. */
+export const few = (list, max = 8, least = '') => `${quotedNames(list.slice(0, max))}${list.length > max ? ` and ${least}${list.length - max} more` : ''}`;
+/** The same for dead ends, which aren't all looked for. */
+export const fewDead = (dead) => few(dead, 8, dead.length >= MOST ? 'at least ' : '');
+const quotedNames = (list, bare = false) => list.map((n) => (bare ? seen(n) : quote(seen(n)))).join(', ');
 
 /** One area in one short line. Names come from others, so they stay in quotes unless `bare` is set for a page. */
 export function areaText(area, { bare = false } = {}) {
@@ -67,8 +72,8 @@ export function mineViews(board, me, now) {
 }
 
 /** Work that waits but isn't offered to `me`, so nobody takes a quiet list for an empty board. */
-export function leftToOthers(board, me, now) {
-  const all = views(board, now);
+export function leftToOthers(board, me, now, area = null) {
+  const all = views(board, now).filter((t) => inArea(t.id, area));
   const builds = all.filter((t) => (t.state === 'open' || t.stale) && !buildsHere(board, t, me)).length;
   const checks = all.filter((t) => t.state === 'to-check' && canCheck(board, t, me) && !checksHere(board, t, me)).length;
   const said = [builds && `${builds} open in other people's areas`, checks && `${checks} waiting for ${checks === 1 ? 'its' : 'their'} usual checker`].filter(Boolean);
@@ -95,12 +100,17 @@ export function line(task, now, board = null) {
   // The notes are where a try is written down, so without this a task handed back once would look untouched.
   const last = task.notes.findLast((note) => note.tried);
   if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${typed(last.who)} tried: ${quote(last.tried, 120)}`);
+  const dead = board ? deadBelow(board, asTask(board, task.id)) : [];
+  if (dead.length) marks.push(`built on ${dead.length === 1 ? 'a dead end' : 'dead ends'}: ${fewDead(dead)}`);
   if (task.hard) marks.push(`hard: ${task.tries} ${task.tries === 1 ? 'try' : 'tries'}, ${ago(task.worked)} of work so far`);
   return `${name}\n    ${marks.join('\n    ') || 'nobody has tried it'}`;
 }
 
-export function status(board, now, { doneShown = 5, mine = null } = {}) {
-  const g = mine ? byOrder(mineViews(board, mine, now)) : groups(board, now);
+/** Whether a task's name is in this area, or true when none is asked for. */
+export const inArea = (id, area) => !area || id === area || id.startsWith(`${area}/`);
+
+export function status(board, now, { doneShown = 5, mine = null, area = null } = {}) {
+  const g = byOrder((mine ? mineViews(board, mine, now) : views(board, now)).filter((t) => inArea(t.id, area)));
   const parts = [];
   if (board.config.check === 'off') parts.push(UNCHECKED);
   const add = (title, tasks) => tasks.length && parts.push(`${title} (${tasks.length})\n${tasks.map((t) => `  ${line(t, now, board)}`).join('\n')}`);
@@ -111,13 +121,14 @@ export function status(board, now, { doneShown = 5, mine = null } = {}) {
   if (mine) {
     const any = g.trouble.length || g.check.length || g.working.length || g.open.length;
     if (!any) parts.push('Nothing for you right now.');
-    const left = leftToOthers(board, mine, now);
+    const left = leftToOthers(board, mine, now, area);
     if (left) parts.push(left);
     return parts.join('\n\n');
   }
   if (g.done.length) {
     parts.push(`Done (${g.done.length})\n${g.done.slice(0, doneShown).map((t) => `  ${line(t, now, board)}`).join('\n')}${g.done.length > doneShown ? `\n  and ${g.done.length - doneShown} earlier` : ''}`);
   }
+  if (area) return [...parts, ...(Object.values(g).some((tasks) => tasks.length) ? [] : [`Nothing in ${quote(area)}.`])].join('\n\n');
   const areas = sortedAreas(board);
   if (areas.length) parts.push(`Areas (${areas.length})\n${areas.map((a) => `  ${areaText(a)}`).join('\n')}`);
   if (board.findings.size) parts.push(`Findings (${board.findings.size}): ${TOOL} findings`);
@@ -130,12 +141,15 @@ export function show(board, task, now) {
   const out = [line(t, now, board)];
   const area = areaFor(board, t);
   if (area && (t.state !== 'to-check' || !area.checks.length)) out.push(`  Area ${areaText(area)}`);
-  for (const n of t.notes) {
+  for (const n of notesOf(board, t)) {
     const parts = [n.text && block(n.text, 'did'), n.tried && block(n.tried, 'tried'), n.next && block(n.next, 'next'), n.need && block(n.need, 'asked for')].filter(Boolean);
-    out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${quote(n.where)}` : ''}\n${parts.join('\n')}`);
+    out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${quote(n.where, 600)}` : ''}\n${parts.join('\n')}`);
   }
   if (t.result) {
-    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}${t.result.proof && t.result.proof !== proofOf(t.result.ran) ? `\n${block(t.result.proof, 'proof')}` : ''}${t.result.ran?.length ? `\n${block(`${ran(t.result)}, on this commit`, 'ran')}` : ''}`);
+    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}${t.result.proof && t.result.proof !== proofOf(t.result.ran) ? `\n${block(t.result.proof, 'proof')}` : ''}${t.result.ran?.length ? `\n${block(`${ran(t.result)}, on this commit`, 'ran')}` : ''}${t.result.tried ? `\n${block(t.result.tried, 'tried on the way')}` : ''}${t.result.next ? `\n${block(t.result.next, 'next')}` : ''}`);
+    if (t.result.built) out.push(`  Built on: ${builtOn(board, t.result).map((key) => used(board, key)).join(', ')}`);
+    const thanks = helpers(board, t);
+    if (thanks.length) out.push(`  Helped: ${thanks.map(({ who, how }) => `${typed(who)} ${how}`).join('; ')}`);
     out.push(t.result.commit ? `  Commit: ${t.result.commit}` : '  This result names no commit.');
     if (t.result.pushed === false) out.push('  This commit was not known to be on the remote yet when the work was finished.');
   }
@@ -149,12 +163,52 @@ export function show(board, task, now) {
   else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   for (const m of t.talk) out.push(`  ${typed(m.who)}, ${ago(now - m.at)} ago\n${block(m.text)}`);
   const found = [...board.findings.values()].filter((f) => f.task === t.id);
-  if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f)}`).join('\n')}`);
+  if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f, 400, board)}`).join('\n')}`);
   return out.join('\n');
 }
 
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
-export const finding = (f, max = 400) => `${quote(f.name)} (${STATE[f.state]}, ${typed(f.who)}): ${quote(f.text, max)}`;
+const used = (board, key) => `${quote(nameOf(key))}${board.findings.has(key) ? ` (${STATE[board.findings.get(key).state]})` : ''}`;
+/** With the board it also says what the finding rests on, and that a dead end is somewhere under it. */
+export function finding(f, max = 400, board = null, { rests = true } = {}) {
+  const dead = board && f.state !== 'dead' ? deadBelow(board, f.name) : [];
+  const own = f.state === 'checked' && f.firstBy && isMe(f.firstBy, f.who) ? ' by the one who found it' : '';
+  const from = board && rests ? [...(links(board).get(f.name)?.from ?? [])].map(nameOf) : [];
+  return `${quote(f.name)} (${f.kind ? `${quote(f.kind)}, ` : ''}${STATE[f.state]}${own}, ${typed(f.who)}): ${quote(f.text, max)}${from.length ? ` Rests on ${few(from)}.` : ''}${dead.length ? ` Careful: ${fewDead(dead)} under it ${dead.length === 1 ? 'is a dead end' : 'are dead ends'}.` : ''}`;
+}
+
+/** Everything about one finding, with what it rests on and what rests on it: what to look at again when it's wrong. */
+export function showFinding(board, f, now) {
+  const all = links(board);
+  const out = [finding(f, LIMITS.text, board, { rests: false }), `  First found by ${typed(f.firstBy)}, ${ago(now - f.firstAt)} ago, last changed ${ago(now - f.at)} ago${f.task ? `, on ${quote(f.task)}` : ''}`];
+  const one = (key) => {
+    const task = taskAt(board, key);
+    const other = board.findings.get(key);
+    const name = nameOf(key);
+    return `    ${other ? finding(other, 160) : task ? `${quote(name)}, a task that is ${{ open: 'open', claimed: 'being worked on', 'to-check': 'waiting for a check', done: 'done' }[task.state]}` : quote(name)}`;
+  };
+  const { from = [], leads = [] } = all.get(f.name) ?? {};
+  const add = (title, [...keys]) => keys.length && out.push(`  ${title}\n${keys.slice(0, 20).map(one).join('\n')}${keys.length > 20 ? `\n    and ${keys.length - 20} more` : ''}`);
+  add('Rests on', from);
+  add(f.state === 'dead' ? 'Look at these again, because they rest on it' : 'Used by', leads);
+  return out.join('\n');
+}
+
+/** Who did what, in a table. Only checked work counts, so nobody gets ahead by saying done. */
+export function peopleText(board, me = null) {
+  const rows = people(board);
+  if (!rows.length) return 'Nobody has written on the board yet.';
+  const mark = (person) => (me && person.toLowerCase() === me.person.toLowerCase() ? ' (you)' : '');
+  const table = (head, body) => {
+    const wide = head.map((title, i) => Math.max(title.length, ...body.map((row) => String(row[i]).length)));
+    return [head, ...body].map((row) => row.map((cell, i) => (i ? String(cell).padStart(wide[i]) : String(cell).padEnd(wide[i]))).join('  ').trimEnd()).join('\n');
+  };
+  const out = [table(['Person', 'Done', 'Helped', 'Checked', 'Caught', 'Findings', 'Holds'], rows.map((p) => [`${quote(seen(p.person))}${mark(p.person)}`, p.done, p.helped, p.checked, p.caught, p.findings, p.holds]))];
+  out.push(board.config.check === 'off' ? 'Checking is off, so nobody else looked at what counts as done here.' : "Done: finished, and checked by another agent or person. Helped: their notes, findings or a caught mistake are in another person's done work. Checked: said yes to another person's work, and it still stands. Caught: sent another person's work back. Findings: ones that still stand, or were a dead end from the start. Holds: has now.");
+  const byApp = apps(board);
+  if (byApp.length) out.push(table(['App', 'Results checked', 'Right the first time'], byApp.map((a) => [quote(a.app), a.checked, a.first])));
+  return out.join('\n\n');
+}
 
 /**
  * One change, short enough to sit in a prompt. A name can hold spaces and a task's name can hold words, so both are in
@@ -203,18 +257,33 @@ function changed(settings) {
 const isMe = (who, me) => !!who && label(who).toLowerCase() === label(me).toLowerCase();
 const samePerson = (who, me) => !!who && who.person.toLowerCase() === me.person.toLowerCase();
 
+/** How much a change matters to `me`: below 1 is about their own work. */
+function matters(board, me, event) {
+  if (isMe(event.lost?.who, me) || event.settings?.check) return -1;
+  const task = event.task && board.tasks.get(event.task);
+  if (task && (isMe(task.holder, me) || isMe(task.result?.who, me) || (event.type === 'reject' && samePerson(task.result?.who, me)))) return 0;
+  if (event.type === 'claim' && event.outside && inMyArea(board, event.task, me)) return 0;
+  return ['stuck', 'done', 'reject', 'release', 'finding', 'area'].includes(event.type) ? 1 : 2;
+}
+
+/** Whether to wake someone up for it: their own work, a result they are named to check, a finding where they work, or a dead end under something of theirs. */
+export function concerns(board, me, event) {
+  if (matters(board, me, event) < 1) return true;
+  if (event.type === 'done') return Boolean(areaFor(board, event.task)?.checks.length && checksHere(board, event.task, me));
+  if (event.type !== 'finding') return false;
+  if (event.state === 'dead') {
+    const theirs = (key) => { const f = board.findings.get(key); const t = taskAt(board, key); return [f?.firstBy, f?.who, t?.holder, t?.result?.who]; };
+    for (const key of restingOn(board, event.name)) if (theirs(key).some((who) => isMe(who, me))) return true;
+  }
+  const mine = [...board.tasks.values()].filter((t) => isMe(t.holder, me));
+  return mine.some((t) => (!!areaOf(t.id) && !!event.task && areaOf(t.id) === areaOf(event.task)) || about(t.id, t.title)(event) > 0);
+}
+
 /** What others did since `from`, most relevant to `me` first, in the order it happened within that. */
 export function news(board, me, from) {
   const index = from ? board.events.findIndex((event) => event.id === from) : -1;
   const since = (index < 0 ? [] : board.events.slice(index + 1)).filter((event) => !isMe(event.who, me));
-  const rank = (event) => {
-    if (isMe(event.lost?.who, me) || event.settings?.check) return -1;
-    const task = event.task && board.tasks.get(event.task);
-    if (task && (isMe(task.holder, me) || isMe(task.result?.who, me) || (event.type === 'reject' && samePerson(task.result?.who, me)))) return 0;
-    if (event.type === 'claim' && event.outside && inMyArea(board, event.task, me)) return 0;
-    return ['stuck', 'done', 'reject', 'release', 'finding', 'area'].includes(event.type) ? 1 : 2;
-  };
-  return since.map((event, i) => ({ event, i, rank: rank(event) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ event }) => event);
+  return since.map((event, i) => ({ event, i, rank: matters(board, me, event) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ event }) => event);
 }
 
 /** Above what a command prints for an agent. Antigravity reads others' words only this way. */
@@ -254,7 +323,7 @@ export function brief(board, me, now, note = '') {
   const areas = sortedAreas(board);
   if (areas.length) lines.push(`Areas: ${areas.map((a) => areaText(a)).join(' | ')}`);
   const found = [...board.findings.values()].reverse();
-  if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f, 140)}`));
+  if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f, 140, board)}`));
   if (lines.length === 0) lines.push('Nothing is on the board.');
   const how = `Before starting work: ${TOOL} claim <task-name>. If it's refused, the answer says why. How it works: ${TOOL} help`;
   return [FRAME, note, ...fit(lines, 2600), how].filter(Boolean).join('\n');
