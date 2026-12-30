@@ -235,8 +235,8 @@ function current(ctx) {
 }
 
 /** The board with GitHub's record of who pushed what, where there is one. It's a help, so nothing waits long for it. */
-function withAccounts(ctx, board, ms) {
-  const { logins, why } = pushers(ctx.log, board.tip, { ms });
+function withAccounts(ctx, board, ms, again = false) {
+  const { logins, why } = pushers(ctx.log, board.tip, { ms, again });
   return { board: withLogins(board, logins), logins, why };
 }
 
@@ -478,7 +478,7 @@ function showOnline(ctx) {
 }
 
 function accounts(ctx) {
-  const { board, logins, why } = withAccounts(ctx, current(ctx), 20_000);
+  const { board, logins, why } = withAccounts(ctx, current(ctx), 20_000, true);
   if (why && !logins.size) throw new Refused(`GitHub's record of who pushed what can't be read: ${why}.`);
   const names = new Map();
   let unknown = 0;

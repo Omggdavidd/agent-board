@@ -109,13 +109,18 @@ describe('on GitHub', { concurrency: 4 }, () => {
   });
 
   it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
-    const { env, bin, clones: [alex] } = await onGitHub();
+    const { env, bin, record, clones: [alex] } = await onGitHub();
     await exec(alex, ['claim', 'a'], { env });
     writeFileSync(path.join(bin, 'fails'), 'To get started with GitHub CLI, please run:  gh auth login');
     const status = await exec(alex, ['status'], { env });
     assert.equal(status.code, 0);
     assert.match(status.out, /Being worked on \(1\)/);
     assert.match((await exec(alex, ['accounts'], { env })).err, /gh isn't signed in/);
+    writeFileSync(path.join(bin, 'fails'), 'gh: Server Error (HTTP 502)');
+    assert.match((await exec(alex, ['accounts'], { env })).err, /gh said: gh: Server Error \(HTTP 502\)/, 'asked again, and says what went wrong');
+    record(['alex-gh']);
+    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ -f "${bin}/once" ]; then cat "${bin}/rows"; else touch "${bin}/once"; exit 1; fi\n`, { mode: 0o755 });
+    assert.match((await exec(alex, ['accounts'], { env })).out, /^Alex: @alex-gh \(2\)/, 'one bad answer is tried again');
   });
 
   it("knows GitHub's address in every form git takes, and nobody else's", () => {
