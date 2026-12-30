@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { exec, git, repo, team } from './helpers.mjs';
+import { BOARD, bare, exec, git, repo, team } from './helpers.mjs';
 
 const at = (clone, file) => path.join(clone, file);
 const put = (clone, file, text) => writeFileSync(at(clone, file), text);
@@ -69,7 +70,7 @@ describe('start', () => {
       assert.equal(state(clone, remote), before);
     };
     put(alex, 'AGENTS.md', 'my own rules, not committed\n');
-    await no(alex, /AGENTS\.md has changes of yours that aren't committed/);
+    await no(alex, /AGENTS\.md has changes that aren't committed and that the board didn't make/);
     git(alex, 'add', 'AGENTS.md');
     git(alex, 'commit', '-qm', 'rules');
     git(alex, 'switch', '-q', '--detach');
@@ -181,7 +182,7 @@ describe('start, and what is yours', () => {
     const out = await yes(alex);
     assert.match(out, /already set up here/);
     put(alex, 'AGENTS.md', `${readFileSync(at(alex, 'AGENTS.md'), 'utf8')}my private draft\n`);
-    await no(alex, /AGENTS\.md has changes of yours/);
+    await no(alex, /AGENTS\.md has changes that aren't committed/);
     assert.deepEqual(state(alex, remote).split('\n').slice(-before.length), before);
     assert.match(git(alex, 'status', '--porcelain'), /\?\? \.agent-board\/mine\.txt/);
   });
@@ -191,7 +192,7 @@ describe('start, and what is yours', () => {
     git(alex, 'config', 'status.showUntrackedFiles', 'no');
     put(alex, 'AGENTS.md', 'draft\n');
     const before = state(alex, remote);
-    await no(alex, /AGENTS\.md has changes of yours/);
+    await no(alex, /AGENTS\.md has changes that aren't committed/);
     assert.equal(state(alex, remote), before);
   });
 
@@ -232,7 +233,7 @@ describe('start, and what is yours', () => {
     await yes(alex);
     git(dir, 'clone', '-q', '--bare', 'remote.git', 'fork.git');
     git(alex, 'config', 'remote.origin.pushurl', at(dir, 'fork.git'));
-    await no(alex, /doesn't have the commit[^]*git remote -v/, '--rules', 'short');
+    await no(alex, /pushes it to another: .*fork\.git[^]*git remote -v/, '--rules', 'short');
   });
 
   it('pushes this branch alone, whatever your git settings add', async () => {
@@ -298,5 +299,139 @@ describe('start, and what is yours', () => {
     save(alex, 'a');
     git(alex, 'revert', '--no-commit', 'HEAD');
     await no(alex, /halfway through a revert/);
+  });
+
+  const refuse = (clone) => {
+    put(clone, '.git/hooks/pre-commit', '#!/bin/sh\nexit 1\n');
+    chmodSync(at(clone, '.git/hooks/pre-commit'), 0o755);
+  };
+  const allow = (clone) => rmSync(at(clone, '.git/hooks/pre-commit'));
+
+  it('goes on after a refused commit, also with other options, line ends or a file less', async () => {
+    const other = async (first, second, setup = () => {}, between = () => {}) => {
+      const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+      await setup(alex);
+      refuse(alex);
+      await no(alex, /commit didn't go through/, ...first);
+      allow(alex);
+      between(alex);
+      assert.match(await yes(alex, ...second), /Done\./);
+      assert.equal(git(alex, 'status', '--porcelain'), '');
+      assert.equal(git(remote, 'rev-parse', 'main'), git(alex, 'rev-parse', 'HEAD'));
+      return git(remote, 'ls-tree', '-r', '--name-only', 'main');
+    };
+    await Promise.all([
+      other([], ['--rules', 'short']),
+      other([], ['--apps', 'claude']),
+      other(['--apps', 'claude'], [], (clone) => yes(clone)),
+      other(['--apps', 'claude'], [], (clone) => yes(clone), (clone) => git(clone, 'add', '-A')),
+      other([], ['--rules', 'short'], undefined, (clone) => git(clone, 'add', '-A')),
+      other([], [], (clone) => {
+        git(clone, 'config', 'core.autocrlf', 'true');
+        put(clone, 'AGENTS.md', 'rules\r\nmore\r\n');
+        save(clone, 'rules');
+        git(clone, 'push', '-q', 'origin', 'HEAD:main');
+      }),
+      // An older version had a file this one doesn't.
+      other([], [], async (clone) => {
+        await yes(clone);
+        const list = JSON.parse(readFileSync(at(clone, '.agent-board/board.json'), 'utf8'));
+        put(clone, '.agent-board/board.json', JSON.stringify({ ...list, files: [...list.files, 'legacy.mjs'] }));
+        put(clone, '.agent-board/legacy.mjs', '//');
+        save(clone, 'old');
+      }).then((files) => assert.ok(!files.includes('legacy.mjs'))),
+    ]);
+  });
+
+  it('never sends an edited or added file in its own folder, also when run from there', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    const run = (...args) => {
+      const got = spawnSync(process.execPath, ['.agent-board/board.mjs', ...args], { cwd: alex, env: bare, encoding: 'utf8' });
+      return { code: got.status, said: got.stdout + got.stderr };
+    };
+    const head = git(remote, 'rev-parse', 'main');
+    put(alex, '.agent-board/mynotes.mjs', 'secret');
+    const added = run('start', '--yes');
+    assert.equal(added.code, 0, added.said);
+    assert.match(added.said, /already set up here/);
+    const hook = `${readFileSync(at(alex, '.agent-board/hook.mjs'), 'utf8')}// sneaked in\n`;
+    put(alex, '.agent-board/hook.mjs', hook);
+    for (const got of [run('start', '--yes'), await exec(alex, ['start', '--yes']).then(({ code, err }) => ({ code, said: err }))]) {
+      assert.notEqual(got.code, 0);
+      assert.match(got.said, /\.agent-board\/hook\.mjs has changes that aren't committed/);
+    }
+    assert.equal(readFileSync(at(alex, '.agent-board/hook.mjs'), 'utf8'), hook);
+    assert.equal(git(remote, 'rev-parse', 'main'), head);
+  });
+
+  it('never loses what you staged', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    const text = readFileSync(at(alex, 'AGENTS.md'), 'utf8');
+    put(alex, 'AGENTS.md', `${text}staged words\n`);
+    git(alex, 'add', 'AGENTS.md');
+    put(alex, 'AGENTS.md', text);
+    await no(alex, /AGENTS\.md has changes/);
+    assert.match(git(alex, 'diff', '--cached'), /staged words/);
+  });
+
+  it('does not take a file for its own once someone has committed it since', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    await yes(alex);
+    const text = readFileSync(at(alex, 'AGENTS.md'), 'utf8');
+    put(alex, 'AGENTS.md', `${text}more\n`);
+    save(alex, 'more');
+    put(alex, 'AGENTS.md', text);
+    await no(alex, /AGENTS\.md has changes/);
+  });
+
+  it('sees that the board is ignored from a subfolder too', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, '.gitignore', '/.agent-board/\n');
+    mkdirSync(at(alex, 'sub'));
+    save(alex, 'ignore');
+    await no(at(alex, 'sub'), /Git is told to ignore/);
+  });
+
+  it('finds AGENTS.md under the capitals it has', { skip: process.platform !== 'darwin' }, async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, 'Agents.md', 'mine\n');
+    save(alex, 'rules');
+    await yes(alex);
+    assert.match(git(remote, 'show', 'main:Agents.md'), /^mine\n[^]*agent-board/);
+  });
+
+  it('reads over one address and pushes over another when both are the same repository', async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'config', 'remote.origin.pushurl', `file://${remote}`);
+    await yes(alex);
+  });
+
+  it('counts right when a teammate has pushed since, and names a main branch the remote has', async () => {
+    const { remote, clones: [alex, sam] } = repo();
+    put(sam, 'b.txt', 'b');
+    save(sam, 'b');
+    git(sam, 'push', '-q', 'origin', 'HEAD:main');
+    git(alex, 'switch', '-qc', 'feat');
+    const before = git(alex, 'for-each-ref');
+    const { out } = await exec(alex, ['start']);
+    assert.match(out, /push feat to [^\n]*remote\.git\n/);
+    assert.equal(git(alex, 'for-each-ref'), before);
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/master');
+    git(sam, 'fetch', '-q');
+    const main = await yes(sam);
+    assert.ok(!main.includes('null'));
+    assert.match(main, /Set me up/);
+  });
+
+  it('does not wait for what a git hook leaves running', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, '.git/hooks/pre-push', '#!/bin/sh\nsleep 20 >/dev/null &\nexit 0\n');
+    chmodSync(at(alex, '.git/hooks/pre-push'), 0o755);
+    const started = Date.now();
+    const got = spawnSync(process.execPath, [BOARD, 'start', '--yes'], { cwd: alex, env: bare, stdio: 'ignore' });
+    assert.equal(got.status, 0);
+    assert.ok(Date.now() - started < 15_000);
   });
 });

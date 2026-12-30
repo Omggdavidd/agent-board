@@ -253,7 +253,8 @@ function isHome() {
 
 /** The licence goes wherever the code goes. In our own repository it's one folder up; in anyone else's, that's theirs. */
 const from = (name) => [path.join(HERE, name), ...(isHome() ? [path.join(HERE, '..', name)] : [])].find(existsSync);
-const sources = () => [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])];
+/** What makes up this version. A copy in a project goes by its own list: whatever else lies beside it is someone else's. */
+const sources = () => (existsSync(path.join(HERE, 'board.json')) ? written(HERE).filter(from) : [...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort(), ...(from('LICENSE') ? ['LICENSE'] : [])]);
 
 /** The files `init` would write, as { file, full, text, how }. Reads only. */
 export function plan(root, settings) {
@@ -306,27 +307,21 @@ function withRules(text, settings) {
   return `${bare}${bare === '' ? '' : bare.endsWith('\n\n') ? '' : bare.endsWith('\n') ? '\n' : '\n\n'}${rules}\n`;
 }
 
-/** The files outside our folder that the board writes to, as git knows them: AGENTS.md can be a link to another one. */
-export const shared = (root) => [...new Set(FILES.map((file) => path.relative(realpathSync(root), inside(root, file)).split(path.sep).join('/')))];
-/** The files in our folder that are ours: what this version has, and what the installed one says it wrote. */
-export const inOurs = (root) => [...new Set([...written(ownFolder(root)), ...sources(), 'board.json'])].map((name) => `${FOLDER}/${name}`);
-
-/** Whether a shared file as it is now holds nothing but the last commit's text and our part. Then all of it may be committed. */
-export function onlyOurs(root, file, committed, settings) {
-  const full = path.join(realpathSync(root), file);
-  const now = existsSync(full) ? readFileSync(full, 'utf8') : '';
-  if (now === committed) return true;
-  try {
-    const named = FILES.find((one) => path.relative(realpathSync(root), inside(root, one)).split(path.sep).join('/') === file);
-    const hook = HOOKS.find((one) => one.file === named);
-    if (!hook) return now === withRules(committed, settings);
-    const bare = committed.trim() ? withoutOurs(committed, hook) : committed;
-    if (!chosen(settings.apps).includes(hook)) return now === bare;
-    return now === withOurs(committed, hook, settings.id);
-  } catch {
-    return false; // one of the two can't be read, so nobody can say
-  }
+/** A file as git knows it: where a link leads, and in the capitals it has on disk, which a Mac doesn't tell apart. */
+export function asGit(root, full) {
+  const real = (file) => {
+    try {
+      return realpathSync.native(file);
+    } catch {
+      return path.join(real(path.dirname(file)), path.basename(file)); // not there: go by its folder
+    }
+  };
+  return path.relative(realpathSync.native(root), real(full)).split(path.sep).join('/');
 }
+/** The files outside our folder that the board writes to. AGENTS.md, or what it links to, is the last one. */
+export const shared = (root) => [...new Set(FILES.map((file) => asGit(root, inside(root, file))))];
+/** The files in our folder that this version puts there, and with `old` those the installed one says it wrote. */
+export const inOurs = (root, old = false) => [...new Set([...(old ? written(ownFolder(root)) : []), ...sources(), 'board.json'])].map((name) => `${FOLDER}/${name}`);
 
 function block(text) {
   const from = text.indexOf(OPEN);

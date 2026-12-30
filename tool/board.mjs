@@ -17,8 +17,8 @@ import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people,
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
-import { ABOUT_OFF, APPS, FILES, FOLDER, doctor, hookPrint, inOurs, isOff, lastRan, onlyOurs, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
-import { commit, dirty, look, proposal, push } from './start.mjs';
+import { ABOUT_OFF, APPS, FILES, FOLDER, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
+import { commit, committed, dirty, look, note, noted, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
@@ -845,7 +845,7 @@ function prepare(options, command = 'init') {
     const other = REFS.find((name) => name !== ref);
     if (openLog({ ref: other, remote }).remoteTip()) throw new BoardError(`There is something at ${other} on ${where(remote)}, so the board may have moved there. Pull first, then try: ${TOOL} status`);
   }
-  return { root: probe.root, remote, ref, apps, existing, moving, config, changes, log, me, from, old, tip, same, options };
+  return { root: probe.root, remote, ref, apps, existing, moving, changes, log, me, from, old, tip, same, options };
 }
 
 function carryOut({ remote, ref, changes, log, me, from, old, tip, same, options }) {
@@ -863,6 +863,7 @@ function carryOut({ remote, ref, changes, log, me, from, old, tip, same, options
   else if (!tip && options.restore && log.deleted()) log.restore(log.deleted());
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
+  note(log, changes);
   try {
     write(changes);
   } catch (error) {
@@ -907,19 +908,20 @@ async function start(options) {
   const alone = !options.remote && readConfig(probe)?.remote === '.';
   if (alone && names.length > 1) throw new BoardError(`This board is on this computer only, and the repository has several remotes: ${names.join(', ')}. Say which one the whole team shares, not your own fork: start --remote <name>`);
   const found = prepare(alone ? { ...options, remote: names[0] } : options, 'start');
-  const { root, remote, ref, apps, config, changes, log, tip, old, from, same } = found;
+  const { root, remote, ref, apps, changes, log, tip, old, from, same } = found;
   const others = shared(root);
-  const mine = inOurs(root);
-  const ignored = [...mine, others.at(-1)].filter((file) => log.git(['check-ignore', '-q', '--', file], { allow: true }).ok);
+  const needed = [...inOurs(root), others.at(-1)];
+  const ignored = needed.filter((file) => log.git(['-C', root, 'check-ignore', '-q', '--', file], { allow: true }).ok);
   if (ignored.length) throw new BoardError(`Git is told to ignore ${ignored.length > 3 ? `${FOLDER}/` : ignored.join(' and ')}, so nobody else would get the board. Take that out of .gitignore, then run this again.`);
-  // The commit takes a file whole. One with something of theirs in it isn't ours to send.
-  const committed = (file) => log.git(['cat-file', 'blob', `HEAD:${file}`], { allow: true }).out;
-  const theirs = dirty(log, others).filter((file) => !onlyOurs(root, file, committed(file), config));
-  if (theirs.length) throw new BoardError(`${theirs.join(' and ')} ${theirs.length === 1 ? 'has' : 'have'} changes of yours that aren't committed, and the board writes in ${theirs.length === 1 ? 'it' : 'them'} too. Commit or undo yours first, then run this again.`);
+  const mine = [...new Set([...others, ...inOurs(root, true), ...noted(log)])];
+  const { ours, theirs } = uncommitted(log, [FOLDER, ...mine]);
+  // The commit takes a file whole. One that somebody else changed isn't ours to send, or to write over. A new file of
+  // theirs in our folder just stays where it is.
+  const mixed = theirs.filter(({ file, known }) => known || mine.includes(file)).map(({ file }) => file);
+  if (mixed.length) throw new BoardError(`${mixed.join(' and ')} ${mixed.length === 1 ? 'has' : 'have'} changes that aren't committed and that the board didn't make. Commit or undo those first, then run this again.`);
   const git = look(log, remote);
   const at = place(log)?.web ?? shareable(log.config(`remote.${remote}.url`) ?? '') ?? remote;
-  const waiting = (own) => dirty(log, [FOLDER, ...others]).filter((file) => others.includes(file) || own.includes(file));
-  const earlier = waiting(mine).filter((file) => !changes.some((change) => change.file === file || path.relative(realpathSync(root), change.full) === file));
+  const earlier = ours.filter((file) => !changes.some((change) => asGit(root, change.full) === file));
   if (changes.length || earlier.length || !tip || !git.there || git.ahead) {
     const to = ref === REFS[1] ? 'its own branch, agent-board' : ref;
     const entries = old && !same ? from.order(old).length : 0;
@@ -932,9 +934,12 @@ async function start(options) {
       if (!(await agreed('\nGo ahead? [y/N] '))) return say('Nothing was changed.');
     }
     carryOut(found);
-    // What an older version had and this one took away is in the first list only.
-    const now = waiting([...mine, ...inOurs(root)]);
-    if (now.length) commit(log, now, `${committed(`${FOLDER}/board.json`) ? 'Update' : 'Add'} the agent board`);
+    const had = committed(log, [`${FOLDER}/board.json`]).size;
+    const files = uncommitted(log, [FOLDER, ...others]).ours;
+    if (files.length) commit(log, files, `${had ? 'Update' : 'Add'} the agent board`);
+    const there = committed(log, needed);
+    const missing = needed.filter((file) => !there.has(file));
+    if (missing.length) throw new BoardError(`${missing.join(' and ')} ${missing.length === 1 ? "isn't" : "aren't"} in the last commit, so nothing was pushed. Add and commit ${missing.length === 1 ? 'it' : 'them'} yourself, then run this again.`);
     push(log, remote, git);
     say(`\nDone. The board is on ${at}, and so are the files your team needs.`);
   } else say(`The board is already set up here, and ${at} has all of it.`);
