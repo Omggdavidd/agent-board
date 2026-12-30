@@ -150,9 +150,77 @@ describe('init', { concurrency: 4 }, () => {
     git(alex, 'push', '-q', 'origin', 'HEAD:main');
     git(sam, 'pull', '-q', 'origin', 'main');
     assert.match((await exec(sam, ['claim', 'a'])).err, /Alex already has a/);
+    assert.equal(git(alex, 'for-each-ref', 'refs/agent-board/log'), '', 'the old one is closed');
+  });
+
+  it("closes the old place when a shared board moves, so nobody can claim there", async () => {
+    const { remote, clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'a']);
+    await exec(sam, ['status']);
     assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
     assert.match(git(remote, 'log', '--format=%s', 'agent-board'), /Alex claimed a/);
     assert.equal(JSON.parse(read(alex, '.agent-board/board.json')).ref, 'refs/heads/agent-board');
+    assert.match((await exec(sam, ['claim', 'b'])).err, /or someone moved it\. Pull first/);
+    for (const how of ['--restore', '--fresh']) assert.match((await exec(sam, ['init', how])).err, /may have moved there/);
+    assert.equal((await exec(alex, ['claim', 'b'])).code, 0);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-q', '-m', 'move');
+    git(alex, 'push', '-q', 'origin', 'HEAD:main');
+    git(sam, 'pull', '-q', 'origin', 'main');
+    assert.match((await exec(sam, ['claim', 'b'])).err, /Alex already has b/);
+  });
+
+  it('keeps the board where it is when the old place cannot be closed', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const guard = path.join(remote, 'hooks/update');
+    writeFileSync(guard, '#!/bin/sh\ncase "$1$3" in refs/agent-board/log0000*) echo "no deleting here" >&2; exit 1;; esac\n', { mode: 0o755 });
+    assert.match((await exec(alex, ['init', '--branch'])).err, /couldn't be taken away/);
+    assert.equal(git(alex, 'status', '--porcelain'), '');
+    assert.equal((await exec(alex, ['note', 'a', 'still here'])).code, 0);
+    assert.equal(git(remote, 'for-each-ref', 'refs/heads/agent-board'), '', 'and no second copy stays behind');
+    rmSync(guard);
+    assert.equal((await exec(alex, ['init', '--branch'])).code, 0, 'and a second try goes on from there');
+    assert.match(git(remote, 'log', '--format=%s', 'agent-board'), /Alex left notes on a/);
+  });
+
+  it('never takes a board away because its remote has two names', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    git(alex, 'remote', 'add', 'shared', remote);
+    assert.equal((await exec(alex, ['init', '--remote', 'shared'])).code, 0);
+    assert.match(git(remote, 'log', '--format=%s', 'refs/agent-board/log'), /Alex claimed a/);
+  });
+
+  it("doesn't say a board is back when it only reached a fork", async () => {
+    const { dir, remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    git(dir, 'clone', '-q', '--mirror', remote, at(dir, 'fork.git'));
+    git(alex, 'remote', 'set-url', '--push', 'origin', at(dir, 'fork.git'));
+    git(remote, 'update-ref', '-d', 'refs/agent-board/log');
+    assert.match((await exec(alex, ['init', '--restore'])).err, /read from one place and pushed to another/);
+  });
+
+  it("leaves someone's own hooks and files alone, whatever they're called", async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    const own = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'cp .agent-board/board.mjs backup.mjs' }] }] } });
+    put(alex, '.claude/settings.json', own);
+    put(alex, '.agent-board/text.mjs', 'mine\n');
+    assert.match((await exec(alex, ['init'])).err, /text\.mjs is already there.*Nothing was changed/);
+    await exec(alex, ['uninstall', '--yes']);
+    assert.equal(read(alex, '.agent-board/text.mjs'), 'mine\n');
+    rmSync(at(alex, '.agent-board/text.mjs'));
+    assert.equal((await exec(alex, ['init'])).code, 0);
+    assert.match(read(alex, '.claude/settings.json'), /backup\.mjs/);
+    await exec(alex, ['uninstall', '--yes']);
+    assert.deepEqual(JSON.parse(read(alex, '.claude/settings.json')), JSON.parse(own));
+  });
+
+  it('refuses a file with the same key twice, before changing anything', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    put(alex, '.claude/settings.json', '{"hooks":{},"hooks":{"Stop":[]}}');
+    assert.match((await exec(alex, ['init'])).err, /"hooks" is in one object twice.*Nothing was changed/);
+    assert.equal(existsSync(at(alex, '.agent-board')), false);
   });
 
   it('asks which remote is shared, and works when a teammate calls it something else', async () => {

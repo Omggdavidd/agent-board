@@ -131,7 +131,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       const pushed = push(commit);
       if (pushed.ok && elsewhere()) {
         const there = fetch();
-        if (!there || !contains(there, commit)) throw new BoardError(`${remote} is read from one place and pushed to another, so nobody else would see this. Point both at the same repository: git remote -v`);
+        if (!there || !contains(there, commit)) throw new BoardError(FORKED);
         return { entry, board: read(there), before: board };
       }
       if (pushed.ok) {
@@ -169,13 +169,30 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
   function restore(tip) {
     const pushed = push(tip);
     if (!pushed.ok) throw new BoardError(`The board couldn't be written to ${remote}: ${reason(`${pushed.out}\n${pushed.err}`)}`);
+    if (elsewhere()) {
+      const there = fetch();
+      if (!there || !contains(there, tip)) throw new BoardError(FORKED);
+    }
     run(['update-ref', CACHE, tip], { allow: true });
     deleted = null;
+  }
+  const FORKED = `${remote} is read from one place and pushed to another, so nobody else would see this. Point both at the same repository: git remote -v`;
+
+  /**
+   * Takes the log away here, but only while it still ends at `tip`. This is how a board moves without splitting: once
+   * it's gone from the old place, nobody can be told there that a task is theirs. False when it had moved on.
+   */
+  function close(tip) {
+    const gone = run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', `--force-with-lease=${ref}:${tip}`, remote, `:${ref}`], { allow: true, late: true });
+    const there = remoteTip();
+    if (!there) return true;
+    if (there !== tip) return false;
+    throw new BoardError(`The board couldn't be taken away from ${remote}: ${reason(`${gone.out}\n${gone.err}`)}`);
   }
 
   const missing = () =>
     deleted
-      ? `The shared board was deleted from ${remote}. This computer still has a copy. To put it back: init --restore. To start an empty one: init --fresh`
+      ? `The shared board was deleted from ${remote === '.' ? 'this computer' : remote}, or someone moved it. Pull first: if it moved, that brings the new place. This computer still has a copy. If it was deleted, to put it back: init --restore. To start an empty one: init --fresh`
       : `There is no board on ${remote === '.' ? 'this computer' : remote} yet. Run: init${remote === '.' ? '' : `. If ${remote} is your own fork, name the shared repository's remote first: git config agentboard.remote <name>`}`;
 
   function write(parent, entry) {
@@ -233,6 +250,8 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     now,
     syncClock,
     restore,
+    close,
+    contains,
     missing,
     deleted: () => deleted,
     root: run(['rev-parse', '--show-toplevel']).out.trim(),

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,7 +104,16 @@ function readConfig(log) {
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
+/** An installed copy serves the repository it's in, even when the agent is in another one inside it. */
+function home(cwd) {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  if (path.basename(here) !== FOLDER) return cwd;
+  const of = (dir) => spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }).stdout?.trim();
+  return of(cwd) === of(here) ? cwd : here;
+}
+
 function open({ cwd = process.cwd(), timeout, deadline } = {}) {
+  cwd = home(cwd);
   const config = readConfig(openLog({ cwd, ref: REFS[0], remote: '.', deadline }));
   if (!config) throw new BoardError('This repository has no board yet. Run init to add one.');
   return openLog({ cwd, ref: config.ref, remote: config.remote, timeout, deadline });
@@ -295,16 +305,23 @@ function init(options) {
   }
   const tip = log.fetch();
   if (tip) log.read(tip); // refuses a branch that isn't a board
-  if (old && tip && old !== tip) throw new BoardError(`There is already another board at ${ref} on ${where(remote)}, so this one wasn't moved over it. To use that one, change "ref" and "remote" in ${FOLDER}/board.json by hand.`);
+  // A move that was cut off leaves the start of the same log there. That one can go on.
+  if (old && tip && !from.contains(old, tip)) throw new BoardError(`There is already another board at ${ref} on ${where(remote)}, so this one wasn't moved over it. To use that one, change "ref" and "remote" in ${FOLDER}/board.json by hand.`);
   if (!tip && !old && log.deleted() && !options.restore && !options.fresh) throw new BoardError(log.missing());
+  // Two names for one remote. Nothing moves, and nothing may be taken away.
+  const same = !!old && old === tip && existing.ref === ref;
+  if ((options.restore || options.fresh) && !tip && !old) {
+    const other = REFS.find((name) => name !== ref);
+    if (openLog({ ref: other, remote }).remoteTip()) throw new BoardError(`There is something at ${other} on ${where(remote)}, so the board may have moved there. Pull first, then try: ${TOOL} status`);
+  }
   if (dry) return say(tip ? 'The board already exists there.' : old ? `Would move the board to ${ref} on ${where(remote)}.` : `Would start the board at ${ref} on ${where(remote)}.`);
   // The board first: if the remote says no, the repository is left as it was.
-  if (!tip && old) log.restore(old);
+  if (old && !same) move(from, log, old);
   else if (!tip && options.restore && log.deleted()) log.restore(log.deleted());
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
   write(changes);
-  say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving ? ' Teammates use the old place until they pull this change.' : ''}`);
+  say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving && !same ? ' Commit and push this now: until teammates pull it, the board is closed for them.' : ''}`);
   const next = [
     'Look at the changes and commit them. Teammates get the board when they pull, and the live updates start once it\'s committed.',
     `If this project has a formatter or linter, tell it to skip ${FOLDER}/. Otherwise it may fail, or reformat files that the next update puts back.`,
@@ -315,6 +332,21 @@ function init(options) {
     `Check with: ${TOOL} doctor`,
   ];
   say(`\nNext:\n${next.map((step, i) => `  ${i + 1}. ${step}`).join('\n')}`);
+}
+/** Copies the log to its new place, then takes it away from the old one. Anything written in between is copied too. */
+function move(from, to, tip) {
+  try {
+    for (let i = 0; i < 8; i += 1) {
+      to.restore(tip);
+      if (from.close(tip)) return;
+      tip = from.fetch() ?? tip;
+    }
+  } catch (error) {
+    if (from.remoteTip() && to.remoteTip() === tip) to.close(tip);
+    throw error;
+  }
+  to.close(to.remoteTip());
+  throw new BoardError('Agents kept writing to the board while it was being moved, so it stays where it was. Try again when they are done.');
 }
 const where = (remote) => (remote === '.' ? 'this computer' : remote);
 

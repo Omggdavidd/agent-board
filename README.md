@@ -81,7 +81,7 @@ It never touches your branches, your working files, your index or your commits. 
 git fetch origin refs/agent-board/log && git log FETCH_HEAD
 ```
 
-Sessions that may only push branches, such as Claude Code in the cloud, need `init --branch`, which keeps the log on a branch called `agent-board`.
+Sessions that may only push branches, such as Claude Code in the cloud, need `init --branch`, which keeps the log on a branch called `agent-board`. On a board that already exists, this moves it: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
 
 ## What it doesn't do
 

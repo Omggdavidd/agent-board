@@ -1,7 +1,7 @@
 // Small changes to someone's JSON file that leave the rest of it exactly as they laid it out. Printing the whole file
 // again would bury a three-line change under everything their formatter does differently.
 
-/** Where every value sits: { from, to, items: [{ key, from, to, value }] }. The text must already parse as JSON. */
+/** Where every value sits: { from, to, items: [{ key, from, to, value }] }. The text must already parse as JSON. Throws on a repeated key. */
 export function spans(text) {
   let at = text.startsWith('\ufeff') ? 1 : 0;
   const space = () => {
@@ -34,6 +34,8 @@ export function spans(text) {
           at += 1; // the colon
           space();
         }
+        // JSON.parse keeps the last of two equal keys. An edit to the other one would do nothing.
+        if (key !== null && items.some((item) => item.key === key)) throw new Error(`${JSON.stringify(key)} is in one object twice`);
         const inner = value();
         items.push({ key, from: start, to: at, value: inner });
       }

@@ -10,25 +10,32 @@ import { TOOL } from './text.mjs';
 
 export const FOLDER = '.agent-board';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+/** Does nothing in a shell. It tells our hooks from someone's own that happen to mention the board. */
+const MARK = ': agent-board';
+/** What runs. An untracked or ignored module here counts as a change too, because the others would import it. */
+const COMMITTED = [`${FOLDER}/*.mjs`, `${FOLDER}/board.json`];
 
 /**
  * What the apps run. It finds the tool from a subfolder, or from a worktree on a branch that doesn't have it yet, and
- * stays silent when it can't. Two checks come first. The id says this is the repository whose hooks were approved, not
- * one an agent happened to clone into it. And the files must be as committed: a sandboxed agent can edit them, and the
- * app would run that edit outside the sandbox at the next prompt.
+ * stays silent when it can't. It must be the repository whose hooks were approved, not one an agent cloned into it and
+ * then moved to: Claude Code names the project, and otherwise the outermost repository with this board's id wins, since
+ * anyone can copy an id. And every file must be as committed: a sandboxed agent can edit them, and the app would run
+ * that edit outside the sandbox at the next prompt.
  * Keep these words as they are: Codex asks people to approve a hook again whenever its command changes.
  */
 const command = (app, id) =>
   [
+    MARK,
     'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE',
-    'd="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0',
-    `[ -f "$d/${FOLDER}/board.mjs" ] || d="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"`,
+    `d="$(git -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel 2>/dev/null)" || exit 0`,
+    `[ -f "$d/${FOLDER}/board.mjs" ] || d="$(git -C "$d" worktree list --porcelain | sed -n '1s/^worktree //p')"`,
+    `p="$d"; q=; while p="$(git -C "$p/.." rev-parse --show-toplevel 2>/dev/null)" && [ "$p" != "$q" ]; do q="$p"; grep -qs '"id": "${id}"' "$p/${FOLDER}/board.json" && d="$p"; done`,
     `grep -qs '"id": "${id}"' "$d/${FOLDER}/board.json" || exit 0`,
-    `git -C "$d" cat-file -e HEAD:${FOLDER}/board.mjs 2>/dev/null && git -C "$d" diff --quiet HEAD -- ${FOLDER} 2>/dev/null || exit 0`,
+    `s="$(git -C "$d" status --porcelain --ignored --untracked-files=all -- ${COMMITTED.map((name) => `'${name}'`).join(' ')} 2>/dev/null)" && [ -z "$s" ] || exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
     `node "$d/${FOLDER}/board.mjs" hook --app ${app} || exit 0`,
   ].join('; ');
-const isOurs = (handler) => typeof handler?.command === 'string' && handler.command.includes(`${FOLDER}/board.mjs`);
+const isOurs = (handler) => typeof handler?.command === 'string' && handler.command.startsWith(`${MARK};`);
 const EVENTS = { SessionStart: 10, UserPromptSubmit: 10 };
 const HOOKS = [
   ['.claude/settings.json', 'claude'],
@@ -59,6 +66,7 @@ function readJson(root, file) {
   const text = readFileSync(full, 'utf8');
   try {
     const value = JSON.parse(text.replace(/^\ufeff/, '') || '{}');
+    if (text.trim()) spans(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object');
     const { hooks } = value;
     if (hooks !== undefined && (typeof hooks !== 'object' || hooks === null || Array.isArray(hooks))) throw new Error('"hooks" has an unexpected shape');
@@ -151,14 +159,16 @@ export function plan(root, settings) {
   };
   const target = ownFolder(root);
   const names = readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort();
+  const ours = written(target);
   for (const name of names) {
     const full = path.join(target, name);
     const text = readFileSync(path.join(HERE, name), 'utf8');
     const before = existsSync(full) ? readFileSync(full, 'utf8') : '';
+    if (lexists(full) && text !== before && !ours.includes(name)) throw new BoardError(`${FOLDER}/${name} is already there, and the board didn't put it there. Nothing was changed. Move or rename it, then try again.`);
     if (text !== before) changes.push({ file: `${FOLDER}/${name}`, full, text, how: before ? 'update' : 'new' });
   }
   // What an older version put here and this one no longer has.
-  for (const name of written(target)) {
+  for (const name of ours) {
     const full = path.join(target, name);
     if (!names.includes(name) && lexists(full)) changes.push({ file: `${FOLDER}/${name}`, full, text: null, how: 'delete' });
   }
@@ -227,8 +237,9 @@ export function removal(root) {
     }
   }
   const folder = ownFolder(root);
-  const names = new Set([...readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')), ...written(folder), 'board.json']);
-  for (const name of names) {
+  // Only what the installed copy says it wrote. A file with one of our names may be someone's own.
+  const ours = written(folder);
+  for (const name of ours.length ? [...ours, 'board.json'] : []) {
     const full = path.join(folder, name);
     if (lexists(full)) changes.push({ file: `${FOLDER}/${name}`, full, text: null });
   }
@@ -275,10 +286,8 @@ export function doctor(root, log, me, now, { id, remotes }) {
   }
   const gaps = reach(root, log);
   lines.push(...gaps.map((gap) => [false, gap]));
-  const same = log.git(['cat-file', '-e', `HEAD:${FOLDER}/board.mjs`], { allow: true }).ok && log.git(['diff', '--quiet', 'HEAD', '--', FOLDER], { allow: true }).ok;
-  if (!same) {
-    lines.push([false, `${FOLDER} has changes that aren't committed. The live updates stay off until it's as committed.`]);
-  }
+  const changed = log.git(['status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...COMMITTED], { allow: true });
+  if (!changed.ok || changed.out.trim()) lines.push([false, `${FOLDER} has changes that aren't committed. The live updates stay off until it's as committed.`]);
   if (log.remote === '.' && remotes.length) lines.push([false, `The board is on this computer only, so teammates can't see it. To share it: ${TOOL} init --remote ${remotes.includes('origin') ? 'origin' : remotes[0]}`]);
   const minutes = Math.round((log.now() - Date.now()) / 60_000);
   if (minutes) lines.push([false, `This computer's clock is ${Math.abs(minutes)} min ${minutes < 0 ? 'ahead of' : 'behind'} the git host's. The board goes by the host's.`]);

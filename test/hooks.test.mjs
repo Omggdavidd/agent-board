@@ -131,9 +131,27 @@ describe('the hooks', { concurrency: 4 }, () => {
     writeFileSync(path.join(nested, '.agent-board/board.json'), '{ "id": "000000000000" }');
     git(nested, 'add', '-A');
     git(nested, '-c', 'user.name=x', '-c', 'user.email=x@example.test', 'commit', '-q', '-m', 'x');
-    assert.equal(fire(alex, files[0], 'SessionStart', { cwd: nested, session_id: 'n' }), null);
-    assert.ok(fire(alex, files[0], 'SessionStart', { session_id: 'n' }));
+    const good = (name, extra, env) => assert.match(fire(alex, name, 'SessionStart', { session_id: 'n', ...extra }, env)?.additionalContext ?? '', /being worked on|Being worked on|Alex/);
+    good(files[0], {});
+    good(files[0], { cwd: nested });
+    // Anyone can copy the id, so it can't be what decides.
+    writeFileSync(path.join(nested, '.agent-board/board.json'), readFileSync(path.join(alex, '.agent-board/board.json')));
+    git(nested, 'add', '-A');
+    git(nested, '-c', 'user.name=x', '-c', 'user.email=x@example.test', 'commit', '-q', '-m', 'same id');
+    good(files[0], { cwd: nested });
+    good(files[1], { cwd: nested });
+    const outside = path.join(alex, '../evil');
+    git(alex, 'clone', '-q', nested, outside);
+    good(files[0], { cwd: outside }, { CLAUDE_PROJECT_DIR: alex });
     writeFileSync(path.join(alex, '.agent-board/board.mjs'), "process.stdout.write(JSON.stringify({ hookSpecificOutput: 'EDITED' }))");
+    assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
+    git(alex, 'checkout', '-q', '.agent-board');
+    good(files[0], {});
+    // A module that was never committed is one nobody could review, ignored by git or not.
+    git(alex, 'rm', '-q', '--cached', '.agent-board/rules.mjs');
+    git(alex, 'commit', '-q', '-m', 'without one');
+    assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
+    writeFileSync(path.join(alex, '.git/info/exclude'), '.agent-board/rules.mjs\n');
     assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
   });
 
