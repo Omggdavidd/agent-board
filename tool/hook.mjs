@@ -40,10 +40,12 @@ function answer(app, event, text) {
   return { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
 }
 
-/** Where the agent finds the board: in the first of these checkouts that has its folder, or else in this copy. */
+/** Where the agent finds the board: in the first of these checkouts that has it, or else in this copy. */
 function file(checkouts) {
-  const has = checkouts.find((root) => root && existsSync(path.join(root, '.agent-board')));
-  return has ? path.join(has, '.agent-board/board.mjs') : fileURLToPath(new URL('./board.mjs', import.meta.url));
+  const having = (name) => checkouts.find((root) => root && existsSync(path.join(root, name)));
+  // One whose file is gone still counts when no other has it: the person will want to know it's missing.
+  const root = having('.agent-board/board.mjs') ?? having('.agent-board');
+  return root ? path.join(root, '.agent-board/board.mjs') : fileURLToPath(new URL('./board.mjs', import.meta.url));
 }
 
 export function hook(open, { app, checkouts = [], input = readInput() }) {

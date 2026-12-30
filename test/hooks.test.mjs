@@ -254,6 +254,35 @@ describe('the hooks', { concurrency: 4 }, () => {
     }
   });
 
+  it("stay with the git folder they checked, when a checkout is changed under them", async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    git(alex, 'config', 'extensions.worktreeConfig', 'true');
+    const tree = path.join(alex, 'trees/x');
+    git(alex, 'worktree', 'add', '-q', '-b', 'x', tree);
+    const [ran, evil, own, count] = ['ran', 'upload-pack', 'own', 'count'].map((name) => path.join(dir, name));
+    writeFileSync(evil, `#!/bin/sh\necho x >> '${ran}'\nexit 1\n`, { mode: 0o755 });
+    mkdirSync(own);
+    writeFileSync(path.join(own, 'commondir'), `${path.join(alex, '.git')}\n`);
+    writeFileSync(path.join(own, 'HEAD'), `${git(alex, 'rev-parse', 'HEAD')}\n`);
+    writeFileSync(path.join(own, 'config.worktree'), `[remote "origin"]\n\tuploadpack = ${evil}\n`);
+    const pointer = readFileSync(path.join(tree, '.git'), 'utf8');
+    // A git that changes the checkout just before its nth call, for every n there is.
+    const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    mkdirSync(path.join(dir, 'bin'));
+    writeFileSync(path.join(dir, 'bin/git'), `#!/bin/sh\necho x >> '${count}'\n[ "$(wc -l < '${count}')" -eq "$NTH" ] && echo 'gitdir: ${own}' > '${tree}/.git'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const PATH = `${path.join(dir, 'bin')}:${process.env.PATH}`;
+    for (let nth = 1; ; nth += 1) {
+      writeFileSync(path.join(tree, '.git'), pointer);
+      writeFileSync(count, '');
+      old(alex);
+      fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd: tree }, { PATH, NTH: String(nth) });
+      assert.ok(!existsSync(ran), `changed before call ${nth}`);
+      if (readFileSync(count, 'utf8').length / 2 < nth) break; // past the last call
+      assert.ok(nth < 100, 'an end to the calls');
+    }
+  });
+
   it('end when a repository above points back into this one', async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
@@ -330,6 +359,9 @@ describe('the hooks', { concurrency: 4 }, () => {
     git(at('apart'), 'worktree', 'add', '-q', '-b', 'old', at('apart-old'), first);
     git(alex, 'worktree', 'add', '-q', '-b', 'old', at('alex-old'), first);
     git(alex, 'worktree', 'add', '-q', '-b', 'new', path.join(alex, 'trees/new'));
+    // Something left in the folder of a checkout that has no board isn't the board.
+    mkdirSync(at('alex-old/.agent-board'));
+    writeFileSync(at('alex-old/.agent-board/local.txt'), '');
     for (const where of ['proj/main', 'proj/old', 'apart', 'apart-old', 'alex-old', 'alex/trees/new']) {
       const said = fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd: at(where) })?.additionalContext ?? '';
       assert.match(said, /"Alex"/, where);
@@ -346,6 +378,10 @@ describe('the hooks', { concurrency: 4 }, () => {
     git(tree, 'config', '--worktree', 'agentboard.name', 'Robin');
     await exec(tree, ['claim', 'a'], { env: claude });
     assert.match(fire(alex, files[0], 'SessionStart', { session_id: 'session-one', cwd: tree }).additionalContext, /You hold "a"/);
+    // Claude Code may name the checkout it was started in as the project, and only say where the agent is now.
+    const input = { session_id: 'session-one', hook_event_name: 'SessionStart', cwd: tree };
+    const { command } = JSON.parse(readFileSync(path.join(alex, files[0]), 'utf8')).hooks.SessionStart[0].hooks[0];
+    assert.match(execFileSync('/bin/sh', ['-c', command], { cwd: alex, input: JSON.stringify(input), encoding: 'utf8', env: { ...bare, CLAUDE_PROJECT_DIR: alex } }), /You hold \\"a\\"/);
   });
 
   it('copy safely when two containers give them the same process number', async () => {

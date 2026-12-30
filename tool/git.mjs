@@ -30,9 +30,9 @@ const MAX_ENTRY = 64 * 1024; // far above what the board writes
 /** No git hook or file watcher of the repository's own: one that lives in its files would run what an agent wrote there. */
 const ALONE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
 
-/** `deadline` ends everything, however many git commands are left: a hook must not hold up a prompt. */
-export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, deadline = Infinity }) {
-  const env = quietEnv(cwd, timeout);
+/** `gitDir` is used as it is, whatever the folder's own .git says. `deadline` ends everything, however many git commands are left: a hook must not hold up a prompt. */
+export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeout = 30_000, deadline = Infinity }) {
+  const env = quietEnv(cwd, timeout, gitDir);
   const run = (args, { input, allow = false, late = false, ms = timeout, encoding = 'utf8' } = {}) => {
     const left = Math.min(ms, deadline - Date.now());
     if (left <= 0) throw new BoardError('git took too long.');
@@ -277,7 +277,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     contains,
     missing,
     deleted: () => deleted,
-    root: run(['rev-parse', '--show-toplevel']).out.trim(),
+    root: gitDir ? cwd : run(['rev-parse', '--show-toplevel']).out.trim(),
     remote,
     ref,
     fetch,
@@ -374,17 +374,18 @@ const alive = (pid) => {
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Git never stops to ask for a password here: nobody would see the question. English messages, so they can be read. */
-function quietEnv(cwd, timeout) {
+function quietEnv(cwd, timeout, gitDir) {
   // Without the last one, looking at the repository can hold its index for a moment, and a commit made just then fails.
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'false', LC_ALL: 'C', LANGUAGE: '', GIT_OPTIONAL_LOCKS: '0' };
   // A hook started by git carries these, and they would point us at the wrong repository or index.
   delete env.SSH_ASKPASS;
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[key];
+  if (gitDir) env.GIT_DIR = gitDir;
   const limits = `-oBatchMode=yes -oConnectTimeout=${Math.min(10, Math.max(1, Math.floor(timeout / 1000) - 1))}`;
   // Only ssh itself takes these. A script of someone's own stays as it is.
   if (/^(?:\S*\/)?ssh(?=\s|$)/.test(env.GIT_SSH_COMMAND ?? '')) env.GIT_SSH_COMMAND += ` ${limits}`;
   else if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
-    const own = spawnSync('git', ['config', '--get', 'core.sshCommand'], { cwd, encoding: 'utf8', windowsHide: true }).stdout?.trim();
+    const own = spawnSync('git', ['config', '--get', 'core.sshCommand'], { cwd, env, encoding: 'utf8', windowsHide: true }).stdout?.trim();
     // ssh gives up before we do. Otherwise it stays behind after git is stopped, still waiting for an answer.
     env.GIT_SSH_COMMAND = `${own || 'ssh'} ${limits}`;
   }

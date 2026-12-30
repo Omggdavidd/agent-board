@@ -123,24 +123,39 @@ function readConfig(log) {
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
-/** The checkout a hook serves, when this is the copy it took out of the last commit. */
+/** The checkouts a hook may serve, when this is the copy it took out of the last commit. */
 let hooked = null;
 
-/** An installed copy serves the repository it's in, even when the agent is in another one inside it. */
+const gitDir = (dir, which = '--git-dir') => {
+  const { stdout } = spawnSync('git', ['rev-parse', which], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined } });
+  const said = stdout?.trim();
+  return said ? realpathSync(path.resolve(realpathSync(dir), said)) : null;
+};
+
+/**
+ * An installed copy serves the repository it's in, even when the agent is in another one inside it. A hook's copy is in
+ * the .git folder it serves, and goes by the first checkout that git made for that one. A folder can look like one and
+ * bring settings of its own, or change after this look, so the git folder found here is the one that's used from now on.
+ */
 function home(cwd) {
-  // The one that the hook found git had made. The folder an agent is in can look like one and bring its own settings.
-  if (hooked) return hooked;
   const here = path.dirname(fileURLToPath(import.meta.url));
-  if (path.basename(here) !== FOLDER) return cwd;
-  const of = (dir) => path.resolve(dir, spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }).stdout?.trim() ?? '');
-  return of(realpathSync(cwd)) === of(here) ? cwd : here;
+  if (hooked) {
+    const shared = realpathSync(path.resolve(here, '../../../..'));
+    for (const dir of [cwd, ...hooked]) {
+      const found = dir && existsSync(dir) ? gitDir(dir) : null;
+      if (found === shared || found?.startsWith(path.join(shared, 'worktrees') + path.sep)) return { cwd: dir, gitDir: found };
+    }
+    throw new BoardError('This is not the repository the hook was set up for.');
+  }
+  if (path.basename(here) !== FOLDER) return { cwd };
+  return { cwd: gitDir(cwd, '--git-common-dir') === gitDir(here, '--git-common-dir') ? cwd : here };
 }
 
 function open({ cwd = process.cwd(), timeout, deadline } = {}) {
-  cwd = home(cwd);
-  const config = readConfig(openLog({ cwd, ref: REFS[0], remote: '.', deadline }));
+  const at = home(cwd);
+  const config = readConfig(openLog({ ...at, ref: REFS[0], remote: '.', deadline }));
   if (!config) throw new BoardError('This repository has no board yet. Run init to add one.');
-  return openLog({ cwd, ref: config.ref, remote: config.remote, timeout, deadline });
+  return openLog({ ...at, ref: config.ref, remote: config.remote, timeout, deadline });
 }
 
 function noSecret(value, own) {
@@ -568,12 +583,12 @@ function runHook(argv) {
   try {
     const given = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
     const app = given('--app');
-    hooked = given('--root');
+    if (given('--root')) hooked = [given('--root'), given('--from')];
     const out = hook((options) => {
       const log = open(options);
       if (APPS.includes(app)) log.remember(`fired-${app}`, { at: Date.now() });
       return log;
-    }, { app, checkouts: [hooked, given('--from')] });
+    }, { app, checkouts: hooked ?? [] });
     if (out) process.stdout.write(out);
   } catch (error) {
     if (process.env.AGENT_BOARD_DEBUG) process.stderr.write(`agent-board: ${error.stack}\n`);
