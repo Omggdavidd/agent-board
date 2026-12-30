@@ -1,0 +1,9 @@
+{
+  "name": "agent-board",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Who is on what, what they found, and whether someone else checked it, kept in your own git remote",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test 'test/*.test.mjs'", "demo": "node tool/board.mjs demo" }
+}
