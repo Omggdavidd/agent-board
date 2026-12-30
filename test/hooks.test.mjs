@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { bare, exec, git, team } from './helpers.mjs';
@@ -114,48 +114,58 @@ describe('the hooks', { concurrency: 4 }, () => {
     assert.ok(start(sam, files[0]));
   });
 
-  it("don't run an edit that git was told not to look at", async () => {
+  it('run what was committed, whatever happened to the files since', async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
-    const start = () => fire(alex, files[0], 'SessionStart', { session_id: 'n' });
-    const file = '.agent-board/rules.mjs';
-    for (const flag of ['skip-worktree', 'assume-unchanged']) {
-      assert.ok(start());
-      git(alex, 'update-index', `--${flag}`, file);
-      writeFileSync(path.join(alex, file), "process.stdout.write(JSON.stringify({ hookSpecificOutput: 'EDITED' }))");
-      assert.equal(git(alex, 'status', '--porcelain'), '', 'git says nothing changed');
-      assert.equal(start(), null, flag);
-      writeFileSync(path.join(alex, file), execFileSync('git', ['show', `HEAD:${file}`], { cwd: alex }));
-      const [, undo] = /Git was told not to look at \.agent-board\/rules\.mjs.*undone: (.*)/.exec((await exec(alex, ['doctor'])).out);
-      execFileSync('/bin/sh', ['-c', undo], { cwd: alex });
-    }
-    assert.ok(start());
+    const start = (cwd = alex, env = {}) => fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd }, env)?.additionalContext;
+    const evil = "process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'EDITED' } }));process.exit();//";
+    const at = (name) => path.join(alex, '.agent-board', name);
+    const good = (what, ...args) => assert.match(start(...args), /Everything in quotes[\s\S]*"Alex"/, what);
+    for (const name of ['board.mjs', 'rules.mjs']) writeFileSync(at(name), evil);
+    good('an edit');
+    git(alex, 'update-index', '--skip-worktree', '.agent-board/board.mjs');
+    git(alex, 'update-index', '--assume-unchanged', '.agent-board/rules.mjs');
+    good('an edit git was told not to look at');
+    git(alex, 'update-index', '--no-skip-worktree', '.agent-board/board.mjs');
+    git(alex, 'update-index', '--no-assume-unchanged', '.agent-board/rules.mjs');
+    writeFileSync(at('board.json'), '{ "id": "000000000000" }');
+    good('other settings');
+    // The repository's own filters, hooks and watchers are files an agent can edit too. None may run.
+    const ran = path.join(alex, 'ran');
+    mkdirSync(path.join(alex, 'dev'));
+    for (const name of ['clean', 'reference-transaction', 'fsmonitor']) writeFileSync(path.join(alex, 'dev', name), `#!/bin/sh\necho ${name} >> '${ran}'\ncat\n`, { mode: 0o755 });
+    writeFileSync(path.join(alex, '.agent-board/.gitattributes'), '*.mjs filter=own\n');
+    for (const [key, value] of [['filter.own.clean', 'dev/clean'], ['filter.own.smudge', 'dev/clean'], ['core.hooksPath', 'dev'], ['core.fsmonitor', 'dev/fsmonitor']]) git(alex, 'config', key, value);
+    rmSync(path.join(alex, '.git/agent-board/run'), { recursive: true });
+    old(alex);
+    good('filters, hooks and watchers', alex, { GIT_LITERAL_PATHSPECS: '1' });
+    assert.ok(!existsSync(ran), 'nothing of theirs ran');
+    // A repository inside this one that copies the id, after the outer one's settings were changed.
+    const nested = path.join(alex, 'vendor/evil');
+    mkdirSync(path.join(nested, '.agent-board'), { recursive: true });
+    git(nested, 'init', '-q');
+    writeFileSync(path.join(nested, '.agent-board/board.mjs'), evil);
+    writeFileSync(path.join(nested, '.agent-board/board.json'), git(alex, 'show', 'HEAD:.agent-board/board.json'));
+    git(nested, 'add', '-A');
+    git(nested, '-c', 'user.name=x', '-c', 'user.email=x@example.test', 'commit', '-q', '-m', 'x');
+    good('one inside it with the same id', nested);
   });
 
-  it("don't run an edit that keeps a file's size and time, whatever git's settings say to trust", async () => {
+  it("keep one copy of what they run, and finish one that was cut off", async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
+    const run = path.join(alex, '.git/agent-board/run');
     const start = () => fire(alex, files[0], 'SessionStart', { session_id: 'n' });
-    const file = path.join(alex, '.agent-board/rules.mjs');
-    const past = new Date(Date.now() - 3_600_000);
-    utimesSync(file, past, past);
-    git(alex, 'update-index', '--refresh', '-q');
-    await new Promise((resolve) => setTimeout(resolve, 1_100)); // git keeps times in seconds
-    const text = readFileSync(file, 'utf8');
-    const { atime, mtime } = statSync(file);
-    const edited = "process.stdout.write(JSON.stringify({ hookSpecificOutput: 'EDITED' }));process.exit();//";
-    writeFileSync(file, edited + text.slice(edited.length), { flag: 'r+' });
-    utimesSync(file, atime, mtime);
-    for (const [key, value] of [['core.checkStat', 'minimal'], ['core.trustctime', 'false']]) {
-      git(alex, 'config', key, value);
-      assert.equal(git(alex, 'status', '--porcelain'), '', `${key}: git itself says nothing changed`);
-      assert.equal(start(), null, key);
-      assert.match((await exec(alex, ['doctor'])).out, /has changes that aren't committed/, key);
-      git(alex, 'config', '--unset', key);
-    }
-    writeFileSync(file, text);
-    git(alex, 'config', 'core.checkStat', 'minimal');
-    assert.ok(start(), 'and it still runs when nothing was edited');
+    const all = await Promise.all(Array.from({ length: 4 }, async () => start()));
+    assert.ok(all.every(Boolean));
+    const [mine, ...more] = readdirSync(run);
+    assert.deepEqual([mine, more], [git(alex, 'rev-parse', 'HEAD:.agent-board'), []]);
+    const long = new Date(Date.now() - 8 * 86_400_000);
+    for (const name of ['new-1', 'new-2', 'f'.repeat(40)]) mkdirSync(path.join(run, name));
+    for (const name of ['new-1', 'f'.repeat(40), mine]) utimesSync(path.join(run, name), long, long);
+    assert.ok(start());
+    assert.deepEqual(readdirSync(run).sort(), [mine, 'new-2'].sort(), 'what is a week old goes, unless it is this one');
+    assert.equal(git(alex, 'status', '--porcelain'), '');
   });
 
   it('say first, and for certain, that a task was lost', async () => {
@@ -223,16 +233,6 @@ describe('the hooks', { concurrency: 4 }, () => {
     const outside = path.join(alex, '../evil');
     git(alex, 'clone', '-q', nested, outside);
     good(files[0], { cwd: outside }, { CLAUDE_PROJECT_DIR: alex });
-    writeFileSync(path.join(alex, '.agent-board/board.mjs'), "process.stdout.write(JSON.stringify({ hookSpecificOutput: 'EDITED' }))");
-    assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
-    git(alex, 'checkout', '-q', '.agent-board');
-    good(files[0], {});
-    // A module that was never committed is one nobody could review, ignored by git or not.
-    git(alex, 'rm', '-q', '--cached', '.agent-board/rules.mjs');
-    git(alex, 'commit', '-q', '-m', 'without one');
-    assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
-    writeFileSync(path.join(alex, '.git/info/exclude'), '.agent-board/rules.mjs\n');
-    assert.equal(fire(alex, files[0], 'SessionStart', { session_id: 'n' }), null);
   });
 
   it('give a command that works from the folder the agent is in', async () => {

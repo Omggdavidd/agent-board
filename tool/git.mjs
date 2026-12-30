@@ -27,13 +27,16 @@ const STUCK = 6; // tries in a row with nobody else getting in: then it isn't a 
 const MINUTES = 60_000;
 const MAX_ENTRY = 64 * 1024; // far above what the board writes
 
+/** No git hook or file watcher of the repository's own: one that lives in its files would run what an agent wrote there. */
+const ALONE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
 /** `deadline` ends everything, however many git commands are left: a hook must not hold up a prompt. */
 export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, deadline = Infinity }) {
   const env = quietEnv(cwd, timeout);
   const run = (args, { input, allow = false, late = false, ms = timeout, encoding = 'utf8' } = {}) => {
     const left = Math.min(ms, deadline - Date.now());
     if (left <= 0) throw new BoardError('git took too long.');
-    const done = spawnSync('git', args, { cwd, input, encoding, timeout: left, maxBuffer: 1 << 29, env, windowsHide: true });
+    const done = spawnSync('git', [...ALONE, ...args], { cwd, input, encoding, timeout: left, maxBuffer: 1 << 29, env, windowsHide: true });
     if (done.error?.code === 'ENOENT') throw new BoardError('git is not installed.');
     if (done.error?.code === 'ETIMEDOUT' && late) return { ok: false, out: '', err: `git took longer than ${Math.round(ms / 1000)} s.` };
     if (done.error?.code === 'ETIMEDOUT') throw new BoardError(`git took longer than ${Math.round(ms / 1000)} s.`);
@@ -167,7 +170,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
    * after the board moved away would start it again in the old place.
    */
   const push = (commit, expect) =>
-    run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', ...(expect === undefined ? [] : [`--force-with-lease=${ref}:${expect}`]), remote, `${commit}:${ref}`], { allow: true, late: true });
+    run(['push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', ...(expect === undefined ? [] : [`--force-with-lease=${ref}:${expect}`]), remote, `${commit}:${ref}`], { allow: true, late: true });
 
   /** Whether git pushes somewhere other than where it reads, as with a fork. */
   function elsewhere() {
@@ -194,7 +197,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
    * it's gone from the old place, nobody can be told there that a task is theirs. False when it had moved on.
    */
   function close(tip) {
-    const gone = run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', `--force-with-lease=${ref}:${tip}`, remote, `:${ref}`], { allow: true, late: true });
+    const gone = run(['push', '--porcelain', '--no-verify', `--force-with-lease=${ref}:${tip}`, remote, `:${ref}`], { allow: true, late: true });
     const there = remoteTip();
     if (!there) return true;
     if (there !== tip) return false;
@@ -280,7 +283,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     fetch,
     /** Whether this computer may write to the board, asked without writing: { ok, why }. */
     canPush(tip) {
-      const tried = run(['-c', 'core.hooksPath=/dev/null', 'push', '--dry-run', '--porcelain', '--no-verify', '--no-signed', '--recurse-submodules=no', remote, `${tip}:${ref}`], { allow: true, late: true });
+      const tried = run(['push', '--dry-run', '--porcelain', '--no-verify', '--no-signed', '--recurse-submodules=no', remote, `${tip}:${ref}`], { allow: true, late: true });
       return tried.ok || LOST_RACE.test(`${tried.out}\n${tried.err}`) ? { ok: true } : { ok: false, why: reason(`${tried.out}\n${tried.err}`) };
     },
     read,

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -102,9 +102,10 @@ const say = (line = '') => process.stdout.write(`${line}\n`);
 
 function readConfig(log) {
   const { root } = log;
+  // A hook goes by what was committed, its settings too. They came out of the commit beside this file.
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'board.json');
   const own = path.join(root, FOLDER, 'board.json');
-  const from = existsSync(own) ? own : existsSync(file) ? file : null;
+  const from = !hooked && existsSync(own) ? own : existsSync(file) ? file : null;
   if (!from) return null;
   let value;
   try {
@@ -122,10 +123,13 @@ function readConfig(log) {
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
+/** The repository a hook serves, when this is the copy it took out of the last commit. */
+let hooked = null;
+
 /** An installed copy serves the repository it's in, even when the agent is in another one inside it. */
 function home(cwd) {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  if (path.basename(here) !== FOLDER) return cwd;
+  const here = hooked ?? path.dirname(fileURLToPath(import.meta.url));
+  if (!hooked && path.basename(here) !== FOLDER) return cwd;
   const of = (dir) => spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }).stdout?.trim();
   return of(cwd) === of(here) ? cwd : here;
 }
@@ -558,14 +562,28 @@ function join(ctx, _args, { name }) {
   say(status(board, log.now()));
 }
 
+/** Copies from older commits, and any that an app stopped halfway. This one, and any used this week, stay. */
+function sweep(folder) {
+  const used = new Date();
+  const mine = path.basename(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
+  if (path.basename(folder) !== 'run' || path.basename(path.dirname(folder)) !== 'agent-board') return;
+  for (const name of readdirSync(folder)) {
+    const full = path.join(folder, name);
+    if (name === mine) utimesSync(full, used, used);
+    else if (used - statSync(full).mtime > 7 * 86_400_000) rmSync(full, { recursive: true, force: true });
+  }
+}
+
 function runHook(argv) {
   try {
     const app = argv[argv.indexOf('--app') + 1];
+    if (argv.includes('--root')) hooked = argv[argv.indexOf('--root') + 1];
+    if (hooked) sweep(path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))));
     const out = hook((options) => {
       const log = open(options);
       if (APPS.includes(app)) log.remember(`fired-${app}`, { at: Date.now() });
       return log;
-    }, { app });
+    }, { app, root: hooked });
     if (out) process.stdout.write(out);
   } catch (error) {
     if (process.env.AGENT_BOARD_DEBUG) process.stderr.write(`agent-board: ${error.stack}\n`);

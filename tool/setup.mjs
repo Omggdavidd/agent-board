@@ -7,7 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardError } from './git.mjs';
 import { append, child, drop, spans } from './jsonedit.mjs';
-import { clean } from './rules.mjs';
 import { TOOL } from './text.mjs';
 
 export const FOLDER = '.agent-board';
@@ -16,40 +15,35 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OFF = 'agentboard.off';
 /** Does nothing in a shell. It tells our hooks from someone's own that happen to mention the board. */
 const MARK = ': agent-board';
-/** What runs. An untracked or ignored module here counts as a change too, because the others would import it. */
-const COMMITTED = [`${FOLDER}/*.mjs`, `${FOLDER}/board.json`];
 /**
- * Settings that make git look at a file again when anything about it moved. Some people have it trust the size and the
- * time alone, and an edit can keep both. Nobody can put back the time a file was last touched, which this brings in.
- */
-const LOOK = ['-c', 'core.checkStat=default', '-c', 'core.trustctime=true', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
-const PATHS = COMMITTED.map((name) => `'${name}'`).join(' ');
-
-/**
- * What the apps run. It finds the tool from a subfolder, or from a worktree on a branch that doesn't have it yet, and
- * stays silent when it can't. It must be the repository whose hooks were approved, not one an agent cloned into it and
- * then moved to: Claude Code names the project, and otherwise the outermost repository with this board's id wins, since
- * anyone can copy an id. And every file must be as committed here: a sandboxed agent can edit them, and the app would run
- * that edit outside the sandbox at the next prompt. Git can be told not to look at a file, so that counts as an edit too.
- * This stops an edit nobody committed. It doesn't stop a commit: whoever may commit here, or gets someone to check out
- * their branch, decides what runs, as with every other hook a repository brings.
- * Nothing here may take a lock: this runs while other sessions commit.
+ * What the apps run. A sandboxed agent can edit the files in the repository, and an app runs its hooks outside that
+ * sandbox. So nothing in the working files is run, or asked what to run: this takes the board out of the last commit,
+ * into this clone's own folder in .git, and runs that. An edit nobody committed then changes nothing, whatever it keeps
+ * hidden from git. A commit does: whoever may commit here, or gets someone to check out their branch, decides what runs,
+ * as with every other hook a repository brings.
+ * It works from a subfolder, and from a worktree on a branch that doesn't have the board yet. It must be the repository
+ * whose hooks were approved, not one an agent cloned into it and then moved to: Claude Code names the project, and the
+ * outermost repository that committed this board's id wins, since anyone can copy an id.
+ * Nothing here may take git's lock: this runs while other sessions commit.
  * Keep these words as they are: Codex asks people to approve a hook again whenever its command changes.
  */
 const command = (app, id) =>
   [
     MARK,
-    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE',
+    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY',
     'export GIT_OPTIONAL_LOCKS=0',
-    `d="$(git -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel 2>/dev/null)" || exit 0`,
-    `[ -f "$d/${FOLDER}/board.mjs" ] || d="$(git -C "$d" worktree list --porcelain | sed -n '1s/^worktree //p')"`,
-    `p="$d"; q=; while p="$(git -C "$p/.." rev-parse --show-toplevel 2>/dev/null)" && [ "$p" != "$q" ]; do q="$p"; grep -qs '"id": "${id}"' "$p/${FOLDER}/board.json" && d="$p"; done`,
-    `grep -qs '"id": "${id}"' "$d/${FOLDER}/board.json" || exit 0`,
+    `has() { git -C "$1" cat-file blob HEAD:${FOLDER}/board.json 2>/dev/null | grep -q '"id": "${id}"'; }`,
+    `p="$(git -C "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" rev-parse --show-toplevel 2>/dev/null)" || exit 0`,
+    'd=',
+    'q=',
+    `while [ -n "$p" ] && [ "$p" != "$q" ]; do q="$p"; if has "$p"; then d="$p"; else m="$(git -C "$p" worktree list --porcelain | sed -n '1s/^worktree //p')"; has "$m" && d="$m"; fi; p="$(git -C "$p/.." rev-parse --show-toplevel 2>/dev/null)"; done`,
+    '[ -n "$d" ] || exit 0',
     `[ "$(git -C "$d" config --type=bool --get ${OFF} 2>/dev/null)" = true ] && exit 0`,
-    `s="$(git -C "$d" ${LOOK.join(' ')} status --porcelain --ignored --untracked-files=all -- ${PATHS} 2>/dev/null)" && [ -z "$s" ] || exit 0`,
-    `s="$(git -C "$d" ls-files -v -- ${PATHS} 2>/dev/null)" && ! printf '%s\\n' "$s" | grep -qv '^H ' || exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
-    `node "$d/${FOLDER}/board.mjs" hook --app ${app} || exit 0`,
+    `t="$(git -C "$d" rev-parse --verify --quiet HEAD:${FOLDER})" && c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir)/agent-board/run" || exit 0`,
+    // Under another name until it's whole: two sessions may do this at once, and an app may stop one halfway.
+    `[ -d "$c/$t" ] || { n="$c/new-$$"; mkdir -p "$n/${FOLDER}" && git -C "$d" -c core.attributesFile=/dev/null archive --format=tar "$t" | tar -xf - -C "$n/${FOLDER}" && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; }`,
+    `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$d" || exit 0`,
   ].join('; ');
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));
 
@@ -352,10 +346,10 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
   }
   const gaps = reach(root, log, apps);
   lines.push(...gaps.map((gap) => [false, gap]));
-  const changed = log.git([...LOOK, 'status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...COMMITTED], { allow: true });
-  if (!changed.ok || changed.out.trim()) lines.push([false, `${FOLDER} has changes that aren't committed. The live updates stay off until it's as committed.`]);
-  const hidden = log.git(['ls-files', '-v', '--', ...COMMITTED], { allow: true }).out.split('\n').filter((line) => line && !line.startsWith('H '));
-  if (hidden.length) lines.push([false, `Git was told not to look at ${hidden.map((line) => clean(line.slice(2), 80)).join(', ')}, so an edit there wouldn't show. The live updates stay off until that's undone: ${['skip-worktree', 'assume-unchanged'].map((flag) => `git ls-files -z ${FOLDER} | xargs -0 git update-index --no-${flag}`).join(' && ')}`]);
+  const changed = log.git(['status', '--porcelain', '--', FOLDER], { allow: true });
+  const committed = log.git(['cat-file', '-e', `HEAD:${FOLDER}/board.mjs`], { allow: true }).ok;
+  if (!committed) lines.push([false, `${FOLDER} isn't committed yet. The live updates start once it is.`]);
+  else if (!changed.ok || changed.out.trim()) lines.push([false, `${FOLDER} has changes that aren't committed. The live updates run the last commit until they are.`]);
   if (log.remote === '.' && remotes.length) lines.push([false, `The board is on this computer only, so teammates can't see it. To share it: ${TOOL} init --remote ${remotes.includes('origin') ? 'origin' : remotes[0]}`]);
   const minutes = Math.round((log.now() - Date.now()) / 60_000);
   if (minutes) lines.push([false, `This computer's clock is ${Math.abs(minutes)} min ${minutes < 0 ? 'ahead of' : 'behind'} the git host's. The board goes by the host's.`]);
