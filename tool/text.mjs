@@ -74,15 +74,15 @@ export function show(board, task, now) {
   const out = [line(t, now)];
   for (const n of t.notes) {
     const parts = [n.text && `did: ${indent(n.text)}`, n.tried && `tried: ${indent(n.tried)}`, n.next && `next: ${indent(n.next)}`, n.need && `asked for: ${indent(n.need)}`].filter(Boolean);
-    out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${one(n.where)}` : ''}\n    ${parts.join('\n    ')}`);
+    out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${quote(n.where)}` : ''}\n    ${parts.join('\n    ')}`);
   }
   if (t.result) {
-    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${one(t.result.where)}` : ''}\n    ${indent(t.result.text)}\n    proof: ${indent(t.result.proof)}`);
+    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n    ${indent(t.result.text)}\n    proof: ${indent(t.result.proof)}`);
   }
   if (t.sentBack) out.push(`  Sent back by ${typed(t.sentBack.who)}, ${ago(now - t.sentBack.at)} ago\n    ${indent(t.sentBack.why)}`);
   if (t.check) {
     const moved = t.check.where && t.result.where && commitOf(t.check.where) !== commitOf(t.result.where);
-    out.push(`  Checked by ${typed(t.check.who)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${one(t.check.where)}` : ''}${moved ? ' (not the commit the result named)' : ''}\n    ${indent(t.check.checked)}`);
+    out.push(`  Checked by ${typed(t.check.who)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}${moved ? ' (not the commit the result named)' : ''}\n    ${indent(t.check.checked)}`);
   }
   if (t.state === 'to-check') out.push(`  If you check it, run it yourself first. Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
@@ -94,7 +94,7 @@ export function show(board, task, now) {
 export const commitOf = (where) => where.split('@').at(-1);
 
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
-export const finding = (f) => `${quote(f.name)} (${STATE[f.state]}, ${typed(f.who)}): ${quote(f.text, 400)}`;
+export const finding = (f, max = 400) => `${quote(f.name)} (${STATE[f.state]}, ${typed(f.who)}): ${quote(f.text, max)}`;
 
 /**
  * One change, short enough to sit in a prompt. A name can hold spaces and a task's name can hold words, so both are in
@@ -176,7 +176,7 @@ export function brief(board, me, now, note = '') {
   add('Being worked on by others', others(g.working), 8);
   add('Open', g.open, 8);
   const found = [...board.findings.values()].reverse();
-  if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f).slice(0, 220)}`));
+  if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f, 140)}`));
   if (lines.length === 0) lines.push('Nothing is on the board.');
   const how = `Before starting work: ${TOOL} claim <task-name>. If it's refused, someone has it. How it works: ${TOOL} help`;
   return [FRAME, note, ...fit(lines, 2600), how].filter(Boolean).join('\n');
@@ -217,7 +217,7 @@ export function update(board, me, from, now, { note = '', reminded = [] } = {}) 
  */
 export function pointer({ first, count, lost, waiting, note }) {
   const lines = [];
-  if (first) lines.push(`This repository has an agent board. Before starting work, look at it: ${TOOL} status`);
+  if (first) lines.push(`This repository has an agent board. Before starting work, read it: ${TOOL} unread`);
   if (count) lines.push(`Others wrote ${count} new ${count === 1 ? 'entry' : 'entries'} on the agent board. To read ${count === 1 ? 'it' : 'them'}: ${TOOL} unread`);
   if (lost) lines.push('Someone took over a task you held. Read that before you go on.');
   if (waiting) lines.push(`A task you hold has gone without a note for a while. To see which: ${TOOL} status`);

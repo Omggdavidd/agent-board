@@ -25,7 +25,7 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     const tool = { hookEventName: 'PostToolUse', hook_event_name: 'post_tool_use', sessionId: 'g1', cwd: sam };
     // Antigravity runs its hooks from the folder that holds hooks.json.
     const told = (value) => value.injectSteps[0].systemMessage.systemMessage;
-    assert.match(told(run(path.join(sam, '.agents'), agy, call)), /^This repository has an agent board\. .*board\.mjs status$/);
+    assert.match(told(run(path.join(sam, '.agents'), agy, call)), /^This repository has an agent board\. .*board\.mjs unread$/);
     assert.match(run(sam, copilot, { sessionId: 'p1', cwd: sam, source: 'new' }).additionalContext, /Alex\/Claude/);
     assert.equal(run(sam, agy, { ...call, invocationNum: 1 }), null);
     const said = run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' });
@@ -38,7 +38,15 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.match(news, /^Others wrote 1 new entry on the agent board\. To read it: node \S+ unread$/);
     assert.equal(run(sam, agy, { ...call, invocationNum: 3 }), null, 'said once');
     const env = { ANTIGRAVITY_AGENT: '1', ANTIGRAVITY_CONVERSATION_ID: 'c1' };
-    assert.match((await exec(sam, ['unread'], { env })).out, /"Alex\/Claude#\w+" is stuck on "a": "need the key"/);
+    await exec(alex, ['finding', 'f', 'the key is in 1Password'], { env: claude });
+    const first = (await exec(sam, ['unread'], { env })).out;
+    assert.match(first, /first look[\s\S]*"Alex\/Claude#\w+" is stuck: "need the key"[\s\S]*"f" \(not checked yet, "Alex\/Claude#\w+"\): "the key is in 1Password"/, 'nothing counts as read before the command showed it');
+    old(sam);
+    assert.equal(run(sam, agy, { ...call, invocationNum: 4 }), null, 'the command brought more than was announced, so that is no news any more');
+    await exec(alex, ['say', 'a', 'found it'], { env: claude });
+    old(sam);
+    assert.match(told(run(sam, agy, { ...call, invocationNum: 5 })), /^Others wrote 1 new entry/);
+    assert.match((await exec(sam, ['unread'], { env })).out, /^- "Alex\/Claude#\w+" wrote on "a": "found it"$/);
     assert.equal((await exec(sam, ['unread'], { env })).out, 'Nothing new.');
     assert.match(run(sam, grok, { ...tool, hook_event_name: 'PostToolUse' }).hookSpecificOutput.additionalContext, /is stuck on "a"/);
   });

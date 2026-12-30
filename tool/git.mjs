@@ -377,10 +377,13 @@ function quietEnv(cwd, timeout) {
   // A hook started by git carries these, and they would point us at the wrong repository or index.
   delete env.SSH_ASKPASS;
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[key];
-  if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
+  const limits = `-oBatchMode=yes -oConnectTimeout=${Math.min(10, Math.max(1, Math.floor(timeout / 1000) - 1))}`;
+  // Only ssh itself takes these. A script of someone's own stays as it is.
+  if (/^(?:\S*\/)?ssh(?=\s|$)/.test(env.GIT_SSH_COMMAND ?? '')) env.GIT_SSH_COMMAND += ` ${limits}`;
+  else if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
     const own = spawnSync('git', ['config', '--get', 'core.sshCommand'], { cwd, encoding: 'utf8', windowsHide: true }).stdout?.trim();
     // ssh gives up before we do. Otherwise it stays behind after git is stopped, still waiting for an answer.
-    env.GIT_SSH_COMMAND = `${own || 'ssh'} -oBatchMode=yes -oConnectTimeout=${Math.min(10, Math.max(1, Math.floor(timeout / 1000) - 1))}`;
+    env.GIT_SSH_COMMAND = `${own || 'ssh'} ${limits}`;
   }
   return env;
 }

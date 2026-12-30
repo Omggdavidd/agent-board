@@ -135,7 +135,7 @@ export function twoAccounts(board) {
 /** What the accounts show that the names hide. */
 export function doubts(board) {
   const out = twoAccounts(board).map(({ person, logins }) => `Entries by "${person}" came from ${logins.length} GitHub accounts: ${logins.map((l) => `@${l}`).join(', ')}.`);
-  for (const task of board.tasks.values()) if (sameAccount(task)) out.push(`${task.id}: ${label(task.result.who)} and ${label(task.check.who)} are different names, but one GitHub account, @${task.check.who.login}, pushed both the work and the check.`);
+  for (const task of board.tasks.values()) if (sameAccount(task)) out.push(`"${task.id}": "${label(task.result.who)}" and "${label(task.check.who)}" are different names, but one GitHub account, @${task.check.who.login}, pushed both the work and the check.`);
   return out;
 }
 

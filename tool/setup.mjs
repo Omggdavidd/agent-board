@@ -349,7 +349,7 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
   const changed = log.git(['status', '--porcelain', '--ignored', '--untracked-files=all', '--', ...COMMITTED], { allow: true });
   if (!changed.ok || changed.out.trim()) lines.push([false, `${FOLDER} has changes that aren't committed. The live updates stay off until it's as committed.`]);
   const hidden = log.git(['ls-files', '-v', '--', ...COMMITTED], { allow: true }).out.split('\n').filter((line) => line && !line.startsWith('H '));
-  if (hidden.length) lines.push([false, `Git was told not to look at ${hidden.map((line) => line.slice(2)).join(', ')}, so an edit there wouldn't show. The live updates stay off until that's undone: git update-index --no-skip-worktree --no-assume-unchanged <file>`]);
+  if (hidden.length) lines.push([false, `Git was told not to look at ${hidden.map((line) => line.slice(2)).join(', ')}, so an edit there wouldn't show. The live updates stay off until that's undone: ${hidden.map((line) => `git update-index --no-skip-worktree ${line.slice(2)} && git update-index --no-assume-unchanged ${line.slice(2)}`).join(' && ')}`]);
   if (log.remote === '.' && remotes.length) lines.push([false, `The board is on this computer only, so teammates can't see it. To share it: ${TOOL} init --remote ${remotes.includes('origin') ? 'origin' : remotes[0]}`]);
   const minutes = Math.round((log.now() - Date.now()) / 60_000);
   if (minutes) lines.push([false, `This computer's clock is ${Math.abs(minutes)} min ${minutes < 0 ? 'ahead of' : 'behind'} the git host's. The board goes by the host's.`]);

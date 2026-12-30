@@ -34,7 +34,7 @@ describe('claiming', () => {
   it('gives a task to the first and tells the second who has it', () => {
     const b = board();
     b.act(0, alex, 'claim', 'api/limits');
-    b.refuse(/Alex\/Claude already has api\/limits \(12 min/, 12, sam, 'claim', 'api/limits');
+    b.refuse(/"Alex\/Claude" already has api\/limits \(12 min/, 12, sam, 'claim', 'api/limits');
     assert.equal(b.at('api/limits', 12).holder.person, 'Alex');
   });
 
@@ -49,7 +49,7 @@ describe('claiming', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
     b.refuse(/same person, in another session/, 1, alexCodex, 'claim', 'a');
-    b.refuse(/Alex\/Claude already has a \(/, 1, sam, 'claim', 'a', { take: true });
+    b.refuse(/"Alex\/Claude" already has a \(/, 1, sam, 'claim', 'a', { take: true });
     b.act(2, alexCodex, 'claim', 'a', { take: true });
     assert.equal(b.at('a', 2).holder.agent, 'Codex');
     assert.equal(b.at('a', 2).tries, 0);
@@ -82,7 +82,7 @@ describe('claiming', () => {
     b.act(5, alex, 'done', 'a', PROOF);
     b.refuse(/waits for a check/, 6, sam, 'claim', 'a');
     b.act(7, sam, 'confirm', 'a', { checked: 'ran it' });
-    b.refuse(/is done \(Alex\/Claude\)/, 8, sam, 'claim', 'a');
+    b.refuse(/is done \("Alex\/Claude"\)/, 8, sam, 'claim', 'a');
   });
 });
 
@@ -160,7 +160,7 @@ describe('done needs someone else to check it', () => {
   it('waits for a check, and the one who did it cannot be the one who checks', () => {
     const b = finished();
     assert.equal(b.at('a', 5).state, 'to-check');
-    b.refuse(/Alex\/Claude did it, so an agent or person other than them/, 6, alex, 'confirm', 'a', { checked: 'looks good' });
+    b.refuse(/"Alex\/Claude" did it, so an agent or person other than them/, 6, alex, 'confirm', 'a', { checked: 'looks good' });
     b.refuse(/what you checked/, 6, sam, 'confirm', 'a', {});
     b.act(6, sam, 'confirm', 'a', { checked: 'ran npm test: 41 passed' });
     assert.equal(b.at('a', 6).state, 'done');
@@ -222,10 +222,10 @@ describe('only the holder acts for a task', () => {
   it('refuses notes, help, release and done from anyone else', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
-    b.refuse(/Alex\/Claude has it/, 1, sam, 'note', 'a', { text: 'x' });
-    b.refuse(/Alex\/Claude has it/, 1, sam, 'stuck', 'a', { text: 'x' });
-    b.refuse(/Alex\/Claude has it/, 1, sam, 'release', 'a', { tried: 'x', next: 'y' });
-    b.refuse(/Alex\/Claude has it/, 1, sam, 'done', 'a', PROOF);
+    b.refuse(/"Alex\/Claude" has it/, 1, sam, 'note', 'a', { text: 'x' });
+    b.refuse(/"Alex\/Claude" has it/, 1, sam, 'stuck', 'a', { text: 'x' });
+    b.refuse(/"Alex\/Claude" has it/, 1, sam, 'release', 'a', { tried: 'x', next: 'y' });
+    b.refuse(/"Alex\/Claude" has it/, 1, sam, 'done', 'a', PROOF);
     b.act(1, sam, 'say', 'a', { text: 'the key is in the wiki' });
     assert.equal(b.at('a', 1).talk[0].text, 'the key is in the wiki');
   });
@@ -310,7 +310,7 @@ describe('a log someone wrote by hand', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
     b.log.push({ id: 'x', raw: { v: 2, type: 'claim', at: T0, who: sam, task: 'b' } });
-    b.refuse(/Sam\/Codex uses a newer version.*settings skip=x/, 1, sam, 'claim', 'c');
+    b.refuse(/"Sam\/Codex" uses a newer version.*settings skip=x/, 1, sam, 'claim', 'c');
     assert.equal(b.at('a', 1).holder.person, 'Alex');
     b.act(2, human, 'settings', undefined, { settings: { skip: 'zz' } });
     b.refuse(/newer version/, 3, sam, 'claim', 'c');

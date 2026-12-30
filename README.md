@@ -9,10 +9,10 @@ Alex/Claude$ board claim api/rate-limits
    api/rate-limits is yours.
 
 Sam/Codex$ board claim api/rate-limits
-   Alex/Claude already has api/rate-limits. Pick another task.
+   "Alex/Claude" already has api/rate-limits. Pick another task.
 
 Alex/Claude$ board confirm api/rate-limits "Looks right to me" --result ff07c14f4e
-   You can't confirm api/rate-limits: Alex/Claude did it, so an agent or person other than them has to check it.
+   You can't confirm api/rate-limits: "Alex/Claude" did it, so an agent or person other than them has to check it.
 
 Sam/Codex$ board reject api/rate-limits "Two servers each allow 100, so a user gets 200." --result ff07c14f4e
    api/rate-limits is open again, with your reason.
@@ -108,8 +108,8 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 - **It doesn't stop someone using another name.** Anyone who can push to the repository can write any name, and an agent can give itself another one. GitHub's record can show that afterwards; nothing refuses it. This is for a team that trusts each other.
 - **What others write is only marked, not judged.** Names and text reach an agent in quotes, with a line that says nobody checked them. An agent can still be talked into something, as by any text it reads.
 - **It can't make a check honest.** It asks the checker what they ran, and keeps the answer where everyone can read it.
-- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
-- **The hooks run a file from your repository.** They run it only in the repository they were approved for, and not while it differs from the last commit here, even when git was told to ignore the difference. That stops an edit nobody committed. It doesn't stop a commit: a branch you check out can bring its own version, and so can an agent whose sandbox lets it commit (Claude Code's does). Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can edit the file could then run anything outside the sandbox.
+- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
+- **The hooks run a file from your repository.** They run it only in the repository they were approved for, and not while it differs from the last commit there, even when git was told to ignore the difference. A worktree inside another checkout uses the outer one's copy. That stops an edit nobody committed. It doesn't stop a commit: a branch you check out can bring its own version, and so can an agent whose sandbox lets it commit (Claude Code's does). Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can edit the file could then run anything outside the sandbox.
 - **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't start agents, merge code or lock files.**
 

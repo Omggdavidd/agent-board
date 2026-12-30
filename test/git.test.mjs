@@ -288,7 +288,7 @@ describe('writing at the same time', () => {
     assert.equal(won.length, 1, said.join('\n'));
     const board = log(clones[0]).read(log(clones[0]).fetch());
     const winner = board.tasks.get('the-task').holder.person;
-    for (const line of said) if (line !== 'got it') assert.match(line, new RegExp(`^Refused: ${winner} already has the-task`));
+    for (const line of said) if (line !== 'got it') assert.match(line, new RegExp(`^Refused: "${winner}" already has the-task`));
   });
 
   it('loses nothing when eight write different things, even on an empty board or in one clone', async () => {

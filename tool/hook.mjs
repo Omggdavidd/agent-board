@@ -76,21 +76,23 @@ export function hook(open, { app, input = readInput() }) {
   // parent, nor hear the same thing at every step.
   const parent = session ?? 'none';
   const key = at.sub ? `${parent}/${at.sub}` : parent;
-  const from = (seen[key] ?? seen[parent])?.id;
+  let from = (seen[key] ?? seen[parent])?.id;
+  const mine = `me:${label(me)}`;
+  const unread = log.recall('unread') ?? {};
+  const place = (id) => board.events.findIndex((entry) => entry.id === id);
+  // Antigravity reads the news with a command, which can bring more than it was told of. What it has read isn't news.
+  const points = app === 'antigravity';
+  if (points && !at.sub && from && place(unread[mine]) > place(from)) from = unread[mine];
   // Each session hears it once, until it's back. That includes one that starts while nobody is looking.
   if (fails && !note && (start || !seen[key]?.offline)) note = "The shared board couldn't be reached just now, so this may be out of date.";
   const known = from && board.events.some((entry) => entry.id === from);
   const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });
-  if (app === 'antigravity') {
-    said.text = pointer({ first: fresh, note, ...said });
-    said.all = fresh || !said.count; // it was told where to look, so it's still unread
-  }
+  if (points) said.text = pointer({ first: fresh, note, ...said });
   log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded, ...(fails ? { offline: true } : {}) } }));
-  if (!at.sub) {
+  // One that was only told where to look hasn't read anything yet. The command it was given keeps that place.
+  if (!at.sub && !points) {
     // What didn't fit has to stay unread, or nobody would ever see it.
-    const unread = log.recall('unread') ?? {};
-    const mine = `me:${label(me)}`;
     if (said.all && (fresh || !unread[mine] || unread[mine] === from)) log.remember('unread', { ...unread, [mine]: last });
     else if (!said.all && !unread[mine]) log.remember('unread', { ...unread, [mine]: from });
   }

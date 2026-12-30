@@ -81,12 +81,12 @@ describe('on GitHub', { concurrency: 4 }, () => {
     await confirm(sam, 'a', { ...env, ...codex });
     record(['alex-gh', 'alex-gh', 'alex-gh', 'sam-gh']);
     const honest = await exec(alex, ['accounts'], { env });
-    assert.match(honest.out, /^Alex: @alex-gh \(2\)\nSam: @sam-gh \(1\)\n1 entry has no account on record/);
+    assert.match(honest.out, /^"Alex": @alex-gh \(2\)\n"Sam": @sam-gh \(1\)\n1 entry has no account on record/);
     assert.doesNotMatch(honest.out, /Look at this/);
     assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by "Sam\/Codex#\w+" \(@sam-gh\)/);
     record(['alex-gh']);
     const told = await exec(sam, ['status'], { env });
-    assert.match(told.out, /Look at this: a: Alex\/Claude#\w+ and Sam\/Codex#\w+ are different names, but one GitHub account, @alex-gh, pushed both/);
+    assert.match(told.out, /Look at this: "a": "Alex\/Claude#\w+" and "Sam\/Codex#\w+" are different names, but one GitHub account, @alex-gh, pushed both/);
     const asked = readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').length;
     await exec(sam, ['status'], { env });
     assert.equal(readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').length, asked, 'what is known is not asked again');
@@ -160,7 +160,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     git(alex, 'remote', 'set-url', 'origin', 'https://github.com/acme/copy.git');
     record(['sam-gh']);
     const { out } = await exec(alex, ['accounts'], { env });
-    assert.match(out, /^Alex: @sam-gh \(1\)/);
+    assert.match(out, /^"Alex": @sam-gh \(1\)/);
   });
 
   it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
@@ -175,7 +175,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.match((await exec(alex, ['accounts'], { env })).err, /gh said: gh: Server Error \(HTTP 502\)/, 'asked again, and says what went wrong');
     record(['alex-gh']);
     writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nif [ -f "${bin}/once" ]; then printf 'HTTP/2.0 200 OK\\r\\n\\r\\n'; cat "${bin}/rows"; else touch "${bin}/once"; exit 1; fi\n`, { mode: 0o755 });
-    assert.match((await exec(alex, ['accounts'], { env })).out, /^Alex: @alex-gh \(1\)/, 'one bad answer is tried again');
+    assert.match((await exec(alex, ['accounts'], { env })).out, /^"Alex": @alex-gh \(1\)/, 'one bad answer is tried again');
   });
 
   it("knows GitHub's address in every form git takes, and nobody else's", () => {

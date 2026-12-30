@@ -141,7 +141,7 @@ function resume(task, { who, at }, config) {
 
 function mustHold(task, who, act) {
   if (!same(task.holder, who)) {
-    const by = task.holder ? `${label(task.holder)} has it` : 'nobody has it';
+    const by = task.holder ? `"${label(task.holder)}" has it` : 'nobody has it';
     throw new Refused(`You can't ${act} ${task.id}: ${by}. Claim it first.`);
   }
 }
@@ -157,11 +157,11 @@ function mayCheck(task, { who, of }, config, act) {
   if (act !== 'confirm') return;
   const by = task.result.who;
   if (config.check !== 'other-person' && !same(by, who) && sameSession(by, who)) {
-    throw new Refused(`You can't confirm ${task.id}: this same session did it, as ${label(by)}. Another session, agent or person has to check it.`);
+    throw new Refused(`You can't confirm ${task.id}: this same session did it, as "${label(by)}". Another session, agent or person has to check it.`);
   }
   if (config.check === 'other-person' ? samePerson(by, who) : same(by, who)) {
     const other = config.check === 'other-person' ? 'someone other than' : 'an agent or person other than';
-    throw new Refused(`You can't ${act} ${task.id}: ${label(by)} did it, so ${other} them has to check it.`);
+    throw new Refused(`You can't ${act} ${task.id}: "${label(by)}" did it, so ${other} them has to check it.`);
   }
 }
 
@@ -172,18 +172,18 @@ const RULES = {
     task.title = event.title ?? '';
   },
   claim(task, { who, at, title, take }, config) {
-    if (task.state === 'done') throw new Refused(`${task.id} is done (${label(task.result.who)}). Pick another task.`);
+    if (task.state === 'done') throw new Refused(`${task.id} is done ("${label(task.result.who)}"). Pick another task.`);
     if (task.state === 'to-check') {
-      throw new Refused(`${task.id} is finished by ${label(task.result.who)} and waits for a check. Check it, or pick another task.`);
+      throw new Refused(`${task.id} is finished by "${label(task.result.who)}" and waits for a check. Check it, or pick another task.`);
     }
     if (task.holder && !same(task.holder, who)) {
       const mine = samePerson(task.holder, who);
       if (!isStale(task, at, config) && !(mine && take)) {
         if (task.seen > at + SKEW) {
-          if (!take) throw new Refused(`${label(task.holder)} has ${task.id}, but wrote it ${ago(task.seen - at)} in the future, so one of the two computers has the wrong time. If nobody is on it, add --take.`);
+          if (!take) throw new Refused(`"${label(task.holder)}" has ${task.id}, but wrote it ${ago(task.seen - at)} in the future, so one of the two computers has the wrong time. If nobody is on it, add --take.`);
         } else if (mine) {
-          throw new Refused(`${label(task.holder)} already has ${task.id}: the same person, in another session (last heard ${ago(at - task.seen)} ago). Pick another task. If that session is over, add --take.`);
-        } else throw new Refused(`${label(task.holder)} already has ${task.id} (${ago(at - task.since)}, last heard ${ago(at - task.seen)} ago). Pick another task.`);
+          throw new Refused(`"${label(task.holder)}" already has ${task.id}: the same person, in another session (last heard ${ago(at - task.seen)} ago). Pick another task. If that session is over, add --take.`);
+        } else throw new Refused(`"${label(task.holder)}" already has ${task.id} (${ago(at - task.since)}, last heard ${ago(at - task.seen)} ago). Pick another task.`);
       }
       if (isStale(task, at, config)) task.tries += 1;
       letGo(task, at, config);
@@ -191,7 +191,7 @@ const RULES = {
       letGo(task, at, config);
     } else if (task.holder && !who.worker && !take) {
       // Nothing tells two sessions with this name apart, so a second claim could be a second session.
-      throw new Refused(`${label(who)} already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as ${who.agent ?? 'Name'}#2.`);
+      throw new Refused(`"${label(who)}" already has ${task.id} (${ago(at - task.since)}). If that was you, carry on. If it was another session, pick another task, and give each session its own name: --as ${who.agent ?? 'Name'}#2.`);
     }
     if (title && !task.title) task.title = title;
     if (!task.holder) Object.assign(task, { holder: who, since: at, stuck: null });
@@ -329,7 +329,7 @@ function apply(board, event) {
 export function decide(board, raw, now) {
   const [newer] = board.newer;
   if (newer && !raw.settings?.skip) {
-    throw new Refused(`${newer.by} uses a newer version of this board. Pull the latest code, then try again. If there is no newer version, a person can set that entry aside: settings skip=${newer.id.slice(0, 12)}`);
+    throw new Refused(`"${newer.by}" uses a newer version of this board. Pull the latest code, then try again. If there is no newer version, a person can set that entry aside: settings skip=${newer.id.slice(0, 12)}`);
   }
   const at = timeOf(now, board.last);
   const entry = { v: 1, ...raw, at };

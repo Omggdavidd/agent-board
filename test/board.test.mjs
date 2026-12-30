@@ -29,12 +29,12 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.match((await exec(alex, ['claim', 'api/limits', '--title', 'Rate limits'], { env: claude })).out, /api\/limits is yours/);
     const no = await exec(sam, ['claim', 'api/limits'], { env: codex });
     assert.equal(no.code, 2);
-    assert.match(no.err, /Alex\/Claude#\w{4} already has api\/limits/);
+    assert.match(no.err, /"Alex\/Claude#\w{4}" already has api\/limits/);
     const done = await exec(alex, ['done', 'api/limits', 'Added it', '--proof', 'npm test: ok'], { env: claude });
     assert.match(done.out, /waits for a check/);
     assert.match((await exec(sam, ['confirm', 'api/limits', 'fine'], { env: codex })).err, /Look at the result first/);
     const seen = await result(sam, 'api/limits');
-    assert.match((await exec(alex, ['confirm', 'api/limits', 'fine', ...seen], { env: claude })).err, /Alex\/Claude#\w{4} did it/);
+    assert.match((await exec(alex, ['confirm', 'api/limits', 'fine', ...seen], { env: claude })).err, /"Alex\/Claude#\w{4}" did it/);
     assert.match((await exec(alex, ['confirm', 'api/limits', 'fine', '--as', 'me', ...seen], { env: claude })).err, /this same session did it/);
     assert.equal((await exec(sam, ['confirm', 'api/limits', 'ran npm test: ok', ...seen], { env: codex })).code, 0);
     const status = JSON.parse((await exec(sam, ['status', '--json'], { env: codex })).out);
@@ -96,6 +96,18 @@ describe('the commands', { concurrency: 4 }, () => {
       assert.equal((await exec(alex, ['init'])).code, 0);
     }
     assert.equal((await exec(alex, ['note', 'a', 'tokens start with acme_runner_'])).code, 0);
+    for (const hidden of [`\u001b[32m${token}\u001b[0m`, `\u001b[1;32msb_secret_${'a1B2c'.repeat(5)}\u001b[0m`, `\u001b[32mre_a1B2c3D4_${'a1B2c'.repeat(5)}`, token.replace('runner', 'run\u200bner'), token.replace('aB', 'a\u200bB')]) {
+      assert.equal((await exec(alex, ['note', 'a', '-'], { input: hidden })).code, 2, JSON.stringify(hidden));
+    }
+    const known = () => JSON.parse(readFileSync(path.join(alex, '.agent-board/board.json'), 'utf8')).secrets;
+    await exec(alex, ['init', '--secrets', 'other_,acme_']);
+    assert.deepEqual(known(), ['acme_', 'acme-live-', 'other_']);
+    const short = `acme_connect_${'aB3dE6gH1jK'.repeat(2)}`; // fits in a name
+    for (const [args, env] of [[['claim', 'b', '--as', short]], [['claim', 'b'], { AGENT_BOARD_NAME: short }], [['init', '--as', short]]]) {
+      assert.match((await exec(alex, args, { env })).err, args[0] === 'init' ? /Unknown option|one of your own tokens/ : /one of your own tokens/);
+    }
+    await exec(alex, ['init', '--secrets', 'none']);
+    assert.equal(known(), undefined);
     assert.match((await exec(alex, ['init', '--secrets', 'acme_.*'])).err, /--secrets takes how your own tokens start/);
   });
 
@@ -187,7 +199,7 @@ describe('the commands', { concurrency: 4 }, () => {
     await exec(alex, ['finding', 'redis-cluster', 'loses keys on failover', '--state', 'dead', '--task', 'cache'], { env: claude });
     await exec(alex, ['claim', 'cache', '--take', '--as', 'me']);
     const { out } = await exec(alex, ['claim', 'cache', '--take'], { env: claude2 });
-    assert.match(out, /^cache is yours\.\nAlex had it\./);
+    assert.match(out, /^cache is yours\.\n"Alex" had it\./);
     assert.match(out, /"redis-cluster" \(dead end/);
     assert.equal((await exec(sam, ['claim', 'cache'])).code, 2);
   });
@@ -202,6 +214,14 @@ describe('the commands', { concurrency: 4 }, () => {
     const lines = readFileSync(log, 'utf8').trim().split('\n');
     assert.match(lines[0], /-oBatchMode=yes -oConnectTimeout=10 /);
     assert.match(lines.at(-1), /-oConnectTimeout=3 /);
+    git(alex, 'config', '--unset', 'core.sshCommand');
+    const fake = path.join(dir, 'ssh'); // one given in the environment gets the same limits, a script of someone's own doesn't
+    const other = path.join(dir, 'my-ssh');
+    for (const file of [fake, other]) writeFileSync(file, `#!/bin/sh\necho "$@" >> ${log}\nexit 255\n`, { mode: 0o755 });
+    for (const [command, limited] of [[fake, true], [`${fake} -4`, true], [other, false]]) {
+      await exec(alex, ['status'], { env: { GIT_SSH_COMMAND: command } });
+      assert.equal(/-oConnectTimeout=10/.test(readFileSync(log, 'utf8').trim().split('\n').at(-1)), limited, command);
+    }
   });
 
   it("keep \"#\" out of a commit message, where GitHub would link it to an issue", async () => {

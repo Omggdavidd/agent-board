@@ -152,7 +152,7 @@ describe('init', { concurrency: 4 }, () => {
     git(alex, 'commit', '-q', '-m', 'board');
     git(alex, 'push', '-q', 'origin', 'HEAD:main');
     git(sam, 'pull', '-q', 'origin', 'main');
-    assert.match((await exec(sam, ['claim', 'a'])).err, /Alex already has a/);
+    assert.match((await exec(sam, ['claim', 'a'])).err, /"Alex" already has a/);
     assert.equal(git(alex, 'for-each-ref', 'refs/agent-board/log'), '', 'the old one is closed');
   });
 
@@ -170,7 +170,7 @@ describe('init', { concurrency: 4 }, () => {
     git(alex, 'commit', '-q', '-m', 'move');
     git(alex, 'push', '-q', 'origin', 'HEAD:main');
     git(sam, 'pull', '-q', 'origin', 'main');
-    assert.match((await exec(sam, ['claim', 'b'])).err, /Alex already has b/);
+    assert.match((await exec(sam, ['claim', 'b'])).err, /"Alex" already has b/);
   });
 
   it('keeps the board where it is when the old place cannot be closed', async () => {
@@ -240,7 +240,7 @@ describe('init', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     assert.match((await exec(sam, ['claim', 'a'])).err, /remote called "upstream", which this clone doesn't have.*agentboard\.remote/);
     git(sam, 'config', 'agentboard.remote', 'origin');
-    assert.match((await exec(sam, ['claim', 'a'])).err, /Alex already has a/);
+    assert.match((await exec(sam, ['claim', 'a'])).err, /"Alex" already has a/);
     assert.equal((await exec(sam, ['init'])).code, 0);
     assert.equal(git(sam, 'status', '--porcelain'), '', "one person's own name for it stays theirs");
     assert.ok(remote);
