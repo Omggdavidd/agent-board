@@ -25,7 +25,8 @@ const MARK = ': agent-board';
  * project; the others only say which folder they are in. Anyone can copy a board's id, so when two repositories around
  * that folder carry it, nothing here can tell which one the hooks were approved for, and none is run.
  * An agent can also write a repository's settings, or a folder that says it's a worktree of this one with settings of
- * its own. So git may fetch nothing while this looks around, and a worktree counts only if git made it.
+ * its own. So git may fetch nothing while this looks around, and only a git folder that git made for this repository
+ * counts. A worktree outside it is found by a file in that worktree: whoever can change that file decides where it leads.
  * Nothing here may take git's lock: this runs while other sessions commit.
  * Keep these words as they are: Codex asks people to approve a hook again whenever its command changes.
  */
@@ -41,7 +42,8 @@ const command = (app, id) =>
     // it. All that follows goes by those, never by the checkout again: an agent can change what its .git points to.
     'own() { r="$(g -C "$1" rev-parse --absolute-git-dir)" && a="$(cd "$r" && pwd -P)" && r="$(g --git-dir="$a" rev-parse --git-common-dir)" && b="$(cd "$a" && cd "$r" && pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) ;; *) false;; esac; }',
     `w="$(cd "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" && pwd -P)" || exit 0`,
-    // The checkout we are in, the outermost one of the same repository, its git folder, and the shared one.
+    // The checkout we are in, the outermost one of the same repository, its git folder, and the shared one. The outermost
+    // decides what runs: an agent can write to a folder inside the project, not to the one around it.
     'i=',
     'd=',
     'h=',
@@ -49,7 +51,7 @@ const command = (app, id) =>
     // Folder by folder, never by where git says a repository's files are: its settings can put them anywhere.
     `while [ -n "$w" ]; do if [ -e "$w/.git" ] && own "$w"; then x="$w"; has "$a" || { x="$(g --git-dir="$a" worktree list --porcelain | sed -n '1s/^worktree //p')"; a="$b"; }; if has "$a"; then [ "\${s:-$b}" = "$b" ] || exit 0; i="\${i:-$w}"; d="$x"; h="$a"; s="$b"; fi; fi; w="\${w%/*}"; done`,
     '[ -n "$s" ] || exit 0',
-    `[ "$(g --git-dir="$h" config --type=bool --get ${OFF})" = true ] && exit 0`,
+    `[ "$(g --git-dir="$h" config --bool --get ${OFF})" = true ] && exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
     `t="$(g --git-dir="$h" rev-parse --verify --quiet HEAD:${FOLDER})" || exit 0`,
     'c="$s/agent-board/run"',
@@ -350,7 +352,7 @@ export function reach(root, log, apps) {
 export function doctor(root, log, me, now, { id, apps, remotes }) {
   log.sweep();
   const lines = [];
-  if (log.git(['config', '--type=bool', '--get', OFF], { allow: true }).out.trim() === 'true') lines.push([true, `You turned the live updates off for yourself. To turn them on again: git config --unset ${OFF}`]);
+  if (log.git(['config', '--bool', '--get', OFF], { allow: true }).out.trim() === 'true') lines.push([true, `You turned the live updates off for yourself. To turn them on again: git config --unset ${OFF}`]);
   for (const hook of chosen(apps)) {
     const { file, app } = hook;
     const on = hasOurs(readJson(root, hook).value, hook, id);

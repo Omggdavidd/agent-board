@@ -127,11 +127,24 @@ const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 let hooked = null;
 
 /** One of the folders git knows for this one. */
-const ask = (dir, which) => {
-  const { stdout } = spawnSync('git', ['rev-parse', which], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined } });
+const ask = (dir, which, gitDir) => {
+  const { stdout } = spawnSync('git', [...(gitDir ? [`--git-dir=${gitDir}`] : []), 'rev-parse', which], { cwd: dir, encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined } });
   const said = stdout?.trim();
   return said ? realpathSync(path.resolve(realpathSync(dir), said)) : null;
 };
+
+/**
+ * Where a git folder's checkout is. A remote can be a path from there, and an agent can make a folder that points to our
+ * git folder, so this asks the git folder. One kept under a name of its own doesn't know: then it's the folder itself.
+ */
+function top(gitDir, shared, dir) {
+  if (gitDir !== shared) {
+    const at = path.dirname(path.resolve(gitDir, readFileSync(path.join(gitDir, 'gitdir'), 'utf8').trimEnd()));
+    return existsSync(at) ? at : gitDir; // moved by hand, and git doesn't know where to
+  }
+  const at = path.basename(shared) === '.git' ? path.dirname(shared) : dir;
+  return ask(at, '--show-toplevel', shared) ?? at; // its settings can name another place, as a submodule's do
+}
 
 /**
  * An installed copy serves the repository it's in, even when the agent is in another one inside it. A hook's copy is in
@@ -144,8 +157,7 @@ function home(cwd) {
     const shared = realpathSync(path.resolve(here, '../../../..'));
     for (const dir of [cwd, ...hooked]) {
       const found = dir && existsSync(dir) ? ask(dir, '--git-dir') : null;
-      // Given its git folder, git no longer goes to the top by itself, and a remote can be a path from there.
-      if (found === shared || found?.startsWith(path.join(shared, 'worktrees') + path.sep)) return { cwd: ask(dir, '--show-toplevel') ?? dir, gitDir: found };
+      if (found === shared || found?.startsWith(path.join(shared, 'worktrees') + path.sep)) return { cwd: top(found, shared, dir), gitDir: found };
     }
     throw new BoardError('This is not the repository the hook was set up for.');
   }

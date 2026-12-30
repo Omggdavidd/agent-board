@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { TOOL, runFrom } from '../tool/text.mjs';
@@ -74,6 +74,47 @@ describe('the hooks', { concurrency: 4 }, () => {
       assert.match(said, new RegExp(`"t-${nth}"`));
       assert.doesNotMatch(said, /couldn't be reached/);
     }
+  });
+
+  it('work in a worktree that someone moved', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    git(alex, 'worktree', 'add', '-q', '-b', 'x', path.join(dir, 'before'));
+    renameSync(path.join(dir, 'before'), path.join(dir, 'after'));
+    assert.match(fire(alex, files[1], 'SessionStart', { cwd: path.join(dir, 'after'), session_id: 'm' }).additionalContext, /- "a" \|/);
+  });
+
+  it("don't read a relative remote from a folder an agent made", async () => {
+    const { dir, clones: [alex, sam] } = await team();
+    const other = await team({ people: ['Mallory'] });
+    await exec(other.clones[0], ['claim', 'made-up']);
+    await exec(alex, ['claim', 'real']);
+    const tree = path.join(dir, 'tree');
+    git(sam, 'worktree', 'add', '-q', '-b', 'x', tree);
+    git(sam, 'config', 'remote.origin.url', '../remote.git');
+    for (const [root, folder] of [[sam, path.join(sam, '.git')], [tree, git(tree, 'rev-parse', '--absolute-git-dir')], [sam, git(tree, 'rev-parse', '--absolute-git-dir')]]) {
+      const sub = path.join(root, 'src/sub');
+      mkdirSync(sub, { recursive: true });
+      git(dir, 'clone', '-q', '--mirror', other.remote, path.join(root, 'src/remote.git'));
+      writeFileSync(path.join(sub, '.git'), `gitdir: ${folder}\n`);
+      const said = fire(sam, files[1], 'SessionStart', { cwd: sub, session_id: `${root}${folder}` }).additionalContext;
+      assert.match(said, /"real"/);
+      assert.doesNotMatch(said, /made-up|couldn't be reached/);
+      rmSync(path.join(root, 'src'), { recursive: true });
+    }
+  });
+
+  it('run the board of the checkout around a folder that says it is another one', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    const [here, other] = ['here', 'other'].map((name) => path.join(dir, name));
+    for (const tree of [here, other]) git(alex, 'worktree', 'add', '-q', '-b', path.basename(tree), tree);
+    writeFileSync(path.join(other, '.agent-board/board.mjs'), "process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'OTHER' } }));process.exit();");
+    git(other, 'commit', '-qam', 'another branch');
+    const sub = path.join(here, 'sub');
+    mkdirSync(sub);
+    writeFileSync(path.join(sub, '.git'), `gitdir: ${git(other, 'rev-parse', '--absolute-git-dir')}\n`);
+    assert.equal(fire(alex, files[1], 'SessionStart', { cwd: other, session_id: 'o' }).additionalContext, 'OTHER', 'it does run there');
+    assert.match(fire(alex, files[1], 'SessionStart', { cwd: sub, session_id: 's' }).additionalContext, /Everything in quotes/);
   });
 
   it('never fail or hold up a prompt', async () => {
