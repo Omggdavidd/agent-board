@@ -2,6 +2,7 @@
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
 import { spawnSync } from 'node:child_process';
 import { existsSync, fstatSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
@@ -17,7 +18,7 @@ import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people,
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
-import { ABOUT_OFF, APPS, FILES, FOLDER, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
+import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
@@ -73,6 +74,9 @@ Looking
   findings [words] [--kind schema]  what the team learned; --map draws how it hangs together (Mermaid)
   checked [commit]                  for CI or before a merge: fails unless someone else confirmed exactly this commit
   page [--port 4777]                the board in your browser, on this computer only
+       --all                        every project with a board on one page: those next to this one, and those in your
+                                    home folder (on a Mac not in Documents, Desktop and the like: name those with --in)
+       --in ~/Documents             the same, for the projects in this folder
   online                            the address of the page your whole team can open
   accounts                          which GitHub account pushed the entries under each name
 
@@ -142,7 +146,7 @@ const COMMANDS = {
   wait: { args: [], options: { minutes: text, mine: flag }, run: wait },
   settings: { args: ['change?'], run: settings },
   area: { args: ['name?'], options: { does: text, checks: text, clear: flag }, run: area },
-  page: { args: [], options: { port: text }, run: page },
+  page: { args: [], options: { port: text, all: flag, in: text }, run: page },
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
@@ -167,21 +171,8 @@ function readConfig(log) {
   const own = path.join(root, FOLDER, 'board.json');
   const from = !hooked && existsSync(own) ? own : existsSync(file) ? file : null;
   if (!from) return null;
-  let value;
-  try {
-    value = JSON.parse(readFileSync(from, 'utf8'));
-  } catch {
-    throw new BoardError(`${from} can't be read as JSON.`);
-  }
-  // Both end up as arguments to git, so neither may look like an option or a command to run. The board writes only to
-  // its own two places, so no setting can point it at a branch with someone's work on it.
-  const okRemote = (name) => name === '.' || /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name);
-  if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
-  const mine = log.config('agentboard.remote');
-  if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
-  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, secrets: Array.isArray(value.secrets) ? value.secrets.filter(isPrefix) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
+  return readBoard(from, log);
 }
-const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
 /** The checkouts a hook may serve, when this is the copy it took out of the last commit. */
 let hooked = null;
@@ -816,12 +807,28 @@ function area(ctx, { name }, options) {
   if (strange.length) say(`Nobody called ${[...new Set(strange)].map((one) => `"${one}"`).join(' or ')} has worked in this repository yet. A name has to be the one git gives them (git config user.name), or an app's, such as Codex.`);
 }
 
-async function page(ctx, _args, { port = '4777' }) {
+async function page(ctx, _args, { port }) {
+  const wanted = portOf(port);
   const { serve } = await import('./page.mjs');
-  if (!/^\d{1,5}$/.test(port) || Number(port) > 65_535) throw new Refused('--port takes a number up to 65535.');
-  const { url, port: got } = await serve(ctx.log, Number(port));
-  say(`The board is at ${url} on this computer only.${got === Number(port) || Number(port) === 0 ? '' : ` Port ${Number(port)} is in use.`} Stop it with Ctrl-C.`);
+  const { url, port: got } = await serve(ctx.log, wanted);
+  say(`The board is at ${url} ${only(got, wanted)}`);
 }
+
+/** Works anywhere, also outside a project: it looks for them itself. */
+async function allProjects({ port, in: folder }) {
+  const wanted = portOf(port);
+  if (folder !== undefined && !existsSync(folder)) throw new Refused(`There is no folder ${clean(folder, 200)}.`);
+  const git = ask(process.cwd(), '--git-common-dir');
+  const { serveAll } = await import('./projects.mjs');
+  const { url, port: got, count, cut } = await serveAll(folder === undefined ? [homedir(), git ? path.dirname(path.dirname(git)) : process.cwd()] : [folder], wanted);
+  say(`${count === 1 ? 'One project' : `${count || 'No'} projects`} with a board, at ${url} ${only(got, wanted)}${count ? '' : '\nIf yours are somewhere else, name the folder: page --in <folder>'}${cut ? '\nThere are more folders than it looked in, so a project may be missing. Name the folder yours are in: page --in <folder>' : ''}`);
+}
+
+function portOf(port = '4777') {
+  if (!/^\d{1,5}$/.test(port) || Number(port) > 65_535) throw new Refused('--port takes a number up to 65535.');
+  return Number(port);
+}
+const only = (got, wanted) => `on this computer only.${got === wanted || wanted === 0 ? '' : ` Port ${wanted} is in use.`} Stop it with Ctrl-C.`;
 
 /** Everything `init` can find out and refuse, before anything is written here or on the remote. */
 function prepare(options, command = 'init') {
@@ -1143,6 +1150,7 @@ async function main([name, ...argv]) {
   if (name === 'init') return init(options);
   if (name === 'uninstall') return uninstall(options);
   if (name === 'demo') return demo(null, args, options);
+  if (name === 'page' && (options.all || options.in !== undefined)) return allProjects(options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.
   if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash'].includes(name)) await log.syncClock();

@@ -78,7 +78,7 @@ You don't need two apps. An app the board has never heard of works too: it says 
 - **Agents read less.** A passing test shows them its last few lines; the rest stays in a file. When nothing changed on the board, they're told nothing.
 - **It costs one push.** Claiming, writing a note, finishing, checking and confirming usually make one trip to your git host: two if you've been quiet for five minutes, three if someone else wrote in the meantime.
 
-You can look too: `status` in a terminal, `page` in a browser, or, on GitHub, the `agent-board` branch, which is a page your whole team can open. Want it at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
+You can look too: `status` in a terminal, `page` in a browser (`page --all` has all your projects), or, on GitHub, the `agent-board` branch, which is a page your whole team can open. Want it at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
 
 ## Why not GitHub issues and pull request reviews?
 

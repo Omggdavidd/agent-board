@@ -58,7 +58,7 @@ const left = (t) => {
 function count(node) {
   const { until, stays } = node.dataset;
   const m = Math.ceil((until - now) / 60_000);
-  set(node.firstChild, m > 0 ? `Free to take in ${long(m)}` : 'Free to take now');
+  set(node.firstChild, m > 0 ? `Reserved, ${long(m)} left` : 'Free to take now');
   node.lastChild.firstChild.style.width = `${Math.max(0, Math.min(100, ((until - now) / stays) * 100))}%`;
 }
 function tick() {
@@ -99,7 +99,7 @@ function chain(t) {
   if (t.stale) return [person(t.holder, null, 'warn', 'went quiet ', ago(t.seen))];
   if (t.stuck) return [person(t.holder, null, 'warn', 'is stuck')];
   if (t.ahead) return [person(t.holder, null, 'warn', 'has a wrong clock')];
-  if (t.state === 'claimed') return [person(t.holder, null, '', 'heard ', ago(t.seen)), el('span', ''), left(t)];
+  if (t.state === 'claimed') return [person(t.holder, null, '', 'active ', ago(t.seen)), el('span', ''), left(t)];
   if (t.sentBack) return [person(t.sentBack.who, null, 'warn', 'sent it back')];
   const tried = t.notes.filter((n) => n.tried).at(-1);
   return tried ? [person(tried.who, null, '', 'tried it ', ago(tried.at))] : [];
@@ -129,7 +129,7 @@ const fact = (label, text, tone = '') => (label ? el('p', `text fact ${tone}`, e
 
 function build(t) {
   const says = hint(t);
-  const task = el('span', 'task', el('span', 'title', t.title || t.id), t.title ? el('span', 'id', t.id) : null, says ? el('span', 'hint', says) : null);
+  const task = el('span', 'task', el('span', 'title', t.title || t.id), t.title || t.project ? el('span', 'id', t.project ? el('span', 'from', t.project) : null, t.title ? t.id : '') : null, says ? el('span', 'hint', says) : null);
   if (t.hard) task.append(el('span', 'hint warn', `${t.tries} ${t.tries === 1 ? 'try' : 'tries'} and ${t.worked} min of work so far`));
   if (t.dead) task.append(el('span', 'hint warn', `Built on a dead end: ${someDead(t, 1)}`));
   const more = el('div', 'more');
@@ -144,21 +144,24 @@ function build(t) {
   }
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
-  if (t.tokens) more.append(fact('Tokens', t.tokens));
   if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ['Ran', runs(t.sentBack)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
   if (!more.childNodes.length) more.append(el('p', 'text soft', 'Nobody has worked on it yet.'));
-  return el('details', '', keyed(el('summary', '', task, el('span', 'chain', ...chain(t)), icon('open')), `task ${t.id}`), more);
+  if (t.tokens) more.append(fact('Tokens', t.tokens));
+  if (t.project) more.append(el('p', '', link(t.key, `See all of ${t.project}`)));
+  return el('details', '', keyed(el('summary', '', task, el('span', 'chain', ...chain(t)), icon('open')), `task ${idOf(t)}`), more);
 }
 const rows = new Map();
 const rowKey = (t) => JSON.stringify({ ...t, worked: t.hard ? t.worked : 0 });
+/** Two projects can have a task by one name. */
+const idOf = (t) => (t.key ? `${t.key} ${t.id}` : t.id);
 function row(t) {
   const key = rowKey(t);
-  const old = rows.get(t.id);
+  const old = rows.get(idOf(t));
   if (old?.key === key) return old.node;
   const node = build(t);
-  rows.set(t.id, { key, node });
+  rows.set(idOf(t), { key, node });
   return node;
 }
 
@@ -180,10 +183,12 @@ function doubts(b) {
 }
 
 const GROUPS = { trouble: 'Needs someone', check: 'Waiting for a check', working: 'Being worked on', open: 'Open', done: 'Done' };
+/** What each heading means, for someone who sees it for the first time. */
+const MEANS = { trouble: 'Stuck, or not heard from in a while', check: 'Finished, but nobody else has tried it yet', working: 'Someone is on it', open: 'Free for anyone to take' };
 const SAID = { trouble: 'need someone', check: 'to check', working: 'being worked on', open: 'open', done: 'done' };
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
 const SHOWN = 100;
-const FEW = { areas: 8, done: 10, findings: 6, people: 12, events: 8 }; // shown before the rest are asked for
+const FEW = { projects: 12, areas: 8, done: 10, findings: 6, people: 12, events: 8 }; // shown before the rest are asked for
 
 function summary(b) {
   if (b.problem) return b.problem + (b.groups ? ' Showing the last copy.' : '');
@@ -240,6 +245,7 @@ function few(name, all, items, text) {
 }
 /** A number in a table. None stays empty, so a glance finds what's there; a screen reader still hears it. */
 const number = (n, tone = '') => el('span', n ? tone : 'hidden', String(n));
+const done = (n, of) => el('span', 'much', el('span', of ? '' : 'soft', of ? `${n} of ${of}` : 'No tasks'), of ? bar(n / of) : null);
 /** A table with its roles said out loud: on a phone its rows become grids, and a browser may then forget what they are. */
 function table(cls, head, body) {
   const line = (tag, cells) => {
@@ -287,7 +293,7 @@ function drawAreas(b, areas, only) {
   const first = new Set(busy.slice(0, FEW.areas));
   part('places', [areas, only, whole.has('areas')], () => {
     const [shown, all] = few('areas', whole.has('areas') ? areas : [...areas].sort((x, y) => first.has(y) - first.has(x)), '#places tbody tr', `Show all ${areas.filter((a) => a.name).length} areas`);
-    const body = table('places', [el('span', 'hidden', 'Area'), el('span', 'hidden', 'Who works there'), 'Needs someone', 'To check', 'Under way', 'Done'], shown.map((a) => {
+    const body = table('places', ['Area', 'Who works there', 'Needs someone', 'To check', 'Being worked on', 'Done'], shown.map((a) => {
       const total = a.trouble + a.check + a.working + a.open + a.done;
       const button = keyed(el('button', '', a.name || 'No area'), `area ${a.name}`);
       button.type = 'button';
@@ -295,26 +301,26 @@ function drawAreas(b, areas, only) {
       button.addEventListener('click', () => pick(a.name === only ? null : a.name));
       const does = el('span', 'does', roles(a));
       does.title = roles(a, Infinity);
-      return [button, does, number(a.trouble, 'warn'), number(a.check), number(a.working), el('span', 'much', el('span', '', total ? `${a.done} of ${total}` : 'No tasks'), bar(total ? a.done / total : 0))];
+      return [button, does, number(a.trouble, 'warn'), number(a.check), number(a.working), done(a.done, total)];
     }));
     return [el('div', 'rows', body, all)];
   });
 }
 
 function drawWork(b, only) {
-  const until = b.settings.staleMinutes * 60_000;
-  const mine = Object.fromEntries(Object.keys(GROUPS).map((key) => [key, b.groups[key].filter((t) => only === null || areaIn(b, t) === only).map((t) => (key === 'working' && !t.ahead ? { ...t, until: t.seen + until } : t))]));
+  const mine = Object.fromEntries(Object.keys(GROUPS).map((key) => [key, b.groups[key].filter((t) => only === null || areaIn(b, t) === only).map((t) => (key === 'working' && !t.ahead ? { ...t, until: t.seen + (t.stays ?? b.settings.staleMinutes * 60_000) } : t))]));
   const shown = Object.keys(GROUPS).filter((key) => mine[key].length);
-  part('work', [shown.map((key) => [key, mine[key].map(rowKey)]), whole.has('done'), only], () => {
+  part('work', [shown.map((key) => [key, mine[key].map(rowKey)]), b.totals, whole.has('done'), only], () => {
     return [
       ...shown.map((key) => {
         const [tasks, all] = key === 'done' ? few('done', mine.done.slice(0, SHOWN), '#done details', `Show all ${mine.done.length > SHOWN ? `the last ${SHOWN}` : mine.done.length}`) : [mine[key].slice(0, SHOWN), null];
-        const more = mine[key].length - SHOWN;
-        const group = el('section', 'group', el('h2', '', GROUPS[key], el('span', '', String(mine[key].length))), el('div', 'rows', ...tasks.map(row), all), more > 0 && (key !== 'done' || whole.has('done')) ? el('p', 'text soft', `and ${more} more: run status in the terminal`) : null);
+        const total = b.totals?.[key] ?? mine[key].length;
+        const more = total - SHOWN;
+        const group = el('section', 'group', el('div', 'head', el('h2', '', GROUPS[key], el('span', '', String(total))), MEANS[key] ? el('p', 'means', MEANS[key]) : null), el('div', 'rows', ...tasks.map(row), all), more > 0 && (key !== 'done' || whole.has('done')) ? el('p', 'text soft', `and ${more} more: ${b.projects ? 'open a project to see its own' : 'run status in the terminal'}`) : null);
         group.id = key;
         return group;
       }),
-      ...(shown.length ? [] : only === null ? [el('p', 'empty', 'Ask an agent to start something, or run ', el('code', '', 'node .agent-board/board.mjs claim <task>'), '.')] : [el('p', 'empty', 'No tasks here yet.')]),
+      ...(shown.length ? [] : b.projects ? [el('p', 'empty', !b.projects.length || b.projects.some((p) => !p.counts) ? '' : 'Nothing is waiting for anyone, and nobody is working on anything.')] : only === null ? [el('p', 'empty', 'Ask an agent to start something, or run ', el('code', '', 'node .agent-board/board.mjs claim <task>'), '.')] : [el('p', 'empty', 'No tasks here yet.')]),
     ];
   });
 }
@@ -370,7 +376,7 @@ function drawEvents(b) {
       el('ol', 'list', ...shown.map((e) => {
         const line = el('p', 'line', e.who ? el('b', '', e.who.person) : null, `${e.who ? ' ' : ''}${e.did} `, e.what ? el('b', '', e.what) : null);
         if (e.who) line.title = e.who.full;
-        return keyed(el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.runSummary ? el('p', 'words', e.runSummary) : null, e.text ? el('p', 'words', e.text) : null, el('p', 'when', ago(e.at)))), `${e.at} ${e.did} ${e.what}`);
+        return keyed(el('li', 'did', e.who ? mark(e.who) : el('span', 'mark ring'), el('div', '', line, e.runSummary ? el('p', 'words', e.runSummary) : null, e.text ? el('p', 'words', e.text) : null, el('p', 'when', e.project ? `${e.project}, ` : null, ago(e.at)))), `${e.at} ${e.project ?? ''} ${e.did} ${e.what}`);
       })),
       all,
       events.length ? null : el('p', 'soft', `None of the last ${b.events.length} changes.`),
@@ -378,9 +384,62 @@ function drawEvents(b) {
   });
 }
 
+const link = (key, text) => {
+  const node = keyed(el('a', '', text), `open ${key}`);
+  node.href = `/p/${key}/`;
+  return node;
+};
+
+/** All projects on this computer: how each stands, and under it everything that is going on, whichever it's in. */
+function drawProjects(b) {
+  $('areas').hidden = !b.projects.length;
+  set($('a'), 'Projects');
+  part('places', [b.projects, whole.has('projects')], () => {
+    // Too many to list: first the ones where something waits for someone.
+    const busy = b.projects.length > FEW.projects && !whole.has('projects') ? [...b.projects].sort((x, y) => !y.counts - !x.counts || (y.counts?.trouble ?? 0) - (x.counts?.trouble ?? 0) || (y.counts?.check ?? 0) - (x.counts?.check ?? 0) || (y.last?.at ?? 0) - (x.last?.at ?? 0)) : b.projects;
+    const [shown, all] = few('projects', busy, '#places tbody tr', `Show all ${b.projects.length} projects`);
+    const body = table('places', ['Project', 'Last change', 'Needs someone', 'To check', 'Being worked on', 'Done'], shown.map((p) => {
+      const name = link(p.key, p.name);
+      if (p.color) {
+        name.className = 'own';
+        name.style.setProperty('--own', p.color);
+      }
+      const { last, counts = {} } = p;
+      const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+      const said = p.problem ? el('span', 'does warn', p.counts ? "Can't be reached just now, so this is the last copy" : "Can't be read. Open it to see why") : p.waiting ? el('span', 'does', 'Reading…') : p.late ? el('span', 'does', 'No answer yet, so this is the last copy') : last ? el('span', 'does', last.who ? `${last.who.person} ` : '', `${last.did} `, last.what, last.what ? ', ' : '', ago(last.at)) : el('span', 'does', 'Nothing on the board yet');
+      if (p.problem) said.title = p.problem;
+      return [name, said, ...(p.counts ? [number(counts.trouble, 'warn'), number(counts.check), number(counts.working), done(counts.done, total)] : ['', '', '', ''])];
+    }));
+    return [el('div', 'rows', body, all)];
+  });
+  const spent = b.projects.filter((p) => p.tokens);
+  $('team').hidden = !spent.length;
+  set($('t'), 'Tokens');
+  part('people', [spent], () => [table('apps', ['Project', 'Read', 'Written'], spent.map((p) => [p.name, p.tokens.read, p.tokens.written]))]);
+}
+function drawAll(b) {
+  set($('repo'), 'All projects');
+  document.title = 'All projects';
+  document.body.classList.remove('loading');
+  const waits = (key) => b.totals[key] ?? 0;
+  const said = Object.keys(SAID).filter(waits).map((key, i) => `${i ? waits(key) : many(waits(key), 'task')} ${key === 'trouble' && waits(key) === 1 ? 'needs someone' : SAID[key]}`).join(', ');
+  const unread = b.projects.filter((p) => p.waiting).length;
+  const bad = b.projects.filter((p) => p.problem && !p.counts).length;
+  // "Nothing is waiting" is only true once all of them were read.
+  const parts = [`${many(b.projects.length, 'project')} on this computer${b.more ? `, and ${b.more} more not shown` : ''}`, said || (unread || bad ? '' : 'Nothing is waiting'), unread && `Still reading ${unread}`, bad && `${bad} can't be read`];
+  set($('sum'), b.projects.length ? parts.filter(Boolean).join('. ') : 'No project on this computer has a board yet. If yours are in another folder, start the page again with: page --in <folder>');
+  $('sum').classList.remove('warn');
+  drawProjects(b);
+  drawWork(b, null);
+  drawEvents(b);
+  tick();
+}
+
 function draw(b) {
   board = b;
   now = b.now;
+  if (b.projects) return drawAll(b);
+  $('back').hidden = !b.back;
   const { name = b.repo, about = '', color } = b.settings ?? {};
   set($('repo'), name);
   document.title = `${name} board`;
@@ -408,7 +467,7 @@ function draw(b) {
   tick();
 }
 
-async function load(from = '/board.json') {
+async function load(from = 'board.json') {
   try {
     draw(await (await fetch(from)).json());
   } catch {
@@ -431,10 +490,10 @@ $('kind').addEventListener('change', () => {
 addEventListener('hashchange', () => board && draw(board));
 addEventListener('popstate', () => board && draw(board));
 // This computer's own copy first, so there is something to read while git asks the remote.
-const first = await (await fetch('/last.json')).json().catch(() => null);
+const first = await (await fetch('last.json')).json().catch(() => null);
 if (first?.groups) draw(first);
 await load();
-setInterval(load, 10_000);
+setInterval(() => document.hidden || load(), 10_000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) load();
 });

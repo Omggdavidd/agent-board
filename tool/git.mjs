@@ -356,7 +356,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     // These notes only save time and avoid repeats. In an agent's sandbox .git can be read-only; go on without them.
     try {
       mkdirSync(local, { recursive: true });
-      const temp = file(`${name}.${process.pid}.tmp`);
+      const temp = file(`${name}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
       try {
         writeFileSync(temp, JSON.stringify(value));
         renameSync(temp, file(name));

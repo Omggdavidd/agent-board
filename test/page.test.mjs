@@ -44,7 +44,7 @@ const TEAM = [
 /* Just enough of a browser to run the page's own script. Text goes in as text, and there's no way to give it markup. */
 class Node {
   constructor(tag, attributes = {}) {
-    Object.assign(this, { tag, attributes, childNodes: [], parentNode: null, dataset: {}, style: {}, className: '', heard: {}, title: '', value: '', open: false, hidden: false });
+    Object.assign(this, { tag, attributes, childNodes: [], parentNode: null, dataset: {}, style: { setProperty() {} }, className: '', heard: {}, title: '', value: '', open: false, hidden: false });
   }
   get textContent() { return this.childNodes.map((node) => (typeof node === 'string' ? node : node.textContent)).join(''); }
   set textContent(text) { this.childNodes = text === '' ? [] : [text]; }
@@ -172,11 +172,11 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     const board = boardOf(TEAM);
     const p = await open(send(board, 13));
     const node = p.find('#working .free');
-    assert.equal(node.textContent, 'Free to take in 40 min');
+    assert.equal(node.textContent, 'Reserved, 40 min left');
     assert.equal(node.querySelector('i').style.width, `${(40 / 45) * 100}%`);
     await p.again(send(board, 23));
     assert.equal(p.find('#working .free'), node);
-    assert.equal(node.textContent, 'Free to take in 30 min');
+    assert.equal(node.textContent, 'Reserved, 30 min left');
   });
 
   it('leaves every part alone when nothing on it changed, and keeps an open row open', async () => {
@@ -216,8 +216,8 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     const p = await open(send(board, 1));
     const [, ahead] = p.root.querySelectorAll('#working details');
     assert.match(ahead.textContent, /Written with a wrong clock, so --take takes it/);
-    assert.doesNotMatch(ahead.textContent, /Free to take|just now/);
-    assert.match(p.find('#working details').textContent, /Free to take in 44 min/);
+    assert.doesNotMatch(ahead.textContent, /Reserved|just now/);
+    assert.match(p.find('#working details').textContent, /Reserved, 44 min left/);
     assert.match(render(board, T0 + MIN), /Sam since [^\n]*\. Written with a wrong clock, so \\-\\-take takes it\./);
   });
 
@@ -329,6 +329,69 @@ describe("the team's page on GitHub", () => {
     assert.match(big, /and 30 more areas/);
     assert.doesNotMatch(big, /mermaid/, 'more lines than GitHub draws');
     for (const row of big.split('\n').filter((line) => line.startsWith('| area'))) assert.equal(row.split(' | ').length, 6);
+  });
+});
+
+describe('all projects in a browser', { concurrency: 1 }, () => {
+  const who = { person: 'Ana', app: 'Codex', worker: '1', label: 'Ana/Codex', full: 'Ana/Codex#1' };
+  /** Two projects with a task of the same name, one that can't be read and one still on its way. */
+  function many() {
+    const task = (key, project, title) => ({ ...send(boardOf([[1, 'Ana/Codex', 'claim', 'api/cart', { title }]]), 5).groups.working[0], key, project, stays: 45 * MIN });
+    const counts = { trouble: 0, check: 0, working: 1, open: 0, done: 1 };
+    const last = { at: T0 + MIN, who, did: 'is on', what: 'api/cart', text: '', kind: 'work' };
+    return {
+      now: T0 + 5 * MIN,
+      projects: [{ key: 'blog', name: '<b>Blog</b>', color: '#2f6fed', problem: null, counts, last, tokens: { read: '2M', written: '8k' } }, { key: 'broken', name: 'broken', problem: "It can't be read." }, { key: 'shop', name: 'shop', color: null, problem: null, counts, last }, { key: 'slow', name: 'slow', problem: null, waiting: true }],
+      totals: { trouble: 0, check: 0, working: 2 },
+      groups: { trouble: [], check: [], working: [task('blog', '<b>Blog</b>', 'Count words'), task('shop', 'shop', 'Cart total')], open: [], done: [] },
+      events: [{ ...last, project: 'shop' }],
+    };
+  }
+
+  it('shows how each stands, with a link to its own page', async () => {
+    const p = await open(many());
+    assert.equal(p.text('#repo'), 'All projects');
+    assert.equal(p.text('#sum'), '4 projects on this computer. 2 tasks being worked on. Still reading 1. 1 can\'t be read');
+    assert.deepEqual(p.root.querySelectorAll('#places tbody tr').map((tr) => cells(tr).slice(0, 2)), [['<b>Blog</b>', 'Ana is on api/cart, 4 min ago'], ['broken', "Can't be read. Open it to see why"], ['shop', 'Ana is on api/cart, 4 min ago'], ['slow', 'Reading…']]);
+    assert.equal(p.find('#places tbody tr a').href, '/p/blog/');
+    assert.deepEqual(p.root.querySelectorAll('#people tbody tr').map(cells), [['<b>Blog</b>', '2M', '8k']]);
+    assert.match(p.text('#events'), /shop, 4 min ago/);
+  });
+
+  it('keeps two tasks of one name apart, and an open one open', async () => {
+    const p = await open(many());
+    assert.deepEqual(p.root.querySelectorAll('#work .id').map((node) => node.textContent), ['<b>Blog</b>api/cart', 'shopapi/cart']);
+    assert.deepEqual(titles(p), ['Count words', 'Cart total']);
+    const [, second] = p.root.querySelectorAll('#work details');
+    second.open = true;
+    const next = many();
+    next.groups.working[0].title = 'Count all words';
+    await p.again(next);
+    assert.deepEqual(p.root.querySelectorAll('#work details').map((node) => !!node.open), [false, true]);
+    assert.match(second.textContent, /See all of shop/);
+  });
+
+  it('counts all tasks, also those that were not sent, and never says nothing waits before it knows', async () => {
+    const all = many();
+    all.totals.working = 130;
+    const p = await open(all);
+    assert.match(p.text('#sum'), /130 tasks being worked on/);
+    assert.match(p.text('#working'), /^Being worked on130.*and 30 more: open a project to see its own$/);
+    all.totals.working = 135;
+    await p.again(all);
+    assert.match(p.text('#working'), /^Being worked on135/);
+    const none = { totals: { trouble: 0, check: 0, working: 0 }, groups: { trouble: [], check: [], working: [], open: [], done: [] }, events: [] };
+    await p.again({ ...all, ...none });
+    assert.doesNotMatch(p.root.textContent, /Nothing is waiting/);
+    await p.again({ ...all, ...none, projects: all.projects.filter((one) => one.counts).map((one) => ({ ...one, late: one.key === 'shop' })) });
+    assert.match(p.text('#sum'), /Nothing is waiting$/);
+    assert.match(p.text('#places'), /No answer yet, so this is the last copy/);
+  });
+
+  it('says what to do when there are none', async () => {
+    const p = await open({ now: T0, projects: [], totals: {}, groups: { trouble: [], check: [], working: [], open: [], done: [] }, events: [] });
+    assert.match(p.text('#sum'), /No project on this computer has a board yet.*page --in <folder>/);
+    assert.equal(p.find('#areas').hidden, true);
   });
 });
 

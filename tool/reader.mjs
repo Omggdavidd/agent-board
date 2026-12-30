@@ -1,0 +1,55 @@
+// Reads the boards for the page that shows all projects. It runs beside the page: git makes everything wait until it's
+// done, and a remote that doesn't answer must hold up neither the page nor the other projects.
+import { existsSync } from 'node:fs';
+import { parentPort } from 'node:worker_threads';
+import { tokens } from './known.mjs';
+import { forPage, reading } from './page.mjs';
+import { boardIn, stamp } from './projects.mjs';
+
+const NEWS = 20; // more than the page shows of one project
+const MOST = 100; // tasks of one kind, as on a project's own page
+const boards = new Map();
+
+/** A project's times by this computer's clock: its board goes by the clock of the place it's kept. */
+function here(value, ahead) {
+  if (!ahead) return value;
+  return JSON.parse(JSON.stringify(value, (key, v) => (['at', 'seen', 'now'].includes(key) && typeof v === 'number' ? v - ahead : v)));
+}
+
+/** What the page with all projects shows of one. */
+function brief(page, board) {
+  if (!page.groups) return { name: page.repo };
+  const { trouble, check, working, open, done } = page.groups;
+  const used = tokens(board).people.filter((one) => one.in + one.out);
+  return {
+    name: page.settings.name ?? page.repo,
+    color: page.settings.color ?? null,
+    stays: page.settings.staleMinutes * 60_000,
+    counts: { trouble: trouble.length, check: check.length, working: working.length, open: open.length, done: done.length },
+    tasks: { trouble: trouble.slice(0, MOST), check: check.slice(0, MOST), working: working.slice(0, MOST) },
+    events: page.events.slice(0, NEWS),
+    ...(used.length ? { tokens: { part: used.some((one) => one.part), in: used.reduce((sum, one) => sum + one.in, 0), out: used.reduce((sum, one) => sum + one.out, 0) } } : {}),
+  };
+}
+
+/** The board of a folder, opened again when it was moved or its remote changed. */
+function boardOf(root) {
+  if (!existsSync(root)) throw new Error('Its folder is gone.');
+  const now = stamp(root);
+  if (boards.get(root)?.stamp !== now) boards.set(root, { stamp: now, read: reading(boardIn(root)) });
+  return boards.get(root).read;
+}
+
+parentPort.on('message', ({ id, root, what }) => {
+  let answer;
+  try {
+    const read = boardOf(root);
+    const board = what === 'last' ? read.last() : read.load({ logins: what === 'board' });
+    const page = forPage(board, read.log, null);
+    const ahead = Math.round((read.log.now() - Date.now()) / 1000) * 1000;
+    answer = { problem: what === 'last' ? null : read.problem, brief: here(brief(page, board), ahead), ...(what === 'brief' ? {} : { page }) };
+  } catch (error) {
+    answer = { problem: error.message };
+  }
+  parentPort.postMessage({ id, ...answer });
+});

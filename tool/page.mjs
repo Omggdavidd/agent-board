@@ -20,34 +20,57 @@ export const HEAD = { 'cache-control': 'no-store', 'x-content-type-options': 'no
 export const asset = (url) =>
   url === '/' ? ['text/html', HTML] : url === '/page.css' ? ['text/css', STYLE] : url === '/browser.mjs' || url === '/logos.mjs' ? ['text/javascript', source(url.slice(1))] : undefined;
 
-export function serve(log, port) {
+/** One board, read again when it's old enough, with a copy to fall back on. */
+export function reading(log) {
   let cached = null;
   let at = 0;
   let problem = null;
-  const load = () => {
-    if (Date.now() - at > EVERY) {
-      at = Date.now();
-      try {
-        const tip = log.fetch(8_000);
-        if (!cached || cached.tip !== tip) cached = tip ? log.read(tip) : null;
-        if (cached) withLogins(cached, pushers(log, tip).logins);
-        problem = tip ? null : `${log.missing()}.`;
-      } catch (error) {
-        problem = error.message;
-        cached ??= last();
-      }
-    }
-    return cached;
-  };
   /** What this computer already has, with no network: something to read at once while the first look is on its way. */
   const last = () => {
     try {
-      return cached ?? (log.known() ? log.read(log.known()) : null);
+      const tip = log.known();
+      return tip && cached?.tip !== tip ? log.read(tip) : cached; // another agent here may have read on since
     } catch {
       return null;
     }
   };
-  const server = createServer((request, response) => {
+  return {
+    log,
+    last,
+    get problem() { return problem; },
+    load({ every = 0, logins = true } = {}) {
+      if (Date.now() - at >= every) {
+        at = Date.now();
+        try {
+          const tip = log.fetch(8_000);
+          if (!cached || cached.tip !== tip) cached = tip ? log.read(tip) : null;
+          if (cached && logins) withLogins(cached, pushers(log, tip).logins);
+          problem = tip ? null : `${log.missing()}.`;
+        } catch (error) {
+          problem = error.message;
+          cached = last() ?? cached;
+        }
+      }
+      return cached;
+    },
+  };
+}
+
+export function serve(log, port) {
+  const board = reading(log);
+  const json = (value) => [200, 'application/json', JSON.stringify(value)];
+  return listen((url) => {
+    if (asset(url)) return [200, ...asset(url)];
+    if (url === '/last.json') return json(forPage(board.last(), log, null));
+    if (url !== '/board.json') return null;
+    const now = board.load({ every: EVERY });
+    return json(forPage(now, log, board.problem));
+  }, port);
+}
+
+/** Answers this computer's own browser, and nobody else. `answer` gives [status, type, body] for an address, or null. */
+export function listen(answer, port) {
+  const server = createServer(async (request, response) => {
     const { port: own } = server.address();
     // Another website could point its own name at this address. Answer only to our own.
     const host = request.headers.host;
@@ -55,12 +78,8 @@ export function serve(log, port) {
     const send = (status, type, body) => response.writeHead(status, { ...HEAD, 'content-type': `${type}; charset=utf-8` }).end(body);
     if (!safe) return send(403, 'text/plain', 'Open this page by its own address.');
     if (request.method !== 'GET') return send(405, 'text/plain', 'This page only reads.');
-    const file = asset(request.url);
     try {
-      if (file) return send(200, ...file);
-      if (request.url === '/last.json') return send(200, 'application/json', JSON.stringify(forPage(last(), log, null)));
-      if (request.url === '/board.json') return send(200, 'application/json', JSON.stringify(forPage(load(), log, problem)));
-      return send(404, 'text/plain', 'Not here.');
+      return send(...((await answer(request.url)) ?? [404, 'text/plain', 'Not here.']));
     } catch {
       return send(500, 'text/plain', 'Something went wrong here.'); // one bad board must not end the page
     }
@@ -101,7 +120,7 @@ function happened(event) {
 }
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */
-function repoName(log) {
+export function repoName(log) {
   const url = log.remote === '.' ? '' : (log.config(`remote.${log.remote}.url`) ?? '');
   return url.replace(/\/+$/, '').split(/[/:\\]/).at(-1).replace(/\.git$/, '') || path.basename(log.root);
 }
@@ -148,7 +167,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Agent board</title><link rel="stylesheet" href="/page.css"></head>
-<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="about" hidden></p><p id="sum" role="status">Reading the board…</p><p id="who" class="soft" hidden></p></div><a id="online" rel="noreferrer" hidden>On GitHub</a></header>
+<body class="loading"><header><div><a id="back" href="/" hidden>All projects</a><h1 id="repo">Agent board</h1><p id="about" hidden></p><p id="sum" role="status">Reading the board…</p><p id="who" class="soft" hidden></p></div><a id="online" rel="noreferrer" hidden>On GitHub</a></header>
 <details id="doubts" hidden></details>
 <main><div><section id="areas" aria-labelledby="a" hidden><div class="head"><h2 id="a">Areas</h2><p id="only" role="status"></p><button id="whole" type="button" hidden>Show everything</button></div><div id="places"></div></section>
 <section id="work" aria-label="Tasks"><div class="rows wait" aria-hidden="true"><i></i><i></i><i></i><i></i></div></section></div>
@@ -159,6 +178,7 @@ const HTML = `<!doctype html>
 
 const STYLE = `
 :root{color-scheme:light dark;--page:light-dark(#faf9f7,#151412);--card:light-dark(#fff,#1c1b19);--ink:light-dark(#1c1a17,#eeebe6);--soft:light-dark(#69655e,#a39e95);--line:light-dark(#e6e3dd,#33302c);--hover:light-dark(#f7f5f1,#22201d);--picked:light-dark(#efece5,#2b2924);--fill:light-dark(#a09a90,#7d776d);--warn:light-dark(#9a4a00,#f0a35e);--ok:light-dark(#1f7a43,#6fcf97)}
+#back{display:inline-block;margin:0 0 10px;padding:2px 0;color:var(--soft);text-decoration:none}#back::before{content:"";display:inline-block;width:6px;height:6px;margin:0 8px 1px 2px;border:solid;border-width:0 0 1.5px 1.5px;transform:rotate(45deg)}#back:hover{color:var(--ink)}
 /* The team's own color, made light or dark enough to be seen on either page. */
 .own{--fill:light-dark(oklch(from var(--own) .55 min(c,.2) h),oklch(from var(--own) .72 min(c,.17) h))}.own h1::before{content:"";display:inline-block;width:.6em;height:.6em;margin-right:.45em;border-radius:3px;background:var(--fill)}
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -166,8 +186,8 @@ body{margin:0;background:var(--page);color:var(--ink);font:14px/1.5 system-ui,sa
 header,#doubts,main{max-width:1240px;margin-inline:auto}p,ul,ol,h1,h2{margin:0;padding:0}ul,ol{list-style:none}
 header{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:24px}header div{min-width:0}
 h1{font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}#sum{color:var(--soft)}#who{overflow-wrap:anywhere}
-h2{font-size:14px;font-weight:600}.group h2{display:flex;align-items:center;min-height:32px;margin-bottom:6px}h2 span{color:var(--soft);font-weight:400;margin-left:6px;font-variant-numeric:tabular-nums}
-.head{display:flex;gap:12px;align-items:center;min-height:32px;margin-bottom:6px}.head h2{flex:none}#only{flex:1;min-width:0;text-align:right;color:var(--soft);overflow-wrap:anywhere}
+h2{font-size:14px;font-weight:600}h2 span{color:var(--soft);font-weight:400;margin-left:6px;font-variant-numeric:tabular-nums}
+.head{display:flex;gap:12px;align-items:center;min-height:32px;margin-bottom:6px}.head h2{flex:none}#only{flex:1;min-width:0;text-align:right;color:var(--soft);overflow-wrap:anywhere}.means{color:var(--soft);font-size:13px}
 a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--soft)}#online{flex:none;padding:6px 0}
 code,.id{font:12px/1.5 ui-monospace,Menlo,monospace}code{color:var(--soft);overflow-wrap:anywhere}
 .warn,.person.warn .said,#sum.warn{color:var(--warn)}.person.warn{color:inherit}.soft{color:var(--soft)}
@@ -182,18 +202,18 @@ select{appearance:none;padding-right:28px}.pick{position:relative;margin-left:au
 #doubts summary{display:flex;gap:8px;align-items:center;padding:10px 14px;min-height:44px}#doubts summary span{flex:1}
 #doubts div{padding:0 14px 14px 38px;display:grid;gap:8px}#doubts p{color:var(--soft)}#doubts li{overflow-wrap:anywhere;padding:3px 0}
 main{display:grid;gap:12px 40px;grid-template-columns:minmax(0,1fr)}@media(min-width:1080px){main{grid-template-columns:minmax(0,1fr) 312px}}
-#areas,.group{margin-bottom:20px}.group>.soft{margin-top:8px}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+#areas,.group{margin-bottom:24px}.group>.soft{margin-top:8px}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .rows details+details{border-top:1px solid var(--line)}
 .rows summary{display:grid;grid-template-columns:minmax(0,1fr) auto 16px;gap:4px 20px;align-items:center;padding:12px 14px;min-height:60px}
-.rows summary:hover{background:var(--hover)}.rows :is(summary,.all):focus-visible{outline-offset:-3px;border-radius:10px}
+.rows summary:hover,.rows [open]>summary{background:var(--hover)}.rows :is(summary,.all):focus-visible{outline-offset:-3px;border-radius:10px}
 .all{margin-top:16px}.rows .all{display:block;width:100%;margin:0;padding:10px 14px;min-height:44px;text-align:left;color:var(--soft);border:0;border-top:1px solid var(--line);border-radius:0;background:none}.rows .all:hover{background:var(--hover);color:var(--ink)}
-table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weight:400;text-align:left;overflow-wrap:anywhere}thead th{color:var(--soft);font-size:12px;vertical-align:bottom}tbody :is(th,td){border-top:1px solid var(--line)}
+table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weight:400;text-align:left;overflow-wrap:anywhere}thead th{color:var(--soft);font-size:12px;line-height:1.35;vertical-align:bottom}tbody :is(th,td){border-top:1px solid var(--line)}
 .bar{display:block;height:3px;border-radius:2px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;border-radius:2px;background:var(--fill)}
 .places :is(th,td){padding:9px 0 9px 20px;vertical-align:top;text-align:right;white-space:nowrap}.places :is(th,td):first-child{padding-left:14px;text-align:left;white-space:normal;min-width:min(168px,14vw)}.places :is(th,td):last-child{padding-right:14px}
-.places td:nth-child(2){width:100%;text-align:left;white-space:normal}.places tbody tr{position:relative;isolation:isolate}
-.places button{all:unset;cursor:pointer;font-weight:500}.places button::after{content:"";position:absolute;inset:0;z-index:-1}.places tr:hover button::after{background:var(--hover)}.places button[aria-pressed=true]::after{background:var(--picked)}.places button:focus-visible{outline:none}.places button:focus-visible::after{outline:2px solid var(--ink);outline-offset:-3px;border-radius:10px}
-.does{color:var(--soft);font-size:13px;line-height:21px;padding-top:.5px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}.much{display:inline-grid;grid-template-columns:auto 56px;gap:10px;align-items:center}
-.task{display:grid;min-width:0}.title{font-size:15px;font-weight:500;overflow-wrap:anywhere}.id{color:var(--soft);overflow-wrap:anywhere}
+.places :is(th,td):nth-child(2){width:100%;text-align:left;white-space:normal}.places thead th:nth-child(n){vertical-align:bottom;white-space:normal}@media(min-width:761px){.places thead th:nth-child(n+3):nth-child(-n+5){min-width:88px}}.group .head{align-items:baseline;min-height:0;margin-bottom:10px}.places tbody tr{position:relative;isolation:isolate}
+.places a{font-weight:500;text-decoration:none}.places a::before{content:"";display:inline-block;width:8px;height:8px;margin-right:10px;border-radius:3px;background:var(--fill)}.places button{all:unset;cursor:pointer;font-weight:500}.places :is(a,button)::after{content:"";position:absolute;inset:0;z-index:-1}.places tr:hover :is(a,button)::after{background:var(--hover)}.places button[aria-pressed=true]::after{background:var(--picked)}.places :is(a,button):focus-visible{outline:none}.places :is(a,button):focus-visible::after{outline:2px solid var(--ink);outline-offset:-3px;border-radius:10px}
+.does{color:var(--soft);font-size:13px;line-height:21px;padding-top:.5px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}.does.warn{color:var(--warn)}.does time{white-space:nowrap}.much{display:inline-grid;grid-template-columns:auto 56px;gap:10px;align-items:center}
+.task{display:grid;min-width:0}.title{font-size:15px;font-weight:500;overflow-wrap:anywhere}.id{color:var(--soft);overflow-wrap:anywhere}.from{font:500 13px/1.5 system-ui,sans-serif;margin-right:8px}
 .hint{color:var(--soft);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;overflow-wrap:anywhere}.hint.warn{color:var(--warn)}
 .chain{display:grid;grid-template-columns:144px 16px 164px;gap:0 12px;align-items:center}.chain>:only-child{grid-column:1/-1;justify-self:start}
 .chain>.arrow{color:var(--soft)}.free{display:grid;gap:7px;color:var(--soft);font-size:13px;line-height:1.35}
@@ -201,7 +221,7 @@ table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weig
 .person .mark{grid-row:1/3}.person .name{font-weight:500;line-height:1.35;overflow-wrap:anywhere}.person .said{grid-column:2;color:var(--soft);font-size:13px;line-height:1.35;display:flex;flex-wrap:wrap;gap:0 4px;align-items:center}
 .person .said .icon{width:14px;height:14px}.person.ok .said{color:var(--ok)}.nobody .mark{grid-row:auto}.nobody .name{color:var(--soft);font-weight:400}.nobody.wait .name{color:var(--ink)}
 .mark{width:20px;height:20px;flex:none;fill:currentColor;display:grid;place-items:center}.letter{border:1px solid var(--line);border-radius:6px;font-size:11px;font-weight:600}.ring{border:1.5px dashed var(--soft);border-radius:50%}
-.more{padding:4px 14px 16px;display:grid;gap:16px}.entry{display:grid;gap:4px}.by{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;color:var(--soft);font-size:13px}.by b{color:var(--ink);font-weight:600}.by .mark{width:16px;height:16px;color:var(--ink)}.by>*{min-width:0;overflow-wrap:anywhere}
+.more{padding:14px 14px 18px;display:grid;gap:16px;border-top:1px solid var(--line)}.more>p:last-child>a{color:var(--soft)}.more a:hover{color:var(--ink)}.entry{display:grid;gap:4px}.by{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;color:var(--soft);font-size:13px}.by b{color:var(--ink);font-weight:600}.by .mark{width:16px;height:16px;color:var(--ink)}.by>*{min-width:0;overflow-wrap:anywhere}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch}.fact{display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 12px}.label{color:var(--soft)}.warn .label{color:inherit}
 .empty{color:var(--soft)}aside{display:grid;gap:28px;align-content:start;min-width:0}.list{display:grid;gap:14px}[tabindex="-1"]:focus{outline:none}
 .did{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px}.did .mark,.app .mark{width:16px;height:16px}.did .mark{margin-top:3px}
@@ -212,5 +232,5 @@ table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weig
 .wait i{display:block;height:60px;position:relative}.wait i+i{border-top:1px solid var(--line)}.wait i::before,.wait i::after{content:"";position:absolute;left:14px;border-radius:4px;background:var(--line)}.wait i::before{top:16px;height:12px;width:38%}.wait i::after{top:36px;height:8px;width:18%}
 @media(prefers-reduced-motion:no-preference){.rows.wait{animation:wait 1.6s ease-in-out infinite}@keyframes wait{50%{opacity:.55}}}
 @media(max-width:760px){button,select,input,.head{min-height:40px}select,input{font-size:16px}.rows summary{grid-template-columns:minmax(0,1fr) 16px;row-gap:10px}.chain:empty{display:none}.chain{grid-column:1/-1;grid-row:2;grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr)}
-.places tr{display:grid;grid-template-columns:minmax(0,1fr) 52px 38px 38px 58px;column-gap:8px;align-items:baseline;padding:10px 14px}.places tbody tr{border-top:1px solid var(--line)}.places :is(th,td),.places :is(th,td):first-child,.places :is(th,td):last-child{padding:0;min-width:0;border:0}.places thead tr{align-items:end}.places thead th{white-space:normal}.places :is(th,td):nth-child(2){grid-row:2;grid-column:1/-1;width:auto}.much{display:inline}.much .bar{display:none}}
+.places tr{display:grid;grid-template-columns:minmax(0,1fr) 52px 34px 58px 56px;column-gap:8px;align-items:baseline;padding:10px 14px}.places tbody tr{border-top:1px solid var(--line)}.places :is(th,td),.places :is(th,td):first-child,.places :is(th,td):last-child{padding:0;min-width:0;border:0}.places thead tr{align-items:end}.places thead th:nth-child(n){white-space:normal;min-width:0}.places :is(th,td):nth-child(2){grid-row:2;grid-column:1/-1;width:auto}.places thead th:nth-child(2){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.group .head{flex-wrap:wrap;gap:0 12px}.means{width:100%}.much{display:inline}.much .bar{display:none}}
 @media(max-width:359px){.places :is(th,td):first-child{grid-column:1/-1}.places :is(th,td):nth-child(2){grid-row:3}.places :is(th,td):nth-child(3){grid-column:2}}`;

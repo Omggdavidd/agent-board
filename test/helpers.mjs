@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 export const BOARD = fileURLToPath(new URL('../tool/board.mjs', import.meta.url));
 const base = mkdtempSync(path.join(tmpdir(), 'agent-board-test-'));
 after(() => rmSync(base, { recursive: true, force: true }));
+// The settings of whoever runs these tests say nothing about the tool: theirs may turn off what is tested.
+process.env.GIT_CONFIG_GLOBAL = path.join(base, 'gitconfig');
+writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Alex\n\temail = alex@example.test\n[init]\n\tdefaultBranch = main\n');
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 export const gitAsync = (cwd, ...args) =>
   new Promise((resolve, reject) => {
@@ -16,7 +19,7 @@ export const gitAsync = (cwd, ...args) =>
   });
 /** The environment without the agent running these tests, so nobody is recognised by accident. */
 // No agent, and a person who says so: with no terminal the board would ask. Clash warnings have their own tests.
-export const bare = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
+export const bare = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
 
 export function exec(cwd, args, { input = '', env = {} } = {}) {
   return new Promise((resolve) => {

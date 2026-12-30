@@ -2,14 +2,17 @@
 // to what's there and never replaces it, and leaves committing to the person.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardError } from './git.mjs';
 import { append, child, drop, spans } from './jsonedit.mjs';
+import { isPrefix } from './secrets.mjs';
 import { TOOL } from './text.mjs';
 
 export const FOLDER = '.agent-board';
+/** The two places a board can be: hidden, or on a branch of its own. */
+export const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** One person's own switch, in their git settings: nothing is heard or written here, and nothing changes for anyone else. */
 const OFF = 'agentboard.off';
@@ -442,4 +445,23 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
     lines.push([false, error.message]);
   }
   return lines;
+}
+
+/** Where a board is kept, from the file that says so. */
+export function readBoard(from, log) {
+  let value;
+  try {
+    const is = statSync(from);
+    if (!is.isFile() || is.size > 64 * 1024) throw new Error('not a settings file'); // a link can point at something without an end
+    value = JSON.parse(readFileSync(from, 'utf8'));
+  } catch {
+    throw new BoardError(`${from} can't be read as JSON.`);
+  }
+  // Both end up as arguments to git, so neither may look like an option or a command to run. The board writes only to
+  // its own two places, so no setting can point it at a branch with someone's work on it.
+  const okRemote = (name) => name === '.' || /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name);
+  if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
+  const mine = log.config('agentboard.remote');
+  if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
+  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, secrets: Array.isArray(value.secrets) ? value.secrets.filter(isPrefix) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
 }
