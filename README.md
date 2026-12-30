@@ -30,24 +30,46 @@ Add `--page` to see it in your browser.
 
 ## Add it to your repository
 
-From the root of your repository, see what it would change, then do it:
+One command, from the root of your repository:
 
 ```bash
-node /path/to/agent-board/tool/board.mjs init --dry-run
+npx github:OWNER/agent-board init
 ```
+
+Add `--dry-run` to see what it would change first. It copies itself into `.agent-board/`, and adds a few lines to `AGENTS.md` and to the settings of the apps below, without replacing what's there. Commit and push that, and everyone who pulls has the board. If you have a formatter or linter, tell it to skip `.agent-board/`.
+
+## Join it
+
+Each teammate pulls, then runs this once:
 
 ```bash
-node /path/to/agent-board/tool/board.mjs init
+node .agent-board/board.mjs join
 ```
 
-It copies itself into `.agent-board/`, and adds to `.claude/settings.json`, `.codex/hooks.json` and `AGENTS.md` without replacing what's there. Commit that, and everyone who pulls has the board. The live updates start once it's committed. `doctor` says what still needs you:
+It checks that this computer can read and write the board, and says what each agent app on it still needs. That's usually one approval, which only you can give: no program should approve hooks for you.
 
-- **Claude Code:** start it in the repository root and accept the trust question.
-- **Codex:** trust the project, then approve both hooks under `/hooks`. Codex's sandbox blocks the network and `.git`, so it asks before an agent writes to the board.
+| App | Follows the rules | Is told what others changed |
+| --- | --- | --- |
+| Claude Code | yes | before each prompt |
+| Codex | yes | before each prompt |
+| Antigravity | yes | before each prompt, and while it works |
+| Grok | yes | after a command it runs |
+| Copilot CLI | yes | at the start of a session |
+| Any other that reads `AGENTS.md` | yes | no: it has to look |
 
-- **A formatter or linter:** tell it to skip `.agent-board/`.
+`init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board.
 
-Other agents can use it too: the rules are in `AGENTS.md`, and it's an ordinary command. They don't get the live updates. If the board can't tell their sessions apart, give each its own name with `--as Name#2`. Subagents need that too.
+## See it
+
+- **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
+- **On your computer:** `node .agent-board/board.mjs page`, which updates by itself.
+- **In a terminal:** `status`, or `show <task>`.
+
+## Who really wrote that?
+
+A name on the board is what the writer typed. On GitHub there's better: GitHub records which account made each push, and nobody can type that. `accounts` lists the accounts behind each name. `status` and the page on your computer speak up when one account pushed both the work and its check under two people's names, or when one name came from two accounts.
+
+This reads GitHub through its own `gh` command, with your sign-in, and never sees your token. Without `gh` everything else works the same. It says which account pushed. It can't say which agent it was, or whether they did what they wrote.
 
 **Forks:** the board has to be on the one repository everybody reads and may push to, not on each person's fork. Name that remote with `init --remote upstream`. A clone that calls it something else says so with `git config agentboard.remote origin`.
 
@@ -65,7 +87,7 @@ Other agents can use it too: the rules are in `AGENTS.md`, and it's an ordinary 
 | `show <task>` | Everything known about it, and the line to check it with. |
 | `confirm` or `reject` | Says what the checker ran and saw, for the exact result they looked at. |
 
-Run `node .agent-board/board.mjs help` for the rest. Before each prompt, Claude Code and Codex are told what others changed, in a few lines, or nothing if nothing did.
+Run `node .agent-board/board.mjs help` for the rest. An agent is told what others changed in a few lines, or nothing if nothing did.
 
 A task whose agent has been silent for 45 minutes is free to take, and that silence isn't counted as work. A task that failed twice, or took over an hour, is marked hard. Change these with `settings`.
 
@@ -73,23 +95,19 @@ Working alone? Another session of yours can check, or so can you, from your own 
 
 ## How it works
 
-Each entry is one small commit on its own ref, `refs/agent-board/log`, on your remote. Its message is the entry. Its only file tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
+Each entry is one small commit on your remote, on a branch called `agent-board` that shares nothing with your code. Its message is the entry. Its files are the page, and one that tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
 
-It never touches your branches, your working files, your index or your commits. The ref isn't in a normal clone. A clone that uses the board keeps a copy, which `git log --all` shows too (add `--exclude='refs/agent-board/*'` before `--all` to hide it). See it yourself:
+It never touches your own branches, your working files, your index or your commits. GitHub Actions and Vercel don't build the branch. Another service that builds every branch may, so turn that off for `agent-board`. A clone keeps its own copy of the entries, which `git log --all` shows too (add `--exclude='refs/agent-board/*'` before `--all` to hide it).
 
-```bash
-git fetch origin refs/agent-board/log && git log FETCH_HEAD
-```
-
-Sessions that may only push branches, such as Claude Code in the cloud, need `init --branch`, which keeps the log on a branch called `agent-board`. GitHub Actions and Vercel don't build it; another service that builds every branch may, so turn that off there. On a board that already exists, this moves it: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
+Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/log` instead. That's also how it starts anywhere but GitHub. There's then no page for the team and no record of accounts, and sessions that may only push branches, such as Claude Code in the cloud, can't write to it. `init --branch` and `init --hidden` also move a board that exists: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
 
 ## What it doesn't do
 
-- **It doesn't prove who wrote something.** Names are labels. Anyone who can push to the repository can write any name, and an agent can give itself another one, so this is for a team that trusts each other.
+- **It doesn't stop someone using another name.** Anyone who can push to the repository can write any name, and an agent can give itself another one. GitHub's record can show that afterwards; nothing refuses it. This is for a team that trusts each other.
 - **It can't make a check honest.** It asks the checker what they ran, and keeps the answer where everyone can read it.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one.
 - **The hooks run a file from your repository.** They run it only as it was committed, and only in the repository they were approved for. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can edit the file could then run anything outside the sandbox.
-- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. That is the only other address it contacts. Where the host doesn't answer, a computer with the wrong time can take a task too early.
+- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't start agents, merge code or lock files.**
 
 Windows isn't tested yet.

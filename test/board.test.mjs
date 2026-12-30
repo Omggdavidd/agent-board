@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { findSecret } from '../tool/secrets.mjs';
-import { exec, git, team } from './helpers.mjs';
+import { BOARD, bare, exec, git, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
 const claude2 = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-two' };
@@ -13,6 +14,16 @@ const codex = { CODEX_THREAD_ID: 'thread-one' };
 const result = async (repo, task) => ['--result', / --result (\w+)/.exec((await exec(repo, ['show', task])).out)[1]];
 
 describe('the commands', { concurrency: 4 }, () => {
+  it("doesn't break when what reads it stops early, as `head` does", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const child = spawn(process.execPath, [BOARD, 'claim', 'a'], { cwd: alex, env: bare });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (chunk) => (err += chunk));
+    assert.deepEqual([await new Promise((resolve) => child.on('close', resolve)), err], [0, '']);
+    assert.match((await exec(alex, ['status'])).out, /Being worked on \(1\)/);
+  });
+
   it('take a task from claim to checked, across two computers', async () => {
     const { clones: [alex, sam] } = await team();
     assert.match((await exec(alex, ['claim', 'api/limits', '--title', 'Rate limits'], { env: claude })).out, /api\/limits is yours/);

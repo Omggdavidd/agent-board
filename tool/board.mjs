@@ -90,6 +90,10 @@ const COMMANDS = {
   demo: { args: [], options: { page: flag }, run: demo },
 };
 
+// Agents pipe this into `head`, which stops reading early. What was written to the board is written; that isn't a crash.
+process.stdout.on('error', (error) => {
+  if (error.code !== 'EPIPE') throw error;
+});
 const say = (line = '') => process.stdout.write(`${line}\n`);
 
 function readConfig(log) {

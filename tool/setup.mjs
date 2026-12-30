@@ -216,7 +216,7 @@ function written(folder) {
 export function plan(root, settings) {
   const changes = [];
   const want = (file, full, before, text) => {
-    if (text !== before) changes.push({ file, full, text, how: before === '' ? 'new' : 'add to' });
+    if (text !== before) changes.push({ file, full, text, how: before === '' ? 'new' : before.includes(OPEN) ? 'update' : 'add to' });
   };
   const target = ownFolder(root);
   const names = readdirSync(HERE).filter((entry) => entry.endsWith('.mjs')).sort();
