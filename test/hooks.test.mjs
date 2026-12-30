@@ -200,6 +200,18 @@ describe('the hooks', { concurrency: 4 }, () => {
     symlinkSync(path.join(nested, '.git'), path.join(away, '.git'));
     git(nested, 'config', 'core.worktree', away);
     for (const file of files) assert.equal(start(file, nested), null, 'inside, pointing away');
+    // Nor may anything between it and this one end the search early.
+    const under = path.join(alex, 'v1/evil');
+    impostor(under, alex, ran);
+    for (const make of [() => writeFileSync(path.join(alex, 'v1/.git'), 'nonsense'), () => { rmSync(path.join(alex, 'v1/.git')); git(path.join(alex, 'v1'), 'init', '-q'); git(path.join(alex, 'v1'), 'config', 'core.worktree', path.join(alex, 'vendor')); }]) {
+      make();
+      for (const file of files) assert.equal(start(file, under), null, 'something between');
+    }
+    const sub = path.join(alex, 'sub');
+    mkdirSync(sub);
+    git(sub, 'init', '-q');
+    git(sub, 'config', 'core.worktree', under);
+    for (const env of [{}, { CLAUDE_PROJECT_DIR: sub }]) assert.match(start(files[0], sub, env).additionalContext, /"Alex"/);
     impostor(dir, alex, ran);
     for (const file of files) for (const env of [{}, { CLAUDE_PROJECT_DIR: alex }]) assert.equal(start(file, alex, env), null, 'above');
     assert.ok(!existsSync(ran), 'neither of theirs ran');
@@ -236,8 +248,10 @@ describe('the hooks', { concurrency: 4 }, () => {
     const blob = git(nested, 'rev-parse', 'HEAD:.agent-board/board.json');
     rmSync(path.join(nested, '.git/objects', blob.slice(0, 2), blob.slice(2)));
     for (const [key, value] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'o'], ['remote.o.promisor', 'true'], ['remote.o.url', dir], ['remote.o.uploadpack', evil], ['protocol.file.allow', 'always']]) git(nested, 'config', key, value);
-    start(nested);
-    assert.ok(!existsSync(ran), 'a file still to be fetched');
+    for (const env of [{}, oldGit(dir)]) {
+      fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd: nested }, env);
+      assert.ok(!existsSync(ran), 'a file still to be fetched');
+    }
   });
 
   it('end when a repository above points back into this one', async () => {
@@ -286,15 +300,59 @@ describe('the hooks', { concurrency: 4 }, () => {
     }
   });
 
+  /** A stand-in for an old git: it prints --path-format back and goes on, and knows nothing of GIT_NO_LAZY_FETCH. */
+  const oldGit = (dir) => {
+    const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    mkdirSync(path.join(dir, 'bin'));
+    writeFileSync(path.join(dir, 'bin/git'), `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nfor a do shift; case "$a" in --path-format=*) echo "$a";; *) set -- "$@" "$a";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    return { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` };
+  };
+
   it('work with a git from before 2.31', async () => {
     const { dir, clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
-    // That one doesn't know --path-format: it prints the words back and goes on.
-    const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-    mkdirSync(path.join(dir, 'bin'));
-    writeFileSync(path.join(dir, 'bin/git'), `#!/bin/sh\nfor a do shift; case "$a" in --path-format=*) echo "$a";; *) set -- "$@" "$a";; esac; done\nexec '${real}' "$@"\n`, { mode: 0o755 });
-    const PATH = `${path.join(dir, 'bin')}:${process.env.PATH}`;
-    assert.match(fire(alex, files[1], 'SessionStart', { session_id: 'n' }, { PATH }).additionalContext, /"Alex"/);
+    assert.match(fire(alex, files[1], 'SessionStart', { session_id: 'n' }, oldGit(dir)).additionalContext, /"Alex"/);
+  });
+
+  it('work in every kind of checkout, and give a command that runs there', async () => {
+    const { dir, remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const first = git(alex, 'rev-list', '--max-parents=0', 'HEAD');
+    const named = (cwd) => { git(cwd, 'config', 'user.name', 'Alex'); git(cwd, 'config', 'user.email', 'a@example.test'); };
+    const at = (...names) => path.join(dir, ...names);
+    git(dir, 'clone', '-q', '--bare', remote, at('proj/.bare'));
+    writeFileSync(at('proj/.git'), 'gitdir: ./.bare\n');
+    named(at('proj'));
+    git(at('proj'), 'worktree', 'add', '-q', at('proj/main'), 'main');
+    git(at('proj'), 'worktree', 'add', '-q', '-b', 'old', at('proj/old'), first);
+    git(dir, 'clone', '-q', '--separate-git-dir', at('elsewhere'), remote, at('apart'));
+    named(at('apart'));
+    git(at('apart'), 'worktree', 'add', '-q', '-b', 'old', at('apart-old'), first);
+    git(alex, 'worktree', 'add', '-q', '-b', 'old', at('alex-old'), first);
+    git(alex, 'worktree', 'add', '-q', '-b', 'new', path.join(alex, 'trees/new'));
+    for (const where of ['proj/main', 'proj/old', 'apart', 'apart-old', 'alex-old', 'alex/trees/new']) {
+      const said = fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd: at(where) })?.additionalContext ?? '';
+      assert.match(said, /"Alex"/, where);
+      const [, script] = /Before starting work: node (\S+) claim/.exec(said);
+      assert.match(execFileSync(process.execPath, [script, 'status'], { cwd: at(where), encoding: 'utf8', env: bare }), /"a"/, where);
+    }
+  });
+
+  it("know an agent's own task in a worktree with a name of its own", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    git(alex, 'config', 'extensions.worktreeConfig', 'true');
+    const tree = path.join(alex, 'trees/x');
+    git(alex, 'worktree', 'add', '-q', '-b', 'x', tree);
+    git(tree, 'config', '--worktree', 'agentboard.name', 'Robin');
+    await exec(tree, ['claim', 'a'], { env: claude });
+    assert.match(fire(alex, files[0], 'SessionStart', { session_id: 'session-one', cwd: tree }).additionalContext, /You hold "a"/);
+  });
+
+  it('copy safely when two containers give them the same process number', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart[0].hooks[0];
+    assert.ok(!command.includes('$$'), 'no name made from it');
   });
 
   it('keep one whole copy of what they run, whatever the commit says to leave out', async () => {

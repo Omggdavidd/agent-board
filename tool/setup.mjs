@@ -40,10 +40,12 @@ const command = (app, id) =>
     // The .git folder that a checkout shares with its worktrees, or nothing when git didn't make this one.
     'own() { ( cd "$1" && a="$(g rev-parse --git-dir)" && b="$(g rev-parse --git-common-dir)" && b="$(cd "$b" && pwd -P)" && cd "$a" && a="$(pwd -P)" && case "$a" in "$b"|"$b"/worktrees/*) printf "%s\\n" "$b";; esac ); }',
     `w="$(cd "${app === 'claude' ? '${CLAUDE_PROJECT_DIR:-.}' : '.'}" && pwd -P)" || exit 0`,
+    // The checkout we are in, the outermost one of the same repository, and the .git folder both share.
+    'i=',
     'd=',
     's=',
     // Folder by folder, never by where git says a repository's files are: its settings can put them anywhere.
-    `while [ -n "$w" ]; do if [ -e "$w/.git" ]; then x="$w"; has "$x" || x="$(g -C "$w" worktree list --porcelain | sed -n '1s/^worktree //p')"; if [ -n "$x" ] && has "$x"; then r="$(own "$x")"; if [ -n "$r" ]; then [ "\${s:-$r}" = "$r" ] || exit 0; d="$x"; s="$r"; fi; fi; fi; w="\${w%/*}"; done`,
+    `while [ -n "$w" ]; do r=; [ -e "$w/.git" ] && r="$(own "$w")"; if [ -n "$r" ]; then x="$w"; has "$x" || x="$(g -C "$w" worktree list --porcelain | sed -n '1s/^worktree //p')"; if [ -n "$x" ] && has "$x" && [ "$(own "$x")" = "$r" ]; then [ "\${s:-$r}" = "$r" ] || exit 0; i="\${i:-$w}"; d="$x"; s="$r"; fi; fi; w="\${w%/*}"; done`,
     '[ -n "$d" ] || exit 0',
     `[ "$(g -C "$d" config --type=bool --get ${OFF})" = true ] && exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
@@ -52,8 +54,9 @@ const command = (app, id) =>
     // File by file, because git archive leaves out or rewrites what .gitattributes names. Under another name until it's
     // whole: two sessions may do this at once, and an app may stop one halfway. The one that comes second takes its own
     // away. Older copies stay, as one may be running.
-    `[ -d "$c/$t" ] || { n="$c/new-$$"; rm -rf "$n"; mkdir -p "$n/${FOLDER}" && g -C "$d" ls-tree --name-only "$t" | while IFS= read -r f; do case "$f" in */*|.*) ;; *.mjs|board.json) g -C "$d" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; rm -rf "$n" "$c/$t/new-$$"; } 2>/dev/null`,
-    `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$d" || exit 0`,
+    'n=',
+    `[ -d "$c/$t" ] || { mkdir -p "$c" && n="$(mktemp -d "$c/new-XXXXXX")" && mkdir "$n/${FOLDER}" && g -C "$d" ls-tree --name-only "$t" | while IFS= read -r f; do case "$f" in */*|.*) ;; *.mjs|board.json) g -C "$d" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; [ -n "$n" ] && rm -rf "$n" "$c/$t/\${n##*/}"; } 2>/dev/null`,
+    `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$i" --from "$d" || exit 0`,
   ].join('; ');
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));
 

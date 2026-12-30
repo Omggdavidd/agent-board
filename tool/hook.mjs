@@ -1,6 +1,6 @@
 // What an agent app runs when a session starts, before each prompt, or after a command. It prints a few lines for the
 // agent and always exits 0: a slow network or a broken board must never hold up someone's prompt.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { label } from './rules.mjs';
@@ -40,12 +40,18 @@ function answer(app, event, text) {
   return { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
 }
 
-export function hook(open, { app, root, input = readInput() }) {
+/** Where the agent finds the board: in the first of these checkouts that has its folder, or else in this copy. */
+function file(checkouts) {
+  const has = checkouts.find((root) => root && existsSync(path.join(root, '.agent-board')));
+  return has ? path.join(has, '.agent-board/board.mjs') : fileURLToPath(new URL('./board.mjs', import.meta.url));
+}
+
+export function hook(open, { app, checkouts = [], input = readInput() }) {
   const at = moment(app, input);
   if (!at) return '';
   const { session, start } = at;
   const cwd = at.cwd ?? (typeof input.cwd === 'string' ? input.cwd : process.cwd());
-  runFrom(cwd, root ? path.join(root, '.agent-board/board.mjs') : fileURLToPath(new URL('./board.mjs', import.meta.url)));
+  runFrom(cwd, file(checkouts));
   const log = open({ cwd, timeout: NETWORK, deadline: Date.now() + TOTAL });
   const now = log.now();
   const name = app === 'claude' && process.env.CURSOR_VERSION ? 'Cursor' : (APPS[app] ?? 'Agent');

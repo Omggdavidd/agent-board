@@ -123,12 +123,12 @@ function readConfig(log) {
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
-/** The repository a hook serves, when this is the copy it took out of the last commit. */
+/** The checkout a hook serves, when this is the copy it took out of the last commit. */
 let hooked = null;
 
 /** An installed copy serves the repository it's in, even when the agent is in another one inside it. */
 function home(cwd) {
-  // Never the folder the agent is in: it can look like a worktree of this repository and bring git settings of its own.
+  // The one that the hook found git had made. The folder an agent is in can look like one and bring its own settings.
   if (hooked) return hooked;
   const here = path.dirname(fileURLToPath(import.meta.url));
   if (path.basename(here) !== FOLDER) return cwd;
@@ -566,13 +566,14 @@ function join(ctx, _args, { name }) {
 
 function runHook(argv) {
   try {
-    const app = argv[argv.indexOf('--app') + 1];
-    if (argv.includes('--root')) hooked = argv[argv.indexOf('--root') + 1];
+    const given = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
+    const app = given('--app');
+    hooked = given('--root');
     const out = hook((options) => {
       const log = open(options);
       if (APPS.includes(app)) log.remember(`fired-${app}`, { at: Date.now() });
       return log;
-    }, { app, root: hooked });
+    }, { app, checkouts: [hooked, given('--from')] });
     if (out) process.stdout.write(out);
   } catch (error) {
     if (process.env.AGENT_BOARD_DEBUG) process.stderr.write(`agent-board: ${error.stack}\n`);
