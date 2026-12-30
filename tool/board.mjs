@@ -12,6 +12,7 @@ import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
+import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
@@ -82,6 +83,17 @@ Looking
   online                            the address of the page your whole team can open
   accounts                          which GitHub account pushed the entries under each name
 
+Running several agents
+  crew                              starts the agent apps on this computer, gives each one task at a time, and goes on until
+                                    the board has nothing left for them. Shows what it will do and asks first
+       --build claude,codex --check grok
+                                    who does what; claude,claude is two of them. Builders also check when no checker is free
+       --tasks web/a,web/b          only these. Otherwise what you added or made; --team takes everyone's
+       --hours 3 --runs 20          when to stop at the latest; --stay waits for more work until then
+       --dry-run                    only shows what it would do
+                                    another app, another account or other settings, on this computer only:
+                                    git config agentboard.crew.<name> "<command that reads its task from standard input>"
+
 Adding
   add <task> [--title "…"]          for someone to pick up
   say <task> "…"                    a message on a task, whoever has it
@@ -144,6 +156,7 @@ const COMMANDS = {
   checked: { args: ['commit?'], run: checked },
   status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
+  crew: { args: [], options: { build: text, check: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, 'dry-run': flag, yes: flag }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   unread: { args: [], run: unread },
@@ -1207,6 +1220,11 @@ function whileYouWorked(ctx) {
   if (fresh.length > 5) say(`\nOthers wrote ${fresh.length} entries since you last wrote: ${TOOL} unread`);
   else if (fresh.length) say(`\nSince you last wrote.${theirs(ctx)}\n${fresh.map((event) => `- ${change(event, { board, me })}`).join('\n')}`);
   log.remember('unread', { ...seen, [mine]: board.events.at(-1)?.id });
+}
+
+function startCrew(ctx, _args, options) {
+  if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
+  return crew(ctx, options, { say, current, put, agreed });
 }
 
 function showOnline(ctx) {

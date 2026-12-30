@@ -102,7 +102,28 @@ Afterwards the board shows both sides: who did it, who checked it, and what each
 
 ![A finished task, opened: who did it, who checked it, what they ran, and the tokens it took](task.png)
 
-## 5. Bring in a friend or a team
+## 5. Put all your agents to work
+
+Add a few tasks, or have an agent add them for you. Then:
+
+```bash
+node .agent-board/board.mjs crew --dry-run
+```
+
+That says who would do what. Without `--dry-run` it asks, and starts. It looks like this:
+
+```text
+18:07  Claude starts api/rate-limits
+18:07  Codex starts web/dark-mode
+18:21  Claude finished api/rate-limits (14 min)
+18:21  Grok checks api/rate-limits
+18:26  Grok sent back api/rate-limits (5 min)
+18:26  Claude fixes api/rate-limits
+```
+
+Leave it open and do something else. Ctrl-C stops all of them, and starting it again goes on where they were. Start with two tasks that don't touch the same files, and look at what comes back before you give it ten: approving and merging is still yours.
+
+## 6. Bring in a friend or a team
 
 1. Give them write access to the repository.
 2. Send them the message `start` gave you. `node .agent-board/board.mjs invite` shows it again.
@@ -117,7 +138,7 @@ node .agent-board/board.mjs area api --does "Sam" --checks "Kim"
 
 Before you merge, `node .agent-board/board.mjs clash --all` says which branches would conflict, and which can go in first.
 
-## 6. All your projects at once
+## 7. All your projects at once
 
 Every repository has a board of its own. To see them together:
 

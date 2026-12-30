@@ -41,7 +41,11 @@ export const asker = () => asked;
 
 export function whoami(log, { as, app, session, env = process.env, terminal = [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY) } = {}) {
   const person = personName(log, env);
-  if (app) return { person, agent: app, worker: short(session), session: short(session) };
+  if (app) {
+    // A hook doesn't see what the agent types, but one that was given a name for all it writes hears the news under it.
+    const named = env.AGENT_BOARD_AS?.startsWith(`${app}#`) ? parse(env.AGENT_BOARD_AS, person, short(session)) : null;
+    return named ?? { person, agent: app, worker: short(session), session: short(session) };
+  }
   let found = APPS.filter((entry) => entry.on(env));
   if (found.length > 1) found = nearest(found);
   asked = found.length === 1 ? { app: found[0].app, id: found[0].session(env) ?? null } : null;

@@ -61,6 +61,46 @@ It remembers what it compared, so a repeat look does only what changed. On a rep
 
 It needs git 2.45. It can't see that two changes break each other when git can merge them, nor work nobody has pushed. For something only one branch can have, such as the next database migration number, claim it as a task: `claim migrations/0203`.
 
+## A crew
+
+`crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks. A checker takes finished work, from another app first. When no checker is free, a builder with nothing to build checks too, never its own work. Each start of an agent is for one thing, so each begins with a clean memory.
+
+**Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
+
+**Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch.
+
+**What they may do.** Each app keeps its own safety, and none is started with its checks turned off:
+
+| App | How it's started |
+| --- | --- |
+| Claude Code | `auto` mode: the app decides what is safe. The usual commands for merging and force-pushing are refused |
+| Codex | Its sandbox, with its own review of what goes outside it |
+| Grok | `auto` mode, and it may push a branch. The usual commands for merging and force-pushing are refused |
+| Antigravity | A list of commands it may run. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
+| Copilot CLI | Its assisted approval |
+
+All are told never to merge, push to the main branch or force-push. That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
+
+**Pull requests.** On GitHub, with its `gh` command signed in, the crew looks once a minute at those its own agents opened in the last week, also after a restart. A fork's branch of the same name is ignored, and so is a review by someone outside the repository's team. One with a failed check, a review that asks for changes, or a conflict goes back on the board as rejected by "Crew". It passes on which check failed, never what a reviewer wrote: the builder reads that there. When GitHub didn't start the checks at all, over a payment for example, or the builder already looked and changed nothing, the crew tells you instead. After 4 tries it leaves the task to you.
+
+**When one stops halfway,** out of credits for example, it's started once more. The second time in a row it's out, its last words are shown, and its task goes to another. A dropped connection doesn't count.
+
+**When you stop it,** its agents stop too, and what they had claimed stays theirs: start the crew again and they go on. If the crew itself is killed, its agents may still be running. The next start tells you which, and waits for you to stop them.
+
+**A long build** keeps its claim: after 25 quiet minutes the crew writes a note that it's still being worked on.
+
+**Its log.** Every run's output is in `.git/agent-board/crew/`.
+
+**Another app, account or model.** Give the command line yourself. It reads its orders from standard input, and the setting stays on this computer:
+
+```bash
+git config agentboard.crew.deepseek "deepseek run -"
+git config agentboard.crew.claude2 "CLAUDE_CONFIG_DIR=~/.claude-work claude -p --permission-mode auto"
+node .agent-board/board.mjs crew --build claude,claude2 --check deepseek
+```
+
+An app you name this way works under the rules in your command line, so look at what they allow.
+
 ## Who does what
 
 The first part of a task's name is its area: `web/header` is in `web`.
