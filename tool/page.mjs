@@ -112,6 +112,8 @@ function why(t){
  else if(t.state==='to-check')out.push(['','By '+t.result.who+', ',ago(t.result.at)]);
  else if(t.state==='done')out.push(t.check?['ok','By '+t.result.who+', checked by '+t.check.who]:['','By '+t.result.who+', not checked by anyone else']);
  if(t.state==='open'&&t.sentBack)out.push(['warn','Sent back by '+t.sentBack.who+': '+t.sentBack.why]);
+ const last=t.notes.filter((n)=>n.tried).at(-1);
+ if(last&&t.state==='open'&&last.at>=(t.sentBack?.at??0))out.push(['',last.who+' tried: '+last.tried]);
  if(t.hard)out.push(['warn',t.tries+(t.tries===1?' try':' tries')+' and '+t.worked+' min of work so far']);
  return out}
 function entry(by,at,where,parts){

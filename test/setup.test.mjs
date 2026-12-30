@@ -273,8 +273,18 @@ describe('init', { concurrency: 4 }, () => {
   it('leaves the repository alone when the remote says no', async () => {
     const { remote, clones: [alex] } = repo({ people: ['Alex'] });
     writeFileSync(path.join(remote, 'hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    assert.equal((await exec(alex, ['init'])).code, 1);
+    const { code, out } = await exec(alex, ['init']);
+    assert.equal(code, 1);
+    assert.doesNotMatch(out, /Writ|Wrote|board\.mjs/); // nothing was, so it doesn't say so
     assert.equal(git(alex, 'status', '--porcelain'), '');
+  });
+
+  it('says git may be signed in as somebody else when the host hides a private repository', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'remote', 'set-url', 'origin', 'git@github.invalid:team/app.git');
+    const ssh = (words) => ({ env: { GIT_SSH_COMMAND: `sh -c 'echo "${words}" >&2; exit 1'` } });
+    assert.match((await exec(alex, ['init'], ssh('ERROR: Repository not found.'))).err, /Repository not found\. If it does exist, git on this computer may be signed in as someone who can't see it/);
+    assert.doesNotMatch((await exec(alex, ['init'], ssh('sh: git-upload-pack: command not found'))).err, /signed in/);
   });
 
   it('starts one board when two people set it up at once', async () => {
@@ -289,6 +299,16 @@ describe('init', { concurrency: 4 }, () => {
     await exec(alex, ['init', '--branch']);
     await exec(alex, ['claim', 'a']);
     assert.match(git(remote, 'log', '-1', '--format=%s', 'agent-board'), /Alex claimed a \[skip ci\]/);
+    // Vercel ignores [skip ci] and reads this from the commit instead.
+    assert.deepEqual(JSON.parse(git(remote, 'show', 'agent-board:vercel.json')), { git: { deploymentEnabled: false } });
+  });
+
+  it('starts no build when it moves to a branch either: the entry it moves with says so too', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    assert.equal(git(remote, 'ls-tree', '--name-only', 'refs/agent-board/log'), 'vercel.json');
+    assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
+    assert.equal(git(remote, 'ls-tree', '--name-only', 'agent-board'), 'vercel.json');
   });
 
   it('works alone, with no remote', async () => {

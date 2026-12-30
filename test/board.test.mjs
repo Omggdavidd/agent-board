@@ -122,6 +122,17 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.match((await exec(alex, ['claim', 'b', '--title', '--take'])).err, /See:/, 'a forgotten text is still noticed');
   });
 
+  it("don't call a task untried once someone has handed it back", async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['add', 'a']);
+    assert.match((await exec(sam, ['status'])).out, /nobody has tried it/);
+    await exec(alex, ['claim', 'a']);
+    await exec(alex, ['release', 'a', '--tried', 'the wrong file', '--next', 'the other one']);
+    const { out } = await exec(sam, ['status']);
+    assert.match(out, /Alex tried: .?the wrong file/);
+    assert.doesNotMatch(out, /nobody has tried it/);
+  });
+
   it('show what an earlier try learned, dead ends too', async () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'cache'], { env: claude });

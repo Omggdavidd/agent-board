@@ -73,7 +73,7 @@ Working alone? Another session of yours can check, or so can you, from your own 
 
 ## How it works
 
-Each entry is one small commit on its own ref, `refs/agent-board/log`, on your remote. The commit has no files: its message is the entry. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
+Each entry is one small commit on its own ref, `refs/agent-board/log`, on your remote. Its message is the entry. Its only file tells Vercel not to build it. Git refuses a push that doesn't follow the newest entry, so when two agents claim at once, one gets in. The other reads the new log, sees the task is taken, and is told so.
 
 It never touches your branches, your working files, your index or your commits. The ref isn't in a normal clone. A clone that uses the board keeps a copy, which `git log --all` shows too (add `--exclude='refs/agent-board/*'` before `--all` to hide it). See it yourself:
 
@@ -81,7 +81,7 @@ It never touches your branches, your working files, your index or your commits. 
 git fetch origin refs/agent-board/log && git log FETCH_HEAD
 ```
 
-Sessions that may only push branches, such as Claude Code in the cloud, need `init --branch`, which keeps the log on a branch called `agent-board`. On a board that already exists, this moves it: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
+Sessions that may only push branches, such as Claude Code in the cloud, need `init --branch`, which keeps the log on a branch called `agent-board`. GitHub Actions and Vercel don't build it; another service that builds every branch may, so turn that off there. On a board that already exists, this moves it: the old place is taken away, so nobody can claim there by mistake. Commit and push right after, because teammates can't use the board until they pull.
 
 ## What it doesn't do
 

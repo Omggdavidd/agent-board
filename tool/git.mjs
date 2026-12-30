@@ -1,9 +1,9 @@
 // The log, kept in the team's own git remote.
 //
-// Each entry is one commit with no files, on a ref of its own: the message is the entry, and the parent is the entry
-// before it. A push that doesn't follow the newest entry is rejected by git, so when two agents write at once exactly
-// one gets in, and the other reads the new log and decides again. Nothing here touches the working tree, the index,
-// HEAD or a branch.
+// Each entry is one commit with none of the project's files, on a ref of its own: the message is the entry, and the
+// parent is the entry before it. A push that doesn't follow the newest entry is rejected by git, so when two agents
+// write at once exactly one gets in, and the other reads the new log and decides again. Nothing here touches the
+// working tree, the index, HEAD or a branch.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -62,7 +62,9 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       if (/does not appear to be a git repository|No such remote/i.test(got.err) && !run(['remote'], { allow: true }).out.split('\n').includes(remote)) {
         throw new BoardError(`This board is on a remote called "${remote}", which this clone doesn't have. If yours has another name: git config agentboard.remote <name>`);
       }
-      throw new BoardError(`The board couldn't be read from ${remote}: ${reason(got.err)} Check that this works, then try again: git fetch ${remote}`, got.err);
+      // Git hosts say this about a private repository too, when git is signed in as somebody who can't see it.
+      const hidden = /repository .*not found|project .*could not be found/i.test(got.err) ? ' If it does exist, git on this computer may be signed in as someone who can\'t see it.' : '';
+      throw new BoardError(`The board couldn't be read from ${remote}: ${reason(got.err)}${hidden} Check that this works, then try again: git fetch ${remote}`, got.err);
     }
     const tip = run(['rev-parse', '--verify', temp]).out.trim();
     run(['update-ref', '-d', temp], { allow: true });
@@ -196,7 +198,10 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       : `There is no board on ${remote === '.' ? 'this computer' : remote} yet. Run: init${remote === '.' ? '' : `. If ${remote} is your own fork, name the shared repository's remote first: git config agentboard.remote <name>`}`;
 
   function write(parent, entry) {
-    const tree = run(['hash-object', '-w', '-t', 'tree', '--stdin'], { input: '' }).out.trim();
+    // The one file every entry has. On a branch, Vercel would build a preview for each entry: it ignores [skip ci], but
+    // it reads this from the commit itself. Every entry has it, so a board that moves to a branch isn't built either.
+    const quiet = run(['hash-object', '-w', '--stdin'], { input: '{"git":{"deploymentEnabled":false}}\n' }).out.trim();
+    const tree = run(['mktree'], { input: `100644 blob ${quiet}\tvercel.json\n` }).out.trim();
     // Plain ASCII, so no commit encoding setting can change what was written.
     // The random part keeps two agents that write the same words in the same second from making the same commit: git
     // would tell both of them their push went through.

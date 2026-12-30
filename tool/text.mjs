@@ -42,6 +42,9 @@ export function line(task, now) {
   else if (task.state === 'to-check') marks.push(`by ${label(task.result.who)}, waiting ${ago(now - task.result.at)}`);
   else if (task.state === 'done') marks.push(`${label(task.result.who)}, ${task.check ? `checked by ${label(task.check.who)}` : 'not checked by anyone else'}`);
   if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${label(task.sentBack.who)}: ${quote(task.sentBack.why, 120)}`);
+  // The notes are where a try is written down, so without this a task handed back once would look untouched.
+  const last = task.notes.findLast((note) => note.tried);
+  if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${label(last.who)} tried: ${quote(last.tried, 120)}`);
   if (task.hard) marks.push(`hard: ${task.tries} ${task.tries === 1 ? 'try' : 'tries'}, ${ago(task.worked)} of work so far`);
   return `${name}\n    ${marks.join('\n    ') || 'nobody has tried it'}`;
 }

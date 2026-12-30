@@ -295,7 +295,8 @@ function init(options) {
   const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex') };
   const changes = plan(probe.root, config);
   const dry = options['dry-run'];
-  if (changes.length) say(`${dry ? 'Would write' : 'Writing'}:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}`);
+  const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;
+  if (dry && list) say(`Would write${list}`);
   const log = openLog({ ref, remote });
   const me = whoami(log, options);
   const from = moving ? openLog({ ref: existing.ref, remote: existing.remote }) : null;
@@ -321,13 +322,14 @@ function init(options) {
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
   write(changes);
+  if (list) say(`Wrote${list}`);
   say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving && !same ? ' Commit and push this now: until teammates pull it, the board is closed for them.' : ''}`);
   const next = [
     'Look at the changes and commit them. Teammates get the board when they pull, and the live updates start once it\'s committed.',
     `If this project has a formatter or linter, tell it to skip ${FOLDER}/. Otherwise it may fail, or reformat files that the next update puts back.`,
     'Claude Code: start it in the repository root and accept the trust question.',
     'Codex: trust the project, then approve both hooks under /hooks. Codex also asks before an agent may write to the\n     board, because its sandbox blocks the network and .git.',
-    ...(ref === REFS[1] ? ['This board is a branch. If a service builds every branch (Vercel, for example), turn that off for "agent-board".'] : []),
+    ...(ref === REFS[1] ? ['This board is a branch. GitHub Actions and Vercel leave it alone. If another service builds every branch, turn that off for "agent-board".'] : []),
     ...reach(probe.root, log),
     `Check with: ${TOOL} doctor`,
   ];
