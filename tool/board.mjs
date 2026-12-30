@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -562,23 +562,10 @@ function join(ctx, _args, { name }) {
   say(status(board, log.now()));
 }
 
-/** Copies from older commits, and any that an app stopped halfway. This one, and any used this week, stay. */
-function sweep(folder) {
-  const used = new Date();
-  const mine = path.basename(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
-  if (path.basename(folder) !== 'run' || path.basename(path.dirname(folder)) !== 'agent-board') return;
-  for (const name of readdirSync(folder)) {
-    const full = path.join(folder, name);
-    if (name === mine) utimesSync(full, used, used);
-    else if (used - statSync(full).mtime > 7 * 86_400_000) rmSync(full, { recursive: true, force: true });
-  }
-}
-
 function runHook(argv) {
   try {
     const app = argv[argv.indexOf('--app') + 1];
     if (argv.includes('--root')) hooked = argv[argv.indexOf('--root') + 1];
-    if (hooked) sweep(path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url)))));
     const out = hook((options) => {
       const log = open(options);
       if (APPS.includes(app)) log.remember(`fired-${app}`, { at: Date.now() });

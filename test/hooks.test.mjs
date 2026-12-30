@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { TOOL, runFrom } from '../tool/text.mjs';
 import { bare, exec, git, team } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
@@ -151,21 +152,41 @@ describe('the hooks', { concurrency: 4 }, () => {
     good('one inside it with the same id', nested);
   });
 
-  it("keep one copy of what they run, and finish one that was cut off", async () => {
+  it('keep one whole copy of what they run, whatever the commit says to leave out', async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
+    writeFileSync(path.join(alex, '.agent-board/.gitattributes'), 'rules.mjs export-ignore\n');
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-q', '-m', 'attributes');
     const run = path.join(alex, '.git/agent-board/run');
-    const start = () => fire(alex, files[0], 'SessionStart', { session_id: 'n' });
-    const all = await Promise.all(Array.from({ length: 4 }, async () => start()));
-    assert.ok(all.every(Boolean));
-    const [mine, ...more] = readdirSync(run);
-    assert.deepEqual([mine, more], [git(alex, 'rev-parse', 'HEAD:.agent-board'), []]);
-    const long = new Date(Date.now() - 8 * 86_400_000);
-    for (const name of ['new-1', 'new-2', 'f'.repeat(40)]) mkdirSync(path.join(run, name));
-    for (const name of ['new-1', 'f'.repeat(40), mine]) utimesSync(path.join(run, name), long, long);
-    assert.ok(start());
-    assert.deepEqual(readdirSync(run).sort(), [mine, 'new-2'].sort(), 'what is a week old goes, unless it is this one');
+    rmSync(run, { recursive: true, force: true });
+    const [{ command }] = JSON.parse(readFileSync(path.join(alex, files[0]), 'utf8')).hooks.SessionStart[0].hooks;
+    const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'n', cwd: alex });
+    const all = await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve) => {
+      const child = execFile('/bin/sh', ['-c', command], { cwd: alex, env: { ...process.env, CLAUDE_PROJECT_DIR: alex } }, (error, out, err) => resolve({ error, out, err }));
+      child.stdin.end(input);
+    })));
+    for (const { error, out, err } of all) assert.deepEqual([error, err, /Everything in quotes/.test(out)], [null, '', true]);
+    const made = readdirSync(run).filter((name) => !name.startsWith('new-'));
+    assert.deepEqual(made, [git(alex, 'rev-parse', 'HEAD:.agent-board')]);
     assert.equal(git(alex, 'status', '--porcelain'), '');
+  });
+
+  it("never put the name of a link, or of a folder, where a shell would run it", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    const file = path.join(alex, '.agent-board/board.mjs');
+    const start = (cwd = alex) => fire(alex, files[1], 'SessionStart', { session_id: 'n', cwd }).additionalContext;
+    writeFileSync(path.join(alex, 'p$(touch marker).mjs'), '');
+    rmSync(file);
+    assert.match(start(), /node \.agent-board\/board\.mjs /, 'a deleted file changes nothing');
+    symlinkSync(path.join(alex, 'p$(touch marker).mjs'), file);
+    assert.match(start(), /node \.agent-board\/board\.mjs /);
+    assert.doesNotMatch(start(), /touch/);
+    const odd = path.join(alex, "it's $(touch marker)");
+    mkdirSync(odd);
+    runFrom(alex, path.join(odd, '.agent-board/board.mjs'));
+    assert.equal(TOOL, `node 'it'\\''s $(touch marker)/.agent-board/board.mjs'`);
   });
 
   it('say first, and for certain, that a task was lost', async () => {

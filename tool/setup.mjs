@@ -41,8 +41,9 @@ const command = (app, id) =>
     `[ "$(git -C "$d" config --type=bool --get ${OFF} 2>/dev/null)" = true ] && exit 0`,
     'command -v node >/dev/null 2>&1 || exit 0',
     `t="$(git -C "$d" rev-parse --verify --quiet HEAD:${FOLDER})" && c="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir)/agent-board/run" || exit 0`,
-    // Under another name until it's whole: two sessions may do this at once, and an app may stop one halfway.
-    `[ -d "$c/$t" ] || { n="$c/new-$$"; mkdir -p "$n/${FOLDER}" && git -C "$d" -c core.attributesFile=/dev/null archive --format=tar "$t" | tar -xf - -C "$n/${FOLDER}" && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; }`,
+    // File by file, because git archive leaves out or rewrites what .gitattributes names. Under another name until it's
+    // whole: two sessions may do this at once, and an app may stop one halfway. Older copies stay, as one may be running.
+    `[ -d "$c/$t" ] || { n="$c/new-$$"; mkdir -p "$n/${FOLDER}" && git -C "$d" ls-tree --name-only "$t" | while IFS= read -r f; do case "$f" in *.mjs|board.json) git -C "$d" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; } 2>/dev/null`,
     `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$d" || exit 0`,
   ].join('; ');
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));

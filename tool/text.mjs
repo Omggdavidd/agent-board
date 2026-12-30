@@ -6,8 +6,9 @@ import { ago, clean, label, trouble, view } from './rules.mjs';
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
 export let TOOL = 'node .agent-board/board.mjs';
 export function runFrom(cwd, file) {
-  const from = path.relative(realpathSync(cwd), realpathSync(file));
-  if (path.basename(path.dirname(file)) === '.agent-board') TOOL = `node ${/^[\w./-]+$/.test(from) ? from : `"${from}"`}`;
+  // The file itself is never looked at: it could be a link someone made, with a name that a shell would run.
+  const from = path.relative(realpathSync(cwd), path.join(realpathSync(path.dirname(path.dirname(file))), '.agent-board/board.mjs'));
+  if (path.basename(path.dirname(file)) === '.agent-board') TOOL = `node ${/^[\w./-]+$/.test(from) ? from : /^[\w./ \\:-]+$/.test(from) ? `"${from}"` : `'${from.replaceAll("'", "'\\''")}'`}`;
 }
 const MINUTE = 60_000;
 
