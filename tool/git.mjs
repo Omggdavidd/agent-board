@@ -6,21 +6,34 @@
 // HEAD or a branch.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Refused, decide, label, replay } from './rules.mjs';
+import { Refused, decide, label, readEvent, replay } from './rules.mjs';
 
 /** Something outside the rules went wrong: no network, no permission, not a repository. */
-export class BoardError extends Error {}
+export class BoardError extends Error {
+  /** `detail` is everything git said, for when the short message isn't enough to tell what happened. */
+  constructor(message, detail = '') {
+    super(message);
+    this.detail = detail;
+  }
+}
 
 const CACHE = 'refs/agent-board/seen'; // the newest entry this clone has read; keeps the commits from being collected
 const TRIES = 40;
+const STUCK = 6; // tries in a row with nobody else getting in: then it isn't a race
+const MINUTES = 60_000;
+const MAX_ENTRY = 64 * 1024; // far above what the board writes
 
-export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) {
+/** `deadline` ends everything, however many git commands are left: a hook must not hold up a prompt. */
+export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, deadline = Infinity }) {
   const env = quietEnv(cwd);
-  const run = (args, { input, allow = false, ms = timeout } = {}) => {
-    const done = spawnSync('git', args, { cwd, input, encoding: 'utf8', timeout: ms, maxBuffer: 1 << 29, env, windowsHide: true });
+  const run = (args, { input, allow = false, late = false, ms = timeout, encoding = 'utf8' } = {}) => {
+    const left = Math.min(ms, deadline - Date.now());
+    if (left <= 0) throw new BoardError('git took too long.');
+    const done = spawnSync('git', args, { cwd, input, encoding, timeout: left, maxBuffer: 1 << 29, env, windowsHide: true });
     if (done.error?.code === 'ENOENT') throw new BoardError('git is not installed.');
+    if (done.error?.code === 'ETIMEDOUT' && late) return { ok: false, out: '', err: `git took longer than ${Math.round(ms / 1000)} s.` };
     if (done.error?.code === 'ETIMEDOUT') throw new BoardError(`git took longer than ${Math.round(ms / 1000)} s.`);
     if (done.error) throw new BoardError(`git failed: ${done.error.message}`);
     if (done.status !== 0 && !allow) throw new BoardError(lastLine(done.stderr) || `git ${args[0]} failed.`);
@@ -32,6 +45,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
   const known = () => run(['rev-parse', '--verify', '--quiet', `${CACHE}^{commit}`], { allow: true }).out.trim() || null;
 
   let rewritten = null;
+  let deleted = null;
 
   /** The newest entry on the remote, or null when there is no board yet. */
   function fetch(ms = timeout, again = false) {
@@ -41,8 +55,14 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
       { allow: true, ms },
     );
     if (!got.ok) {
-      if (/couldn't find remote ref/i.test(got.err)) return null;
-      throw new BoardError(`The board couldn't be read from ${remote}: ${lastLine(got.err)}`);
+      if (/couldn't find remote ref/i.test(got.err)) {
+        deleted = known();
+        return null;
+      }
+      if (/does not appear to be a git repository|No such remote/i.test(got.err) && !run(['remote'], { allow: true }).out.split('\n').includes(remote)) {
+        throw new BoardError(`This board is on a remote called "${remote}", which this clone doesn't have. If yours has another name: git config agentboard.remote <name>`);
+      }
+      throw new BoardError(`The board couldn't be read from ${remote}: ${reason(got.err)} Check that this works, then try again: git fetch ${remote}`, got.err);
     }
     const tip = run(['rev-parse', '--verify', temp]).out.trim();
     run(['update-ref', '-d', temp], { allow: true });
@@ -59,17 +79,29 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
     return tip;
   }
 
-  const contains = (tip, commit) => run(['merge-base', '--is-ancestor', commit, tip], { allow: true }).ok;
+  // Only the first parents are the log. A merge commit could keep the old entries as ancestors and still hide them.
+  const line = (tip) => run(['rev-list', '--first-parent', tip, '--']).out.split('\n').filter(Boolean);
+  const contains = (tip, commit) => line(tip).includes(commit);
   const remoteTip = (ms) => run(['ls-remote', remote, ref], { allow: true, ms }).out.split(/\s/)[0] || null;
 
+  /** Every entry, oldest first. An oversized one is never read, so it can't slow everyone down. */
   function entries(tip) {
     if (!tip) return [];
-    const { out } = run(['-c', 'log.showSignature=false', 'log', '-z', '--first-parent', '--reverse', '--no-color', '--no-notes', '--encoding=UTF-8', '--format=%H%n%B', tip, '--']);
-    return out.split('\0').filter(Boolean).map((record) => {
-      const [id, ...lines] = record.trimEnd().split('\n');
+    const ids = line(tip).reverse();
+    const sizes = run(['cat-file', '--batch-check=%(objectname) %(objectsize)'], { input: `${ids.join('\n')}\n` }).out.trim().split('\n');
+    const small = sizes.map((row) => row.split(' ')).filter(([, size]) => Number(size) <= MAX_ENTRY).map(([id]) => id);
+    const out = small.length ? run(['cat-file', '--batch'], { input: Buffer.from(`${small.join('\n')}\n`), encoding: 'buffer' }).out : Buffer.alloc(0);
+    const found = new Map();
+    for (let at = 0; at < out.length; ) {
+      const end = out.indexOf(10, at);
+      const [id, , size] = out.toString('utf8', at, end).split(' ');
+      found.set(id, out.toString('utf8', end + 1, end + 1 + Number(size)));
+      at = end + 2 + Number(size);
+    }
+    return ids.map((id) => {
       let raw = null;
       try {
-        raw = JSON.parse(lines.at(-1) ?? '');
+        raw = JSON.parse(found.get(id).trimEnd().split('\n').at(-1));
       } catch {
         // Not an entry of ours. `replay` skips it.
       }
@@ -77,23 +109,31 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
     });
   }
 
-  const read = (tip) => ({ ...replay(entries(tip)), tip });
+  function read(tip) {
+    const all = entries(tip);
+    // Someone's real branch could have this name, and an entry on top of it would hide its files.
+    if (all.length && !readEvent(all[0].raw)) throw new BoardError(`${ref} on ${remote} holds something other than a board, so it was left alone.`);
+    return { ...replay(all), tip };
+  }
 
   /**
    * Adds one entry. `make(board)` returns it, or throws `Refused`; it runs again on the newest log each time someone
    * else got in first, so a claim that lost the race is refused by the same rule as a late one.
    */
-  function append(make, { create = false } = {}) {
+  function append(make, { create = false, fresh = false } = {}) {
+    let same = 0;
     for (let attempt = 0; attempt < TRIES; attempt += 1) {
       const tip = fetch();
-      if (!tip && !create) throw new BoardError('There is no board in this repository yet. Run: init');
+      if (!tip && !(create && (fresh || !deleted))) throw new BoardError(missing());
       const board = read(tip);
-      const entry = decide(board, make(board), Date.now());
+      const entry = decide(board, make(board), now());
       const commit = write(tip, entry);
-      const pushed = run(
-        ['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', remote, `${commit}:${ref}`],
-        { allow: true },
-      );
+      const pushed = push(commit);
+      if (pushed.ok && elsewhere()) {
+        const there = fetch();
+        if (!there || !contains(there, commit)) throw new BoardError(`${remote} is read from one place and pushed to another, so nobody else would see this. Point both at the same repository: git remote -v`);
+        return { entry, board: read(there), before: board };
+      }
       if (pushed.ok) {
         run(['update-ref', CACHE, commit], { allow: true });
         return { entry, board: read(commit), before: board };
@@ -101,18 +141,42 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
       // Look at the log, not only at git's words: the connection can drop after the entry got in, and the words for a
       // lost race differ by server.
       const why = `${pushed.out}\n${pushed.err}`;
-      let now;
+      let there;
       try {
-        now = fetch();
+        there = fetch();
       } catch {
-        throw new BoardError(`The board couldn't be written to ${remote}: ${reason(why)}`);
+        throw new BoardError(`Writing to ${remote} was cut off: ${reason(why)} It may have been written. Look before trying again: status`, why);
       }
-      if (now && contains(now, commit)) return { entry, board: read(now), before: board };
-      if (now === tip && !LOST_RACE.test(why)) throw new BoardError(`The board couldn't be written to ${remote}: ${reason(why)}`);
+      if (there && contains(there, commit)) return { entry, board: read(there), before: board };
+      same = there === tip ? same + 1 : 0;
+      if (there === tip && (same >= STUCK || !LOST_RACE.test(why))) throw new BoardError(`The board couldn't be written to ${remote}: ${reason(why)}`, why);
       pause(Math.random() * Math.min(1500, 60 * 2 ** Math.min(attempt, 5)));
     }
     throw new BoardError('Too many agents are writing at once. Nothing was written; try again.');
   }
+
+  const push = (commit) =>
+    run(['-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', '--no-verify', '--no-follow-tags', '--no-signed', '--recurse-submodules=no', remote, `${commit}:${ref}`], { allow: true, late: true });
+
+  /** Whether git pushes somewhere other than where it reads, as with a fork. */
+  function elsewhere() {
+    if (remote === '.') return false;
+    const urls = (...args) => run(['remote', 'get-url', ...args, remote], { allow: true }).out.trim();
+    return urls('--push', '--all') !== urls();
+  }
+
+  /** Puts a log this clone has read on the remote: after someone deleted it there, or to move it somewhere else. */
+  function restore(tip) {
+    const pushed = push(tip);
+    if (!pushed.ok) throw new BoardError(`The board couldn't be written to ${remote}: ${reason(`${pushed.out}\n${pushed.err}`)}`);
+    run(['update-ref', CACHE, tip], { allow: true });
+    deleted = null;
+  }
+
+  const missing = () =>
+    deleted
+      ? `The shared board was deleted from ${remote}. This computer still has a copy. To put it back: init --restore. To start an empty one: init --fresh`
+      : `There is no board on ${remote === '.' ? 'this computer' : remote} yet. Run: init${remote === '.' ? '' : `. If ${remote} is your own fork, name the shared repository's remote first: git config agentboard.remote <name>`}`;
 
   function write(parent, entry) {
     const tree = run(['hash-object', '-w', '-t', 'tree', '--stdin'], { input: '' }).out.trim();
@@ -131,7 +195,46 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
   }
 
   const file = (name) => path.join(local, name);
+  const recall = (name) => {
+    try {
+      return JSON.parse(readFileSync(file(name), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const remember = (name, value) => {
+    // These notes only save time and avoid repeats. In an agent's sandbox .git can be read-only; go on without them.
+    try {
+      mkdirSync(local, { recursive: true });
+      const temp = file(`${name}.${process.pid}.tmp`);
+      writeFileSync(temp, JSON.stringify(value));
+      renameSync(temp, file(name));
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EROFS'].includes(error.code)) throw error;
+    }
+  };
+
+  let offset = recall('clock')?.offset ?? 0;
+  /** The time by the git host's clock where we have asked it, so one computer with a wrong clock can't take live claims. */
+  const now = () => Date.now() + offset;
+  async function syncClock() {
+    const saved = recall('clock');
+    const age = Date.now() - (saved?.at ?? 0);
+    if (age >= 0 && age < CLOCK) return offset;
+    const origin = webOrigin(run(['ls-remote', '--get-url', remote], { allow: true }).out.trim());
+    const theirs = origin && (await hostTime(origin));
+    // A header has whole seconds and a trip to make. Less than a minute isn't worth correcting.
+    offset = theirs && Math.abs(theirs - Date.now()) > 60_000 ? theirs - Date.now() : 0;
+    remember('clock', { at: Date.now(), offset });
+    return offset;
+  }
+
   return {
+    now,
+    syncClock,
+    restore,
+    missing,
+    deleted: () => deleted,
     root: run(['rev-parse', '--show-toplevel']).out.trim(),
     remote,
     ref,
@@ -144,23 +247,20 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000 }) 
     rewritten: () => rewritten,
     git: run,
     config: (key) => run(['config', '--get', key], { allow: true }).out.trim() || null,
-    recall(name) {
-      try {
-        return JSON.parse(readFileSync(file(name), 'utf8'));
-      } catch {
-        return null;
+    recall,
+    remember,
+    /** Clears what a fetch that was killed halfway left behind. */
+    sweep() {
+      for (const name of run(['for-each-ref', '--format=%(refname)', 'refs/agent-board/'], { allow: true }).out.split('\n')) {
+        const [, pid] = /\/fetch-(\d+)-/.exec(name) ?? [];
+        if (pid && !alive(Number(pid))) run(['update-ref', '-d', name], { allow: true });
       }
     },
-    remember(name, value) {
-      // These notes only save time and avoid repeats. In an agent's sandbox .git can be read-only; go on without them.
-      try {
-        mkdirSync(local, { recursive: true });
-        const temp = file(`${name}.${process.pid}.tmp`);
-        writeFileSync(temp, JSON.stringify(value));
-        renameSync(temp, file(name));
-      } catch (error) {
-        if (!['EPERM', 'EACCES', 'EROFS'].includes(error.code)) throw error;
-      }
+    /** Everything this clone keeps for the board, taken out. A board with no remote has its only copy here, so it stays. */
+    forget() {
+      const refs = run(['for-each-ref', '--format=%(refname)', 'refs/agent-board/'], { allow: true }).out.split('\n').filter(Boolean);
+      for (const name of refs) if (name !== ref) run(['update-ref', '-d', name], { allow: true });
+      rmSync(local, { recursive: true, force: true });
     },
   };
 }
@@ -175,8 +275,42 @@ const headline = (entry) =>
 const lastLine = (text) => text.trim().split('\n').filter((line) => line.trim()).at(-1)?.trim() ?? '';
 const reason = (text) => {
   const lines = text.split('\n').map((line) => line.trim());
-  const line = lines.find((l) => /^!/.test(l)) ?? lines.find((l) => /^(fatal|error|remote):/i.test(l)) ?? lastLine(text);
-  return line.replace(/\s+/g, ' ');
+  const line =
+    lines.find((l) => /^!/.test(l)) ??
+    lines.find((l) => /^ssh:|permission denied|^ERROR:|host key|not permitted/i.test(l)) ??
+    lines.find((l) => /^(fatal|error|remote):/i.test(l) && !/could not read from remote repository/i.test(l)) ??
+    lastLine(text);
+  return line.replace(/\s+/g, ' ').replace(/[.:]?$/, '.');
+};
+
+const CLOCK = 60 * MINUTES;
+
+/** The web address of the computer that holds the remote, or null for a folder or a name that isn't a host. */
+export function webOrigin(url) {
+  const web = /^(https?:\/\/)(?:[^/@]*@)?([^/@]+)/i.exec(url);
+  if (web) return web[1].toLowerCase() + web[2];
+  const [, host] = /^ssh:\/\/(?:[^/@]*@)?([^/:]+)/i.exec(url) ?? /^(?:[^/@:]+@)?([^/:]+):(?!\/\/|\\)/.exec(url) ?? [];
+  return host?.includes('.') ? `https://${host}` : null;
+}
+
+/** What time that computer says it is, from an ordinary web reply. Null when it doesn't say. */
+async function hostTime(origin) {
+  try {
+    const reply = await fetch(origin, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3_000) });
+    const at = Date.parse(reply.headers.get('date') ?? '');
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
 };
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

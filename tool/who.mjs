@@ -18,22 +18,23 @@ const short = (session) => (session ? createHash('sha256').update(String(session
 
 export function whoami(log, { as, app, session, env = process.env } = {}) {
   const person = personName(log, env);
-  if (app) return { person, agent: app, worker: short(session) };
-  const chosen = as ?? env.AGENT_BOARD_AS;
-  if (chosen) return parse(chosen, person);
+  if (app) return { person, agent: app, worker: short(session), session: short(session) };
   let found = APPS.filter((entry) => entry.on(env));
   if (found.length > 1) found = nearest(found);
+  const chosen = as ?? env.AGENT_BOARD_AS;
+  if (chosen) return parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null);
   if (found.length > 1) throw new BoardError(`More than one agent app is running this (${found.map((f) => f.app).join(', ')}). Say which with --as Claude.`);
-  if (found.length === 0) return { person, agent: null, worker: null };
-  return { person, agent: found[0].app, worker: short(found[0].session(env)) };
+  if (found.length === 0) return { person, agent: null, worker: null, session: null };
+  const id = short(found[0].session(env));
+  return { person, agent: found[0].app, worker: id, session: id };
 }
 
-/** "Claude", "Claude#2", or "me" for the person themselves. */
-function parse(value, person) {
-  if (value === 'me') return { person, agent: null, worker: null };
-  const [agent, worker = null] = value.split('#');
+/** "Claude", "Claude#2", or "me" for the person themselves. The session stays, so one can't check its own work this way. */
+function parse(value, person, session) {
+  if (value === 'me') return { person, agent: null, worker: null, session };
+  const [agent, worker = session] = value.split('#');
   if (!isName(agent) || (worker !== null && !/^[A-Za-z0-9_-]{1,20}$/.test(worker))) throw new BoardError('--as takes a name such as Claude, Claude#2, or me.');
-  return { person, agent, worker };
+  return { person, agent, worker, session };
 }
 
 function personName(log, env) {

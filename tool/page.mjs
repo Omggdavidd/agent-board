@@ -2,7 +2,7 @@
 // anything.
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { FINDING_STATES, label } from './rules.mjs';
+import { label } from './rules.mjs';
 import { change, groups } from './text.mjs';
 
 const EVERY = 10_000; // one look at the remote serves every open tab for this long
@@ -17,7 +17,7 @@ export function serve(log, port) {
       try {
         const tip = log.fetch(8_000);
         if (!cached || cached.tip !== tip) cached = tip ? log.read(tip) : null;
-        problem = tip ? null : 'There is no board on the remote yet.';
+        problem = tip ? null : `${log.missing()}.`;
       } catch (error) {
         problem = error.message;
       }
@@ -57,13 +57,13 @@ function repoName(log) {
 }
 
 export function forPage(board, log, problem) {
-  const base = { repo: repoName(log), problem, now: Date.now() };
+  const base = { repo: repoName(log), problem, now: log.now() };
   if (!board) return { ...base, groups: null, findings: [], events: [] };
   return names({
     ...base,
     settings: board.config,
-    groups: groups(board, base.now),
-    findings: [...board.findings.values()].sort((a, b) => b.at - a.at || FINDING_STATES.indexOf(a.state)),
+    groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map((t) => ({ ...t, worked: Math.round(t.worked / 60_000) }))])),
+    findings: [...board.findings.values()].reverse(),
     events: board.events.slice(-60).reverse().map((event) => ({ at: event.at, text: change(event) })),
   });
 }
@@ -99,28 +99,36 @@ const SCRIPT = `
 const $=(id)=>document.getElementById(id);
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n};
 let now=0;
-const ago=(at)=>{const m=Math.max(0,Math.floor((now-at)/60000));return m<1?'just now':m<60?m+' min ago':m<2880?Math.floor(m/60)+' h ago':Math.floor(m/1440)+' days ago'};
+const span=(at)=>{const m=Math.max(0,Math.floor((now-at)/60000));return m<1?'just now':m<60?m+' min ago':m<2880?Math.floor(m/60)+' h ago':Math.floor(m/1440)+' days ago'};
+// Times are updated where they stand. Rebuilding a row would drop a selection and lose a screen reader's place.
+const ago=(at)=>{const n=el('span','',span(at));n.dataset.at=at;return n};
+const set=(n,text)=>{if(n.textContent!==text)n.textContent=text};
 const TITLES={trouble:'Needs someone',check:'Waiting for a check',working:'Being worked on',open:'Open',done:'Done'};
 function why(t){
  const out=[];
  if(t.stuck&&!t.stale)out.push(['warn',t.holder+' is stuck: '+t.stuck.text]);
- else if(t.stale)out.push(['warn',t.holder+' went quiet '+ago(t.seen)+'. Anyone can take it.']);
- else if(t.state==='claimed')out.push(['',t.holder+', last heard '+ago(t.seen)]);
- else if(t.state==='to-check')out.push(['','By '+t.result.who+', '+ago(t.result.at)]);
+ else if(t.stale)out.push(['warn',t.holder+' went quiet ',ago(t.seen),'. Anyone can take it.']);
+ else if(t.state==='claimed')out.push(['',t.holder+', last heard ',ago(t.seen)]);
+ else if(t.state==='to-check')out.push(['','By '+t.result.who+', ',ago(t.result.at)]);
  else if(t.state==='done')out.push(t.check?['ok','By '+t.result.who+', checked by '+t.check.who]:['','By '+t.result.who+', not checked by anyone else']);
  if(t.state==='open'&&t.sentBack)out.push(['warn','Sent back by '+t.sentBack.who+': '+t.sentBack.why]);
- if(t.hard)out.push(['warn',t.tries+(t.tries===1?' try':' tries')+' and '+Math.round(t.worked/60000)+' min of work so far']);
+ if(t.hard)out.push(['warn',t.tries+(t.tries===1?' try':' tries')+' and '+t.worked+' min of work so far']);
  return out}
 function entry(by,at,where,parts){
- const n=el('div','entry');n.append(el('p','by',by+', '+ago(at)+(where?', at '+where:'')));
+ const n=el('div','entry');const p=el('p','by',by+', ');p.append(ago(at));if(where)p.append(', at '+where);n.append(p);
  for(const [name,text] of parts)if(text){const p=el('p');if(name)p.append(el('b','',name+' '));p.append(text);n.append(p)}
  return n}
+const rows=new Map();
 function row(t,open){
+ const key=JSON.stringify({...t,worked:t.hard?t.worked:0});const old=rows.get(t.id);
+ if(old?.key===key)return old.node;
+ const node=build(t,open);rows.set(t.id,{key,node});return node}
+function build(t,open){
  const d=el('details');d.dataset.id=t.id;d.open=open.has(t.id);
  const s=el('summary');s.append(el('span','id',t.id));if(t.title)s.append(el('span','title',t.title));
- for(const [cls,text] of why(t))s.append(el('span','why '+cls,text));
+ for(const [cls,...parts] of why(t)){const w=el('span','why '+cls);w.append(...parts);s.append(w)}
  const more=el('div','more');
- for(const n of t.notes)more.append(entry(n.who,n.at,n.where,[['',n.text],['Tried:',n.tried],['Next:',n.next]]));
+ for(const n of t.notes)more.append(entry(n.who,n.at,n.where,[['',n.text],['Tried:',n.tried],['Next:',n.next],['Asked for:',n.need]]));
  if(t.result)more.append(entry('Result by '+t.result.who,t.result.at,t.result.where,[['',t.result.text],['Proof:',t.result.proof]]));
  if(t.sentBack)more.append(entry('Sent back by '+t.sentBack.who,t.sentBack.at,'',[['',t.sentBack.why]]));
  if(t.check)more.append(entry('Checked by '+t.check.who,t.check.at,t.check.where,[['',t.check.checked]]));
@@ -129,11 +137,12 @@ function row(t,open){
  d.append(s,more);return d}
 let last='';
 async function load(){
- let b;try{b=await(await fetch('/board.json')).json()}catch{$('sum').textContent='This page lost its connection. Start it again in the terminal.';return}
- now=b.now;$('repo').textContent=b.repo;document.title=b.repo+' board';
- const {now:_,...rest}=b;const same=JSON.stringify(rest)+Math.floor(now/60000);if(same===last)return;last=same;
+ let b;try{b=await(await fetch('/board.json')).json()}catch{set($('sum'),'This page lost its connection. Start it again in the terminal.');return}
+ now=b.now;set($('repo'),b.repo);document.title=b.repo+' board';
+ for(const n of document.querySelectorAll('[data-at]'))set(n,span(+n.dataset.at));
+ const {now:_,...rest}=b;const same=JSON.stringify(rest);if(same===last)return;last=same;
  const g=b.groups;
- $('sum').textContent=b.problem?b.problem+(g?' Showing the last copy.':''):!g?'':[g.trouble.length&&g.trouble.length+' need someone',g.check.length&&g.check.length+' to check',g.working.length&&g.working.length+' being worked on',g.open.length&&g.open.length+' open',g.done.length&&g.done.length+' done'].filter(Boolean).join(', ')||'Nothing on the board yet.';
+ set($('sum'),(b.problem?b.problem+(g?' Showing the last copy.':''):!g?'':[g.trouble.length&&g.trouble.length+' need someone',g.check.length&&g.check.length+' to check',g.working.length&&g.working.length+' being worked on',g.open.length&&g.open.length+' open',g.done.length&&g.done.length+' done'].filter(Boolean).join(', ')||'Nothing on the board yet.')+(!b.problem&&b.settings?.check==='off'?'. Checking is off: nobody has to check finished work.':''));
  if(!g)return;
  const open=new Set([...document.querySelectorAll('details[open]')].map((d)=>d.dataset.id));
  const focus=document.activeElement?.closest?.('details')?.dataset.id;
@@ -143,6 +152,6 @@ async function load(){
  if(focus)[...document.querySelectorAll('details')].find((d)=>d.dataset.id===focus)?.firstChild.focus();
  const STATE={untested:'Not checked yet',checked:'Checked',dead:'Dead end'};
  $('findings').replaceChildren(...(b.findings.length?b.findings.slice(0,30).map((f)=>{const n=el('li');n.append(el('span','id',f.name));n.append(el('div','',f.text));n.append(el('span','by',STATE[f.state]+', '+f.who));return n}):[el('li','why','None yet.')]));
- $('events').replaceChildren(...b.events.map((e)=>{const n=el('li','',e.text);n.append(el('span','by',ago(e.at)));return n}));
+ $('events').replaceChildren(...b.events.map((e)=>{const n=el('li','',e.text);const w=el('span','by');w.append(ago(e.at));n.append(w);return n}));
 }
 load();setInterval(load,10000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});`;

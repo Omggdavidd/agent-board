@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
@@ -71,6 +71,135 @@ describe('init', { concurrency: 4 }, () => {
     symlinkSync('docs/rules.md', at(sam, 'AGENTS.md'));
     assert.equal((await exec(sam, ['init'])).code, 0);
     assert.match(read(sam, 'docs/rules.md'), /^shared\n\n<!-- agent-board:start -->/);
+  });
+
+  it("adds its lines without laying out the rest of the file again", async () => {
+    for (const settings of [
+      '{\n  "permissions": { "allow": ["Bash(ls)"] },\n  "env": {}\n}\n', '{"a":[1,2]}', '{}\n', '{\n\t"hooks": { "SessionStart": [], "Stop": [{ "hooks": [] }] },\n\t"x": "}]\\""\n}',
+      '{ "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "echo hi" }] }] } }\n',
+    ]) {
+      const { clones: [alex] } = repo({ people: ['Alex'] });
+      put(alex, '.claude/settings.json', settings);
+      assert.equal((await exec(alex, ['init'])).code, 0);
+      const after = read(alex, '.claude/settings.json');
+      const { hooks } = JSON.parse(after);
+      for (const event of ['SessionStart', 'UserPromptSubmit']) assert.equal(hooks[event].filter((g) => /agent-board/.test(g.hooks?.[0]?.command)).length, 1, settings);
+      for (const part of ['"permissions": { "allow": ["Bash(ls)"] }', '"a":[1,2]', '"Stop": [{ "hooks": [] }]', '{ "hooks": [{ "type": "command", "command": "echo hi" }] }']) if (settings.includes(part)) assert.ok(after.includes(part), after);
+      await exec(alex, ['uninstall', '--yes']);
+      if (existsSync(at(alex, '.claude/settings.json'))) {
+        const left = JSON.parse(read(alex, '.claude/settings.json'));
+        const original = JSON.parse(settings);
+        if (original.hooks?.SessionStart?.length === 0) delete original.hooks.SessionStart;
+        assert.deepEqual(left, original);
+      } else assert.equal(settings, '{}\n');
+    }
+  });
+
+  it('never deletes or writes through a link', async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    git(alex, 'rm', '-rq', '.agent-board');
+    put(alex, 'src/mine.txt', 'mine\n');
+    for (const target of ['.', 'src']) {
+      symlinkSync(target, at(alex, '.agent-board'));
+      for (const args of [['uninstall', '--yes'], ['init']]) assert.match((await exec(alex, args)).err, /is a link or a file/);
+      assert.equal(read(alex, 'src/mine.txt'), 'mine\n');
+      rmSync(at(alex, '.agent-board'));
+    }
+    const { clones: [sam] } = repo({ people: ['Sam'] });
+    put(dir, 'outside', 'original\n');
+    put(sam, 'AGENTS.md', 'echo from the repository\n');
+    symlinkSync(at(dir, 'outside'), at(sam, 'AGENTS.md.agent-board.tmp'));
+    assert.equal((await exec(sam, ['init'])).code, 0);
+    assert.equal(read(dir, 'outside'), 'original\n');
+    rmSync(at(sam, 'AGENTS.md'));
+    symlinkSync('.git/hooks/post-commit', at(sam, 'AGENTS.md'));
+    writeFileSync(at(sam, '.git/hooks/post-commit'), '');
+    assert.match((await exec(sam, ['init'])).err, /leads into \.git/);
+  });
+
+  it('takes out its own files, says what it left, and forgets its history here', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    put(alex, '.agent-board/notes.txt', 'mine\n');
+    assert.match((await exec(alex, ['uninstall', '--yes'])).out, /Left alone in \.agent-board.*notes\.txt/);
+    assert.deepEqual(readdirSync(at(alex, '.agent-board')), ['notes.txt']);
+    assert.equal(git(alex, 'for-each-ref', 'refs/agent-board'), '');
+    assert.equal(existsSync(at(alex, '.git/agent-board')), false);
+  });
+
+  it('clears away what an older version left, and nothing its list has no right to name', async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    put(alex, '.agent-board/older.mjs', 'x');
+    const config = JSON.parse(read(alex, '.agent-board/board.json'));
+    put(alex, '.agent-board/board.json', JSON.stringify({ ...config, files: [...config.files, 'older.mjs', '../readme.txt'] }));
+    assert.match((await exec(alex, ['init'])).out, /delete \.agent-board\/older\.mjs/);
+    assert.equal(existsSync(at(alex, '.agent-board/older.mjs')), false);
+    assert.ok(existsSync(at(alex, 'readme.txt')));
+  });
+
+  it('moves a board that began before there was a remote, with everything on it', async () => {
+    const { clones: [alex, sam], remote } = repo();
+    git(alex, 'remote', 'remove', 'origin');
+    await exec(alex, ['init']);
+    await exec(alex, ['claim', 'a']);
+    git(alex, 'remote', 'add', 'origin', remote);
+    assert.match((await exec(alex, ['claim', 'b'])).out, /Only this computer sees this board.*init --remote origin/);
+    assert.match((await exec(alex, ['doctor'])).out, /teammates can't see it/);
+    assert.equal((await exec(alex, ['init', '--remote', 'origin'])).code, 0);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-q', '-m', 'board');
+    git(alex, 'push', '-q', 'origin', 'HEAD:main');
+    git(sam, 'pull', '-q', 'origin', 'main');
+    assert.match((await exec(sam, ['claim', 'a'])).err, /Alex already has a/);
+    assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
+    assert.match(git(remote, 'log', '--format=%s', 'agent-board'), /Alex claimed a/);
+    assert.equal(JSON.parse(read(alex, '.agent-board/board.json')).ref, 'refs/heads/agent-board');
+  });
+
+  it('asks which remote is shared, and works when a teammate calls it something else', async () => {
+    const { dir, remote, clones: [alex, sam] } = repo();
+    git(dir, 'init', '-q', '--bare', path.join(dir, 'fork.git'));
+    git(alex, 'remote', 'rename', 'origin', 'upstream');
+    git(alex, 'remote', 'add', 'origin', path.join(dir, 'fork.git'));
+    assert.match((await exec(alex, ['init'])).err, /several remotes: .*Say which one the whole team shares/);
+    assert.equal((await exec(alex, ['init', '--remote', 'upstream'])).code, 0);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-q', '-m', 'board');
+    git(alex, 'push', '-q', 'upstream', 'HEAD:main');
+    git(sam, 'pull', '-q', 'origin', 'main');
+    await exec(alex, ['claim', 'a']);
+    assert.match((await exec(sam, ['claim', 'a'])).err, /remote called "upstream", which this clone doesn't have.*agentboard\.remote/);
+    git(sam, 'config', 'agentboard.remote', 'origin');
+    assert.match((await exec(sam, ['claim', 'a'])).err, /Alex already has a/);
+    assert.equal((await exec(sam, ['init'])).code, 0);
+    assert.equal(git(sam, 'status', '--porcelain'), '', "one person's own name for it stays theirs");
+    assert.ok(remote);
+  });
+
+  it("won't take over a branch that isn't a board", async () => {
+    const { remote, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'push', '-q', 'origin', 'HEAD:refs/heads/agent-board');
+    assert.match((await exec(alex, ['init', '--branch'])).err, /holds something other than a board/);
+    assert.equal(git(alex, 'status', '--porcelain'), '');
+    git(alex, 'push', '-q', 'origin', '--delete', 'agent-board');
+    git(alex, 'push', '-q', 'origin', 'HEAD:refs/heads/agent-board/setup');
+    assert.match((await exec(alex, ['init', '--branch'])).err, /starts with agent-board\//);
+    assert.equal(git(remote, 'for-each-ref', 'refs/agent-board'), '');
+  });
+
+  it("says when the rules or the updates won't reach someone", async () => {
+    const { clones: [alex] } = await team({ people: ['Alex'] });
+    const doctor = async () => (await exec(alex, ['doctor'])).out;
+    assert.ok(!/CLAUDE|ignored|committed/.test(await doctor()));
+    symlinkSync('AGENTS.md', at(alex, 'CLAUDE.md'));
+    assert.ok(!/CLAUDE/.test(await doctor()));
+    rmSync(at(alex, 'CLAUDE.md'));
+    put(alex, '.claude/CLAUDE.md', 'be nice\n');
+    assert.match(await doctor(), /\.claude\/CLAUDE\.md doesn't include AGENTS\.md/);
+    put(alex, '.gitignore', '.codex/\n');
+    git(alex, 'rm', '-rq', '--cached', '.codex');
+    assert.match(await doctor(), /\.codex\/hooks\.json is ignored by git/);
+    writeFileSync(at(alex, '.agent-board/text.mjs'), `${read(alex, '.agent-board/text.mjs')}\n`);
+    assert.match(await doctor(), /changes that aren't committed/);
   });
 
   it('leaves the repository alone when the remote says no', async () => {

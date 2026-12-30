@@ -12,15 +12,19 @@ const PATTERNS = [
   ['a Google key', /\bAIza[0-9A-Za-z_-]{35}/],
   ['an npm token', /\bnpm_[A-Za-z0-9]{30,}/],
   ['a signed token', /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
-  ['a password in a link', /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:(?!\*+@|x+@|<|\$|password@|pass@)[^\s/@]{3,}@/i],
-  ['a bearer token', /\bbearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{20,}/i],
+  ['a password in a link', /:\/\/[^\s/:@]{0,80}:(?!\*+@|x+@|<|\$|password@|pass@|\d{1,5}\/)[^\s@]{3,200}@/i],
+  ['a token in a link', /:\/\/(?=[^\s/:@]{0,199}\d)[\w-]{20,200}@/],
+  ['a bearer token', /\bbearer\s{1,4}(?=[A-Za-z.~+/_-]{0,200}\d)[\w.~+/-]{20,}/i],
+  ['a login', /\bauthorization["']?\s{0,4}[:=]\s{0,4}["']?basic\s{1,4}[A-Za-z0-9+/=]{8,}/i],
 ];
-const NAMED = /\b[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*[:=]\s*["']?([^\s"',;]{10,})/gi;
+// Every repeat has a limit: without one, a long text could keep this busy for minutes.
+const NAMED = /(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\w-]{0,40}["']?\s{0,4}[:=]\s{0,4}["']?([^\s"',;]{10,400})/gi;
+const OPTION = /--[\w-]{0,40}(?:password|passwd|secret|token|key)\s{1,4}["']?([^\s"',;]{10,400})/gi;
 
 /** What kind of secret this text seems to hold, or null. Never returns the secret itself. */
 export function findSecret(text) {
   for (const [what, pattern] of PATTERNS) if (pattern.test(text)) return what;
-  for (const [, value] of text.matchAll(NAMED)) {
+  for (const [, value] of [...text.matchAll(NAMED), ...text.matchAll(OPTION)]) {
     // A name with a real-looking value: letters and digits together, and not a placeholder or a variable.
     if (/\d/.test(value) && /[a-z]/i.test(value) && !/^[$<{[(]|process\.env|x{4,}|\*{3,}|\.\.\./i.test(value)) return 'a password or token';
   }

@@ -14,7 +14,10 @@ function board(options) {
   const log = [];
   if (options) log.push({ id: 'settings', raw: { v: 1, type: 'settings', at: T0, who: human, settings: options } });
   const read = () => replay(log);
-  const act = (minute, who, type, task, fields = {}) => {
+  const act = (minute, who, type, task, given = {}) => {
+    // A checker answers for the result that's there now, unless the test says otherwise.
+    const of = ['confirm', 'reject'].includes(type) ? { of: read().tasks.get(task)?.result?.id } : {};
+    const fields = { ...of, ...given };
     log.push({ id: `e${log.length}`, raw: decide(read(), { type, who, task, ...fields }, T0 + minute * MIN) });
   };
   const refuse = (pattern, ...args) => {
@@ -80,6 +83,41 @@ describe('claiming', () => {
     b.refuse(/waits for a check/, 6, sam, 'claim', 'a');
     b.act(7, sam, 'confirm', 'a', { checked: 'ran it' });
     b.refuse(/is done \(Alex\/Claude\)/, 8, sam, 'claim', 'a');
+  });
+});
+
+describe('clocks that disagree', () => {
+  const YEAR = 365 * 24 * 60;
+
+  it("don't let one computer from the future stop everyone else's claims going quiet", () => {
+    const b = board();
+    b.act(YEAR, sam, 'finding', undefined, { name: 'clock', state: 'untested', text: 'hi' });
+    b.act(1, alex, 'claim', 'a');
+    b.refuse(/already has a/, 2, sam, 'claim', 'a');
+    b.act(60, sam, 'claim', 'a');
+    assert.equal(b.at('a', 60).holder.person, 'Sam');
+  });
+
+  it('let someone take a task whose claim is dated in the future, but only on purpose', () => {
+    const b = board();
+    b.act(YEAR, sam, 'claim', 'a');
+    b.refuse(/364 days in the future.*--take/, 5, alex, 'claim', 'a');
+    b.act(6, alex, 'claim', 'a', { take: true });
+    assert.equal(b.at('a', 6).holder.person, 'Alex');
+    assert.equal(b.at('a', 52).stale, true);
+  });
+});
+
+describe('two sessions nobody can tell apart', () => {
+  it("aren't both told the task is theirs", () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    b.refuse(/already has a.*If that was you, carry on.*--as Claude#2/, 3, alex, 'claim', 'a');
+    b.act(4, alex, 'note', 'a', { text: 'still me' });
+    const known = { ...alex, worker: 'ab12' };
+    b.act(5, known, 'claim', 'b');
+    b.act(6, known, 'claim', 'b');
+    assert.equal(b.at('b', 6).seen, T0 + 6 * MIN);
   });
 });
 
@@ -153,6 +191,27 @@ describe('done needs someone else to check it', () => {
     assert.equal(b.at('a', 10).check, null);
   });
 
+  it('counts only for the result the checker looked at', () => {
+    const b = finished();
+    const first = b.read().tasks.get('a').result.id;
+    b.refuse(/Look at the result first: show a/, 6, sam, 'confirm', 'a', { checked: 'ran it', of: undefined });
+    b.act(7, human, 'reject', 'a', { why: 'wrong' });
+    b.act(8, alex, 'claim', 'a');
+    b.act(9, alex, 'done', 'a', PROOF);
+    b.refuse(/newer result than the one you looked at/, 10, sam, 'confirm', 'a', { checked: 'ran it', of: first });
+    b.refuse(/newer result/, 10, sam, 'reject', 'a', { why: 'bad', of: first });
+    b.act(11, sam, 'confirm', 'a', { checked: 'ran it' });
+  });
+
+  it("doesn't count one session under two names as two", () => {
+    const b = board();
+    const me = { ...alex, worker: 'ab12', session: 'ab12' };
+    b.act(0, me, 'claim', 'a');
+    b.act(1, me, 'done', 'a', PROOF);
+    for (const other of [{ person: 'Alex', session: 'ab12' }, { ...alex, worker: '2', session: 'ab12' }]) b.refuse(/this same session did it/, 2, other, 'confirm', 'a', { checked: 'x' });
+    b.act(3, { ...alex, worker: 'cd34', session: 'cd34' }, 'confirm', 'a', { checked: 'ran it' });
+  });
+
   it('can be switched off', () => {
     const b = finished({ check: 'off' });
     assert.equal(b.at('a', 5).state, 'done');
@@ -178,6 +237,18 @@ describe('only the holder acts for a task', () => {
     assert.equal(trouble(b.at('a', 2)), 'stuck');
     b.act(3, alex, 'note', 'a', { text: 'got it' });
     assert.equal(trouble(b.at('a', 4)), null);
+  });
+});
+
+describe('asking for help', () => {
+  it("doesn't turn hours of silence into work, and keeps what was asked for the next one", () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    b.act(1, alex, 'stuck', 'a', { text: 'need the staging key' });
+    b.act(600, alex, 'stuck', 'a', { text: 'still need the key' });
+    assert.equal(b.at('a', 600).worked, 46 * MIN);
+    b.act(700, sam, 'claim', 'a');
+    assert.deepEqual(b.at('a', 700).notes.map((n) => n.need), ['need the staging key', 'still need the key']);
   });
 });
 
@@ -224,6 +295,10 @@ describe('a log someone wrote by hand', () => {
       { v: 1, type: 'claim', at: T0, who: sam, task: 'a' }, // held
       { v: 1, type: 'done', at: T0, who: sam, task: 'a', text: 'x', proof: 'y' }, // not the holder
       { v: 1, type: 'confirm', at: T0, who: sam, task: '__proto__', checked: 'x' },
+      { v: 1, type: 'claim', at: T0, who: { person: 'Sam', worker: { toString: null } }, task: 'b' },
+      { v: 1, type: 'claim', at: T0, who: { person: 'Sam', worker: JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) }, task: 'b' },
+      { v: 2 },
+      { v: 2, type: 'claim', at: T0, who: 'nobody', task: 'b' },
     ];
     for (const raw of bad) b.log.push({ id: 'bad', raw });
     b.act(1, alex, 'note', 'a', { text: 'fine' });
@@ -235,8 +310,14 @@ describe('a log someone wrote by hand', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');
     b.log.push({ id: 'x', raw: { v: 2, type: 'claim', at: T0, who: sam, task: 'b' } });
-    b.refuse(/newer version/, 1, sam, 'claim', 'c');
+    b.refuse(/Sam\/Codex uses a newer version.*settings skip=x/, 1, sam, 'claim', 'c');
     assert.equal(b.at('a', 1).holder.person, 'Alex');
+    b.act(2, human, 'settings', undefined, { settings: { skip: 'zz' } });
+    b.refuse(/newer version/, 3, sam, 'claim', 'c');
+    b.log.push({ id: 'aa11', raw: { v: 2, type: 'claim', at: T0, who: sam, task: 'b' } });
+    b.log.splice(b.log.findIndex((e) => e.id === 'x'), 1);
+    b.act(4, human, 'settings', undefined, { settings: { skip: 'aa11' } });
+    b.act(5, sam, 'claim', 'c');
   });
 
   it("can't move time backwards", () => {
@@ -252,6 +333,7 @@ describe('text from other agents', () => {
     assert.equal(clean('a\u001b[2Jb\u0007'), 'a [2Jb');
     assert.equal(clean('safe\u202egnp.exe\u200b'), 'safegnp.exe');
     assert.equal(clean('hi\u{e0041}\u{e0042}'), 'hi');
+    assert.equal(clean('fine\u{e0101}\u{e0142}\ufe01\u3164'), 'fine');
     assert.equal(clean('one\n\ntwo', 100, true), 'one\n\ntwo');
     assert.equal(clean('one\n\ntwo'), 'one two');
     assert.equal(clean('x'.repeat(50), 10).length, 10);

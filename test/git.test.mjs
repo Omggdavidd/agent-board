@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BoardError, openLog } from '../tool/git.mjs';
+import { createServer } from 'node:http';
+import { BoardError, openLog, webOrigin } from '../tool/git.mjs';
 import { Refused } from '../tool/rules.mjs';
 
 const REF = 'refs/agent-board/log';
@@ -66,7 +67,7 @@ describe('the log in git', () => {
   it('reads back in another clone what one clone wrote', () => {
     const { clones } = team(2);
     assert.equal(log(clones[0]).fetch(), null);
-    assert.throws(() => log(clones[0]).append(claim('Alex', 'a')), /no board in this repository/);
+    assert.throws(() => log(clones[0]).append(claim('Alex', 'a')), /no board on origin/);
     log(clones[0]).append(claim('Zoë 修', 'a'), { create: true });
     const there = log(clones[1]);
     assert.equal(there.read(there.fetch()).tasks.get('a').holder.person, 'Zoë 修');
@@ -125,7 +126,110 @@ describe('the log in git', () => {
   });
 });
 
+describe('what is on the remote, not what git said', () => {
+  it("won't call a task yours when it was pushed somewhere nobody reads", () => {
+    const { remote, clones } = team(2);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    const fork = path.join(remote, '../fork.git');
+    git(base, 'clone', '-q', '--mirror', remote, fork);
+    git(clones[1], 'remote', 'set-url', '--push', 'origin', fork);
+    assert.throws(() => log(clones[1]).append(claim('Sam', 'b')), /read from one place and pushed to another/);
+    git(clones[1], 'remote', 'set-url', '--push', 'origin', `${remote}/`);
+    assert.equal(log(clones[1]).append(claim('Sam', 'c')).board.tasks.get('c').holder.person, 'Sam');
+  });
+
+  it('counts an entry that landed although the push took too long', () => {
+    const { remote, clones } = team(1);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    writeFileSync(path.join(remote, 'hooks/post-receive'), '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    const slow = openLog({ cwd: clones[0], ref: REF, remote: 'origin', timeout: 2_000 });
+    const { board } = slow.append(() => ({ type: 'note', who: { person: 'Alex' }, task: 'a', text: 'did it' }));
+    assert.equal(board.tasks.get('a').notes.length, 1);
+  });
+
+  it('gives up with the reason when nobody else is writing', () => {
+    const { remote, clones } = team(1);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    writeFileSync(path.join(remote, 'hooks/pre-receive'), '#!/bin/sh\necho "cannot lock ref: no space" >&2\nexit 1\n', { mode: 0o755 });
+    const from = Date.now();
+    assert.throws(() => log(clones[0]).append(claim('Alex', 'b')), /couldn't be written/);
+    assert.ok(Date.now() - from < 15_000);
+  });
+
+  it("leaves a real branch alone, whatever it's called", () => {
+    const { remote, clones } = team(1);
+    git(clones[0], 'push', '-q', 'origin', 'HEAD:refs/heads/agent-board');
+    const before = git(remote, 'rev-parse', 'agent-board');
+    const branch = openLog({ cwd: clones[0], ref: 'refs/heads/agent-board', remote: 'origin' });
+    assert.throws(() => branch.append(claim('Alex', 'a'), { create: true }), /holds something other than a board/);
+    assert.equal(git(remote, 'rev-parse', 'agent-board'), before);
+  });
+
+  it('skips an entry far too big to be ours', () => {
+    const { clones } = team(1);
+    const mine = log(clones[0]);
+    const { board } = mine.append(claim('Alex', 'a'), { create: true });
+    const huge = JSON.stringify({ v: 1, type: 'say', at: Date.now(), who: { person: 'Sam' }, task: 'a', text: 'x'.repeat(200_000) });
+    const message = path.join(clones[0], 'huge.txt');
+    writeFileSync(message, huge);
+    git(clones[0], 'push', '-q', 'origin', `${git(clones[0], 'commit-tree', `${board.tip}^{tree}`, '-p', board.tip, '-F', message)}:${REF}`);
+    const next = log(clones[0]).append(claim('Alex', 'b')).board;
+    assert.deepEqual([...next.tasks.keys()], ['a', 'b']);
+    assert.equal(next.tasks.get('a').talk.length, 0);
+  });
+
+  it('puts a deleted log back from a clone that has it, and never starts an empty one by itself', () => {
+    const { remote, clones } = team(2);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    log(clones[1]).fetch();
+    git(remote, 'update-ref', '-d', REF);
+    const mine = log(clones[1]);
+    assert.throws(() => mine.append(claim('Sam', 'a'), { create: true }), /was deleted from origin.*init --restore/);
+    mine.restore(mine.deleted());
+    assert.throws(() => log(clones[1]).append(claim('Sam', 'a')), Refused);
+  });
+});
+
+describe('the time', () => {
+  it("comes from the git host when this computer's clock is wrong", async () => {
+    const { clones } = team(1);
+    const server = createServer((_, reply) => reply.writeHead(200, { date: new Date(Date.now() - 3_600_000).toUTCString() }).end());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      git(clones[0], 'remote', 'set-url', 'origin', `http://127.0.0.1:${server.address().port}/team/app.git`);
+      const mine = log(clones[0]);
+      await mine.syncClock();
+      assert.ok(Math.abs(mine.now() - (Date.now() - 3_600_000)) < 5_000);
+      assert.ok(Math.abs(log(clones[0]).now() - mine.now()) < 5_000, 'kept for the next command');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('asks only the host in the address', () => {
+    for (const [url, origin] of [
+      ['https://github.com/a/b.git', 'https://github.com'], ['https://me:pw@git.example.com:8443/a', 'https://git.example.com:8443'],
+      ['git@github.com:a/b.git', 'https://github.com'], ['ssh://git@git.example.com:22/a/b', 'https://git.example.com'],
+      ['work:a/b.git', null], ['/srv/git/app.git', null], ['../app.git', null], ['C:\\repos\\app', null], ['', null],
+    ]) assert.equal(webOrigin(url), origin, url);
+  });
+});
+
 describe('a shared log that was rewritten', () => {
+  it("notices when a merge hides the old entries behind it", () => {
+    const { clones } = team(2);
+    log(clones[0]).append(claim('Alex', 'a'), { create: true });
+    const seen = log(clones[1]).fetch();
+    const other = openLog({ cwd: clones[1], ref: 'refs/agent-board/other', remote: '.' });
+    const empty = other.git(['commit-tree', `${seen}^{tree}`, '-m', '{}']).out.trim();
+    const merge = other.git(['commit-tree', `${seen}^{tree}`, '-p', empty, '-p', seen, '-m', '{}']).out.trim();
+    git(clones[1], 'push', '-q', 'origin', `${merge}:${REF}`);
+    const next = log(clones[1]);
+    next.fetch();
+    assert.equal(next.rewritten(), seen);
+  });
+
+
   it('says so once, and keeps what this clone had read', () => {
     const { remote, clones } = team(2);
     log(clones[0]).append(claim('Alex', 'a'), { create: true });
