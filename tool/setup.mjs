@@ -267,7 +267,7 @@ export function write(changes) {
 
 /** One hook file without our part, or gone when nothing else is in it. */
 function taken(root, { file, also = {} }, full, text) {
-  const empty = Object.keys(parsed(text)).every((name) => name in also);
+  const empty = Object.keys(parsed(text)).every((name) => Object.hasOwn(also, name));
   return empty && !linked(root, file) ? { file, full, text: null, how: 'delete' } : { file, full, text, how: 'update' };
 }
 

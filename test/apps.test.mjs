@@ -66,6 +66,8 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     assert.match(call(1).injectSteps[0].systemMessage.systemMessage, /couldn't be reached/);
     age(30_000);
     call(2);
+    const other = run(alex, agy, { conversationId: 'd', workspacePaths: [alex], invocationNum: 3 });
+    assert.match(other.injectSteps[0].systemMessage.systemMessage, /couldn't be reached/, 'a session that starts meanwhile hears it too');
     assert.equal(read(alex, '.git/agent-board/looked').fails, 1, 'not asked again so soon');
     age(130_000);
     assert.equal(call(3), null, 'asked again, and not said twice');
@@ -74,6 +76,15 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     age(700_000);
     assert.equal(call(4), null);
     assert.equal(read(alex, '.git/agent-board/looked').fails, 0);
+  });
+
+  it("wait before asking again when there's no board here and no way to reach one", async () => {
+    const { dir, clones: [alex] } = await team({ people: ['Alex'] });
+    const agy = read(alex, FILES.antigravity)['agent-board'].PreInvocation[0].command;
+    git(alex, 'remote', 'set-url', 'origin', path.join(dir, 'gone.git'));
+    for (const ref of git(alex, 'for-each-ref', '--format=%(refname)').split('\n').filter((name) => /agent-board/.test(name))) git(alex, 'update-ref', '-d', ref);
+    for (let n = 0; n < 3; n += 1) assert.equal(run(alex, agy, { conversationId: 'c', workspacePaths: [alex], invocationNum: n }), null);
+    assert.equal(read(alex, '.git/agent-board/looked').fails, 1);
   });
 
   it("don't use up their own news when they run Claude's hook as well", async () => {
@@ -137,6 +148,14 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
       assert.deepEqual(hooks(read(alex, file)), { [event]: [item] }, `${file} ${event} after uninstall`);
       execFileSync('rm', [path.join(alex, file)]);
     }
+  });
+
+  it('leave a file that holds anything else, whatever it is called', async () => {
+    const { clones: [alex] } = repo({ people: ['Alex'] });
+    await exec(alex, ['init']);
+    writeFileSync(path.join(alex, FILES.copilot), JSON.stringify({ toString: 'keep', ...read(alex, FILES.copilot) }));
+    await exec(alex, ['uninstall', '--yes']);
+    assert.equal(read(alex, FILES.copilot).toString, 'keep');
   });
 
   it('join a file of the same name that was there first', async () => {

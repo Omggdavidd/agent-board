@@ -54,14 +54,14 @@ export function hook(open, { app, input = readInput() }) {
   let tip = log.known();
   const looked = log.recall('looked') ?? {};
   let fails = looked.fails ?? 0;
-  if (!tip || now - (looked.at ?? 0) > (QUIET[fails] ?? QUIET.at(-1)) || start) {
-    log.remember('looked', { at: now, fails: fails + 1 }); // so another agent doesn't wait for the same thing meanwhile
+  const since = now - (looked.at ?? 0);
+  if (start || since < 0 || since > (QUIET[fails] ?? QUIET.at(-1))) {
+    log.remember('looked', { at: now, fails }); // so another agent doesn't wait for the same thing meanwhile
     try {
       if (!tip || log.remoteTip(NETWORK) !== tip) tip = log.fetch(NETWORK);
       fails = 0;
     } catch {
       fails += 1;
-      note = "The shared board couldn't be reached just now, so this may be out of date.";
     }
     log.remember('looked', { at: now, fails });
     if (log.rewritten()) note = "The board's shared history was rewritten since this computer last read it. Tell the person you work for.";
@@ -77,8 +77,8 @@ export function hook(open, { app, input = readInput() }) {
   const parent = session ?? 'none';
   const key = at.sub ? `${parent}/${at.sub}` : parent;
   const from = (seen[key] ?? seen[parent])?.id;
-  // Once is enough, until it's back.
-  if (fails && !start && seen[key]?.offline) note = '';
+  // Each session hears it once, until it's back. That includes one that starts while nobody is looking.
+  if (fails && !note && (start || !seen[key]?.offline)) note = "The shared board couldn't be reached just now, so this may be out of date.";
   const known = from && board.events.some((entry) => entry.id === from);
   const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });

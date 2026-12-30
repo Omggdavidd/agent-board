@@ -125,9 +125,9 @@ const link = from > 3 ? 'Link: <https://evil.test/x?ref=a&after=' + (from - 3) +
 process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(page));
 `, { mode: 0o755 });
     process.env.PATH = `${bin}:${process.env.PATH}`;
-    const look = (stop) => {
+    const look = (stop, mute = []) => {
       const ids = order();
-      writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: ids[i - 1] ?? '0'.repeat(40), after, actor: { login: 'alex-gh' } }))));
+      writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: mute.includes(i + 1) ? 'e'.repeat(40) : (ids[i - 1] ?? '0'.repeat(40)), after, actor: { login: 'alex-gh' } }))));
       writeFileSync(path.join(bin, 'stop'), String(stop));
       writeFileSync(path.join(bin, 'asked'), '');
       const { logins, why } = pushers(log, ids.at(-1), { again: true });
@@ -138,9 +138,16 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\n' + link + '\\r\\n' + JSON.stringify(
     assert.deepEqual(look(0), [9, false, [10, 4, 1]], 'only what was missing');
     add(5);
     assert.deepEqual(look(12), [12, true, [15, 12, 12]], 'stopped among the new ones');
-    assert.deepEqual(look(0), [14, false, [15, 12, 9]], 'and none of those are lost');
+    assert.deepEqual(look(0), [14, false, [15, 12]], 'goes on there, and none are lost');
     add(1);
-    assert.deepEqual(look(0), [15, false, [16, 13]]);
+    assert.deepEqual(look(0), [15, false, [16]]);
+    add(9);
+    assert.deepEqual(look(0, [20, 21, 22]), [21, false, [25, 22, 19, 16]], 'a page that says nothing is not the end');
+    add(9);
+    assert.deepEqual(look(31), [24, true, [34, 31, 31]]);
+    add(6);
+    assert.deepEqual(look(37), [27, true, [40, 37, 37]], 'stopped above a stretch that was not read yet');
+    assert.deepEqual(look(0), [36, false, [40, 37, 34, 31, 28, 25]], 'reads both');
   });
 
   it("forgets who pushed what when the board's repository changes", async () => {

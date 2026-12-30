@@ -56,47 +56,44 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   const age = Date.now() - (saved.at ?? 0);
   if (saved.tip === tip || (!again && saved.tried === tip && age >= 0 && age < AGAIN)) return { logins, why: saved.why ?? null };
   let why = null;
-  let { whole = false, next = null } = saved;
-  // The newest pushes come first. A clone that has read them all, or got part of the way down, has only the new ones to
-  // read at the top, and then goes on from where it stopped.
-  let top = whole || !!next;
-  let cursor = null;
+  let pages = 0;
   const until = Date.now() + ms;
-  const read = new Map(logins);
-  for (let page = 0; page < PAGES; page += 1) {
-    const address = `repos/${at.path}/activity?ref=${encodeURIComponent(log.ref)}&per_page=100${cursor ? `&after=${cursor}` : ''}`;
+  // Newest first. What's unread is everything above the newest push of the last look, plus any stretch a look stopped in:
+  // `next` is where to go on, `stop` the push where that stretch ends. No `next` is the top, no `stop` the very bottom.
+  let top = saved.top ?? null;
+  const unread = [{ next: null, stop: top }, ...(top ? (saved.unread ?? []) : [])];
+  while (unread.length && !why) {
+    const stretch = unread[0];
+    if (pages === PAGES) {
+      why = 'there was more than one look could read';
+      break;
+    }
+    pages += 1;
+    const address = `repos/${at.path}/activity?ref=${encodeURIComponent(log.ref)}&per_page=100${stretch.next ? `&after=${stretch.next}` : ''}`;
     let got = ask(address, until - Date.now());
     if (got.passing) got = ask(address, until - Date.now()); // one bad answer in a while is normal
     if (!got.rows) {
       why = got.why;
       break;
     }
-    let news = 0;
+    let met = false;
     for (const row of got.rows) {
+      if (stretch.stop && push(row) === stretch.stop) met = true;
       const login = row?.actor?.login;
       if (!before.has(row?.after) || typeof login !== 'string' || !/^[\w.-]+(?:\[bot\])?$/.test(login)) continue;
       const parent = before.get(row.after);
       // The push that made the branch says nothing either: it may have moved a board here.
-      if (!parent || row.before !== parent) continue;
-      if (!read.has(row.after)) news += 1;
-      read.set(row.after, login);
+      if (parent && row.before === parent) logins.set(row.after, login);
     }
-    cursor = got.next;
-    if (top && (news === 0 || !cursor)) {
-      top = false;
-      cursor = whole ? null : next;
-    }
-    if (!top) next = cursor;
-    if (!cursor) {
-      whole = true;
-      break;
-    }
+    if (!stretch.next && got.rows[0]) top = push(got.rows[0]);
+    if (met || !got.next) unread.shift();
+    else stretch.next = got.next;
   }
-  // Stopped among the new ones: keep none of them, or the next look would take the gap below for something it had read.
-  const kept = top ? logins : read;
-  log.remember('pushers', { source, at: Date.now(), tried: tip, tip: whole && !top && !why && read.has(tip) ? tip : null, whole, next, why, logins: Object.fromEntries(kept) });
-  return { logins: read, why };
+  if (unread[0] && !unread[0].next) unread.shift(); // nothing of the top was read, and every look starts there anyway
+  log.remember('pushers', { source, at: Date.now(), tried: tip, tip: !why && logins.has(tip) ? tip : null, top, unread, why, logins: Object.fromEntries(logins) });
+  return { logins, why };
 }
+const push = (row) => String(row?.id ?? `${row?.before} ${row?.after}`);
 
 function ask(address, ms) {
   if (ms <= 0) return { why: 'GitHub took too long' };
