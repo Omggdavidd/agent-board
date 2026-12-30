@@ -113,7 +113,7 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 - **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't start agents, merge code or lock files.**
 
-Windows isn't tested yet, nor a git older than 2.48. In a partial clone where sparse checkout leaves `.agent-board/` out, the hooks say nothing: they never fetch the missing files.
+Windows isn't tested yet, nor a git older than 2.48. In a partial clone where sparse checkout leaves `.agent-board/` out, the hooks say nothing: they never fetch the missing files. They read a remote written as a relative path from the outermost checkout, so a worktree with a relative remote of its own hears nothing new.
 
 ## Take it out
 

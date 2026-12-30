@@ -63,6 +63,9 @@ describe('the hooks', { concurrency: 4 }, () => {
     const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart.at(-1).hooks[0];
     const input = JSON.stringify({ hook_event_name: 'SessionStart', cwd: path.join(dir, 'gone'), session_id: 'g' });
     assert.match(execFileSync('/bin/sh', ['-c', command], { cwd: alex, input, encoding: 'utf8', env: bare }), /Everything in quotes/);
+    const [own] = JSON.parse(readFileSync(path.join(alex, '.agents/hooks.json'), 'utf8'))['agent-board'].PreInvocation;
+    const agy = JSON.stringify({ workspacePaths: [path.join(dir, 'gone')], invocationNum: 1, conversationId: 'other' });
+    assert.match(execFileSync('/bin/sh', ['-c', own.command], { cwd: alex, input: agy, encoding: 'utf8', env: bare }), /agent board/);
   });
 
   it('read a remote that is written as a relative path, wherever the checkout and its git folder are', async () => {
