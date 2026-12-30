@@ -2,8 +2,8 @@
 // anything.
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { label } from './rules.mjs';
-import { change, groups } from './text.mjs';
+import { doubts, online, pushers, withLogins } from './github.mjs';
+import { change, groups, named } from './text.mjs';
 
 const EVERY = 10_000; // one look at the remote serves every open tab for this long
 
@@ -17,6 +17,7 @@ export function serve(log, port) {
       try {
         const tip = log.fetch(8_000);
         if (!cached || cached.tip !== tip) cached = tip ? log.read(tip) : null;
+        if (cached) withLogins(cached, pushers(log, tip).logins);
         problem = tip ? null : `${log.missing()}.`;
       } catch (error) {
         problem = error.message;
@@ -48,7 +49,7 @@ export function serve(log, port) {
   });
 }
 
-const names = (value) => JSON.parse(JSON.stringify(value, (key, v) => (key === 'who' || key === 'holder' || key === 'firstBy') && v?.person ? label(v) : v));
+const names = (value) => JSON.parse(JSON.stringify(value, (key, v) => (key === 'who' || key === 'holder' || key === 'firstBy') && v?.person ? named(v) : v));
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */
 function repoName(log) {
@@ -62,6 +63,8 @@ export function forPage(board, log, problem) {
   return names({
     ...base,
     settings: board.config,
+    doubts: doubts(board),
+    online: online(log),
     groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map((t) => ({ ...t, worked: Math.round(t.worked / 60_000) }))])),
     findings: [...board.findings.values()].reverse(),
     events: board.events.slice(-60).reverse().map((event) => ({ at: event.at, text: change(event) })),
@@ -71,7 +74,7 @@ export function forPage(board, log, problem) {
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Agent board</title><link rel="stylesheet" href="/page.css"></head>
-<body><header><h1 id="repo">Agent board</h1><p id="sum" role="status"></p></header>
+<body><header><h1 id="repo">Agent board</h1><p id="sum" role="status"></p><ul id="doubts" hidden></ul><p id="online" hidden><a rel="noreferrer">Open the page your team can see</a></p></header>
 <main><section id="work" aria-label="Tasks"></section>
 <aside><section aria-labelledby="f"><h2 id="f">Findings</h2><ul id="findings"></ul></section>
 <section aria-labelledby="h"><h2 id="h">What happened</h2><ol id="events"></ol></section></aside></main>
@@ -82,7 +85,7 @@ const STYLE = `
 @media(prefers-color-scheme:dark){:root{--paper:#171513;--card:#1f1c19;--ink:#efebe4;--soft:#a39c91;--line:#393430;--warn:#f0966c;--ok:#84c79b}}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:clamp(16px,4vw,48px)}
 header,main{max-width:1120px;margin-inline:auto}header{margin-bottom:32px}
-h1{font:600 clamp(24px,4vw,32px)/1.15 ui-serif,Georgia,serif;margin:0;overflow-wrap:anywhere}#sum{margin:6px 0 0;color:var(--soft)}
+h1{font:600 clamp(24px,4vw,32px)/1.15 ui-serif,Georgia,serif;margin:0;overflow-wrap:anywhere}#sum{margin:6px 0 0;color:var(--soft)}#doubts{margin:12px 0 0;gap:4px;color:var(--warn)}#online{margin:6px 0 0;font-size:14px}[hidden]{display:none!important}a{color:inherit;text-underline-offset:3px}a:focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:2px}
 main{display:grid;gap:40px;grid-template-columns:minmax(0,1fr)}@media(min-width:900px){main{grid-template-columns:minmax(0,1fr) 320px}}
 h2{font-size:15px;font-weight:600;margin:0 0 8px}h2 span{color:var(--soft);font-weight:400;margin-left:6px}
 .group{margin-bottom:32px}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
@@ -146,6 +149,8 @@ async function load(){
  const g=b.groups;
  set($('sum'),(b.problem?b.problem+(g?' Showing the last copy.':''):!g?'':[g.trouble.length&&g.trouble.length+' need someone',g.check.length&&g.check.length+' to check',g.working.length&&g.working.length+' being worked on',g.open.length&&g.open.length+' open',g.done.length&&g.done.length+' done'].filter(Boolean).join(', ')||'Nothing on the board yet.')+(!b.problem&&b.settings?.check==='off'?'. Checking is off: nobody has to check finished work.':''));
  if(!g)return;
+ $('doubts').hidden=!b.doubts.length;$('doubts').replaceChildren(...b.doubts.map((d)=>el('li','',d)));
+ $('online').hidden=!b.online;if(b.online)$('online').firstChild.href=b.online;
  const open=new Set([...document.querySelectorAll('details[open]')].map((d)=>d.dataset.id));
  const focus=document.activeElement?.closest?.('details')?.dataset.id;
  $('work').replaceChildren(...Object.keys(TITLES).filter((k)=>g[k].length).map((k)=>{

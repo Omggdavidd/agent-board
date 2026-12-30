@@ -10,6 +10,9 @@ const APPS = [
   { app: 'Codex', process: /(^|\/)codex/i, on: (e) => e.CODEX_THREAD_ID || e.CODEX_CI, session: (e) => e.CODEX_THREAD_ID },
   { app: 'OpenCode', process: /(^|\/)opencode/i, on: (e) => e.OPENCODE, session: (e) => e.OPENCODE_SESSION_ID },
   { app: 'Gemini', process: /(^|\/)gemini/i, on: (e) => e.GEMINI_CLI, session: (e) => e.GEMINI_SESSION_ID },
+  { app: 'Antigravity', process: /(^|\/)agy/i, on: (e) => e.ANTIGRAVITY_AGENT, session: (e) => e.ANTIGRAVITY_CONVERSATION_ID },
+  { app: 'Grok', process: /(^|\/)grok/i, on: (e) => e.GROK_AGENT || e.GROK_SESSION_ID, session: (e) => e.GROK_SESSION_ID },
+  { app: 'Cursor', process: /(^|\/)cursor/i, on: (e) => e.CURSOR_AGENT, session: () => null },
   { app: 'Copilot', process: /(^|\/)copilot/i, on: (e) => e.COPILOT_CLI, session: (e) => e.COPILOT_AGENT_SESSION_ID },
 ];
 
@@ -24,7 +27,8 @@ export function whoami(log, { as, app, session, env = process.env } = {}) {
   const chosen = as ?? env.AGENT_BOARD_AS;
   if (chosen) return parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null);
   if (found.length > 1) throw new BoardError(`More than one agent app is running this (${found.map((f) => f.app).join(', ')}). Say which with --as Claude.`);
-  if (found.length === 0) return { person, agent: null, worker: null, session: null };
+  // Some apps say only that they are an agent. Taking one for the person would let it check work as if it were them.
+  if (found.length === 0) return { person, agent: env.AI_AGENT ? 'Agent' : null, worker: null, session: null };
   const id = short(found[0].session(env));
   return { person, agent: found[0].app, worker: id, session: id };
 }

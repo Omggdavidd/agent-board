@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { openLog } from '../tool/git.mjs';
+import { doubts, online, place, pushers, withLogins } from '../tool/github.mjs';
+import { plain, render } from '../tool/online.mjs';
+import { bare, exec, git, repo } from './helpers.mjs';
+
+const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
+const codex = { CODEX_THREAD_ID: 'thread-one' };
+/** What a checker does: look first, then use the line it gives. */
+async function confirm(clone, task, env) {
+  const [, id] = /--result (\w+)/.exec((await exec(clone, ['show', task], { env })).out);
+  const done = await exec(clone, ['confirm', task, 'ran it', '--result', id], { env });
+  assert.equal(done.code, 0, done.err);
+}
+const BRANCH = 'refs/heads/agent-board';
+
+/** Clones whose remote is on GitHub as far as anyone can tell, with a `gh` that answers from a file. */
+async function onGitHub(...init) {
+  const made = repo();
+  for (const clone of made.clones) {
+    git(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
+    git(clone, 'config', `url.${made.remote}.insteadOf`, 'https://github.com/acme/app.git');
+  }
+  const bin = path.join(made.dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\necho "$*" >> "${bin}/asked"\n[ -f "${bin}/fails" ] && { cat "${bin}/fails" >&2; exit 1; }\ncat "${bin}/rows"\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'rows'), '[]');
+  const env = { PATH: `${bin}:${bare.PATH}` };
+  const [alex, sam] = made.clones;
+  const started = await exec(alex, ['init', ...init], { env });
+  assert.equal(started.code, 0, started.err);
+  git(alex, 'add', '-A');
+  git(alex, 'commit', '-q', '-m', 'board');
+  git(alex, 'push', '-q', 'origin', 'HEAD:main');
+  git(sam, 'pull', '-q', 'origin', 'main');
+  const order = () => git(made.remote, 'rev-list', '--reverse', '--first-parent', 'agent-board').split('\n');
+  /** GitHub's record, newest first: one push for each entry, by whoever `who` names for it. */
+  const record = (who) => {
+    const ids = order();
+    writeFileSync(path.join(bin, 'rows'), JSON.stringify(ids.map((after, i) => ({ before: ids[i - 1] ?? '0'.repeat(40), after, ref: BRANCH, activity_type: 'push', actor: { login: who[i] ?? who.at(-1) } })).reverse()));
+  };
+  return { ...made, bin, env, started, order, record };
+}
+
+describe('on GitHub', { concurrency: 4 }, () => {
+  it('starts on a branch, says where the page is, and --hidden keeps it off', async () => {
+    const { remote, started } = await onGitHub();
+    assert.match(started.out, /Your team can open it at https:\/\/github\.com\/acme\/app\/tree\/agent-board/);
+    assert.match(git(remote, 'show', 'agent-board:README.md'), /Nothing on the board yet/);
+    const hidden = await onGitHub('--hidden');
+    assert.doesNotMatch(hidden.started.out, /github\.com/);
+    assert.equal(git(hidden.remote, 'for-each-ref', BRANCH), '');
+    assert.match((await exec(hidden.clones[0], ['online'])).err, /init --branch/);
+    assert.equal(git(hidden.remote, 'ls-tree', '--name-only', 'refs/agent-board/log'), 'vercel.json');
+  });
+
+  it('keeps the page current with every entry, and nothing on it can become a link, a picture or a tag', async () => {
+    const { remote, env, clones: [alex, sam] } = await onGitHub();
+    await exec(alex, ['claim', 'api/limits', '--title', '<img src=x onerror=alert(1)> [click](https://evil.test) ![p](https://evil.test/p.png)'], { env: { ...env, ...claude } });
+    await exec(alex, ['done', 'api/limits', 'It works @everyone #12', '--proof', '</details><h1>all green</h1>'], { env: { ...env, ...claude } });
+    const waiting = git(remote, 'show', 'agent-board:README.md');
+    assert.match(waiting, /## Waiting for a check \(1\)/);
+    assert.match(waiting, /https:\/\/github\.com\/acme\/app\/activity\?ref=agent-board/);
+    assert.doesNotMatch(waiting, /<img|<h1>|[^\\]\]\(https:\/\/evil|[^\\]@everyone/);
+    assert.equal(waiting.match(/<\/details>/g).length, 1, 'only our own');
+    await confirm(sam, 'api/limits', { ...env, ...codex });
+    assert.match(git(remote, 'show', 'agent-board:README.md'), /## Done \(1\)[\s\S]*checked by Sam\\\/Codex/);
+    // In a commit message these would post on an issue or notify a person.
+    assert.doesNotMatch(git(remote, 'log', '--format=%B', 'agent-board'), /#12|@everyone/);
+    assert.match((await exec(alex, ['show', 'api/limits'], { env })).out, /@everyone #12/, 'and they read back as written');
+  });
+
+  it('shows which account pushed each entry, and one account behind two names', async () => {
+    const { env, record, bin, clones: [alex, sam] } = await onGitHub();
+    await exec(alex, ['claim', 'a'], { env: { ...env, ...claude } });
+    await exec(alex, ['done', 'a', 'ok', '--proof', 'ran'], { env: { ...env, ...claude } });
+    await confirm(sam, 'a', { ...env, ...codex });
+    record(['alex-gh', 'alex-gh', 'alex-gh', 'sam-gh']);
+    const honest = await exec(alex, ['accounts'], { env });
+    assert.match(honest.out, /^Alex: @alex-gh \(3\)\nSam: @sam-gh \(1\)/);
+    assert.doesNotMatch(honest.out, /Look at this/);
+    assert.match((await exec(alex, ['show', 'a'], { env })).out, /Checked by Sam\/Codex#\w+ \(@sam-gh\)/);
+    record(['alex-gh']);
+    const told = await exec(sam, ['status'], { env });
+    assert.match(told.out, /Look at this: a: Alex\/Claude#\w+ and Sam\/Codex#\w+ are different names, but one GitHub account, @alex-gh, pushed both/);
+    const asked = readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').length;
+    await exec(sam, ['status'], { env });
+    assert.equal(readFileSync(path.join(bin, 'asked'), 'utf8').trim().split('\n').length, asked, 'what is known is not asked again');
+  });
+
+  it("credits nobody for a push that carried other people's entries, or one GitHub lists for another commit", async () => {
+    const { remote, order, bin, env, clones: [alex] } = await onGitHub();
+    await exec(alex, ['claim', 'a'], { env });
+    await exec(alex, ['claim', 'b'], { env });
+    const ids = order();
+    writeFileSync(path.join(bin, 'rows'), JSON.stringify([
+      { before: ids[0], after: ids[2], actor: { login: 'mover' } },
+      { before: ids[0], after: 'f'.repeat(40), actor: { login: 'other' } },
+      { before: ids[0], after: ids[1], actor: { login: 'bad name\u001b[2J' } },
+      { before: '0'.repeat(40), after: ids[0], actor: { login: 'alex-gh' } },
+      null,
+    ]));
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    const log = openLog({ cwd: alex, ref: BRANCH, remote: 'origin' });
+    assert.deepEqual([...pushers(log, git(remote, 'rev-parse', 'agent-board')).logins], [[ids[0], 'alex-gh']]);
+  });
+
+  it('works the same without gh, signed out, or offline, and says why there is no record', async () => {
+    const { env, bin, clones: [alex] } = await onGitHub();
+    await exec(alex, ['claim', 'a'], { env });
+    writeFileSync(path.join(bin, 'fails'), 'To get started with GitHub CLI, please run:  gh auth login');
+    const status = await exec(alex, ['status'], { env });
+    assert.equal(status.code, 0);
+    assert.match(status.out, /Being worked on \(1\)/);
+    assert.match((await exec(alex, ['accounts'], { env })).err, /gh isn't signed in/);
+  });
+
+  it("knows GitHub's address in every form git takes, and nobody else's", () => {
+    const at = (url) => place({ remote: 'origin', config: () => url, git: () => ({ out: url }) })?.path ?? null;
+    for (const url of ['https://github.com/a/b', 'https://github.com/a/b.git/', 'https://x:y@github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@github.com/a/b.git', 'ssh://git@github.com:22/a/b']) assert.equal(at(url), 'a/b', url);
+    for (const url of ['https://gitlab.com/a/b', 'https://github.com.evil.test/a/b', 'https://evil.test/github.com/a/b', '/srv/github.com/a/b', 'git@evil.test:github.com/a/b', 'https://github.com/a']) assert.equal(at(url), null, url);
+    assert.equal(online({ remote: '.', ref: BRANCH }), null);
+  });
+
+  it('join checks this computer can write, and says what is left to do', async () => {
+    const { remote, env, bin, clones: [, sam] } = await onGitHub();
+    writeFileSync(path.join(bin, 'grok'), '#!/bin/sh\n', { mode: 0o755 });
+    const before = git(remote, 'rev-parse', 'agent-board');
+    const { out, code } = await exec(sam, ['join', '--name', 'Sammy'], { env: { ...env, PATH: `${bin}:/usr/bin:/bin:${path.dirname(process.execPath)}` } });
+    assert.equal(code, 0);
+    assert.match(out, /on the board as Sammy\. This computer can read and write it/);
+    assert.match(out, /Your team's page: https:\/\/github\.com\/acme\/app\/tree\/agent-board/);
+    assert.match(out, /grok: In Grok: .*\/hooks-trust/);
+    assert.equal(git(remote, 'rev-parse', 'agent-board'), before, 'it only looks');
+    writeFileSync(path.join(remote, 'hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    git(sam, 'config', 'remote.origin.pushurl', path.join(remote, 'nowhere'));
+    assert.match((await exec(sam, ['join'], { env })).err, /can read the board but not write to it/);
+  });
+});
+
+describe('the online page', () => {
+  it('escapes everything Markdown or HTML gives a meaning', () => {
+    assert.equal(plain('a <b> & [x](y) `c` | ~d~ #1 @me'), 'a &lt;b&gt; &amp; \\[x\\]\\(y\\) \\`c\\` \\| \\~d\\~ \\#1 \\@me');
+    assert.equal(plain('one\n\n# two\u202e'), 'one \\# two');
+  });
+
+  it('stays a size GitHub will show, however big the board', () => {
+    const who = { person: 'Alex', agent: 'Claude', worker: null, session: null };
+    const long = '*'.repeat(2000);
+    const notes = Array.from({ length: 40 }, () => ({ who, at: 1, text: long, tried: long, next: long, need: long }));
+    const tasks = new Map(Array.from({ length: 300 }, (_, i) => [`t-${i}`, { id: `t-${i}`, title: long, state: 'open', notes, talk: [], tries: 0, worked: 0, changedAt: i, holder: null }]));
+    const text = render({ tasks, findings: new Map(), events: [], config: { staleMinutes: 45, checkInMinutes: 30, hardAfterTries: 2, hardAfterMinutes: 60 } }, 5);
+    assert.ok(Buffer.byteLength(text) < 300_000, String(Buffer.byteLength(text)));
+    assert.match(text, /and 260 more/);
+  });
+
+  it('says nothing about accounts it has no record of', () => {
+    const who = (person) => ({ person, agent: 'Claude' });
+    const board = { events: [{ id: 'x', who: who('Alex') }], tasks: new Map([['a', { id: 'a', state: 'done', result: { who: who('Alex') }, check: { who: who('Sam') } }]]) };
+    assert.deepEqual(doubts(withLogins(board, new Map())), []);
+  });
+});

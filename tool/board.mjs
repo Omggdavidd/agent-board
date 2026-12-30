@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
+import { doubts, online, place, pushers, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
-import { DEFAULTS, FINDING_STATES, LIMITS, Refused, ago, alike, clean, isTaskId, label, trouble } from './rules.mjs';
+import { DEFAULTS, FINDING_STATES, LIMITS, Refused, ago, alike, clean, isName, isTaskId, label, trouble } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
-import { FOLDER, doctor, plan, reach, removal, remove, write } from './setup.mjs';
+import { APPS, FOLDER, doctor, plan, reach, removal, remove, steps, write } from './setup.mjs';
 import { TOOL, change, finding, news, runFrom, show, status, views } from './text.mjs';
 import { whoami } from './who.mjs';
 
@@ -35,6 +36,8 @@ Looking
   wait [--minutes 5]                waits until someone does something
   findings [words]                  what the team learned
   page [--port 4777]                the board in your browser, on this computer only
+  online                            the address of the page your whole team can open
+  accounts                          which GitHub account pushed the entries under each name
 
 Adding
   add <task> [--title "…"]          for someone to pick up
@@ -42,10 +45,14 @@ Adding
   finding <name> "what it is" [--state checked|dead] [--task <task>]
 
 Setting up
+  join [--name "Sam"]               on a computer that just pulled the board: checks it works, and says what's left
   init                              adds the board to this repository, or updates it to this version
+       --apps claude,codex          only sets up live updates for these: claude, codex, antigravity, grok, copilot
        --dry-run                    only shows what it would do
        --remote upstream            which remote the team shares; also moves an existing board there
-       --branch                     keeps it on a branch, for sessions that can only push branches
+       --branch                     keeps it on a branch called agent-board. On GitHub that gives your team a page to
+                                    open, and a record of who pushed what. A new board on GitHub starts this way
+       --hidden                     keeps it off the branch list instead, without those two
   doctor                            what works here and what still needs you
   settings [name=value]             check=other-agent|other-person|off, staleMinutes, checkInMinutes, …
   uninstall [--yes]                 takes out what init put in
@@ -74,7 +81,10 @@ const COMMANDS = {
   wait: { args: [], options: { minutes: text }, run: wait },
   settings: { args: ['change?'], run: settings },
   page: { args: [], options: { port: text }, run: page },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, remote: text, restore: flag, fresh: flag }, run: init },
+  online: { args: [], run: showOnline },
+  accounts: { args: [], run: accounts },
+  join: { args: [], options: { name: text }, run: join },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -100,7 +110,7 @@ function readConfig(log) {
   if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
   const mine = log.config('agentboard.remote');
   if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
-  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
+  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
 }
 const REFS = ['refs/agent-board/log', 'refs/heads/agent-board'];
 
@@ -219,16 +229,22 @@ function current(ctx) {
   return ctx.log.read(tip);
 }
 
+/** The board with GitHub's record of who pushed what, where there is one. It's a help, so nothing waits long for it. */
+function withAccounts(ctx, board, ms) {
+  const { logins, why } = pushers(ctx.log, board.tip, { ms });
+  return { board: withLogins(board, logins), logins, why };
+}
+
 function showStatus(ctx, _args, { json }) {
-  const board = current(ctx);
+  const { board } = withAccounts(ctx, current(ctx), 3_000);
   const now = ctx.log.now();
-  if (!json) return say(status(board, now));
+  if (!json) return say([status(board, now), ...doubts(board).map((line) => `Look at this: ${line}`)].join('\n\n'));
   const tasks = views(board, now).map(({ holder, ...t }) => ({ ...t, holder: holder && label(holder), trouble: trouble({ holder, ...t }) }));
   say(JSON.stringify({ now, me: label(ctx.me), settings: board.config, tasks, findings: [...board.findings.values()] }, null, 2));
 }
 
 function showTask(ctx, { task: id }) {
-  const board = current(ctx);
+  const { board } = withAccounts(ctx, current(ctx), 3_000);
   const found = board.tasks.get(id);
   if (!found) throw new Refused(`${clean(id, 80)} isn't on the board.`);
   say(show(board, found, ctx.log.now()));
@@ -290,9 +306,15 @@ function init(options) {
   const remote = options.remote ?? existing?.remote ?? (names.length === 0 ? '.' : names.length === 1 ? names[0] : null);
   if (!remote) throw new BoardError(`This repository has several remotes: ${names.join(', ')}. Say which one the whole team shares, not your own fork: init --remote <name>`);
   if (remote !== '.' && !names.includes(remote)) throw new BoardError(`There is no remote called ${clean(remote, 60)} here. If this clone has another name for it: git config agentboard.remote <name>`);
-  const ref = options.branch ? REFS[1] : (existing?.ref ?? REFS[0]);
+  if (options.branch && options.hidden) throw new Refused('Use --branch or --hidden, not both.');
+  const apps = options.apps === undefined ? existing?.apps : options.apps.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const unknown = apps?.find((app) => !APPS.includes(app));
+  if (unknown) throw new Refused(`--apps takes ${APPS.join(', ')}, separated by commas. Others need no setup: they read AGENTS.md.`);
+  // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
+  const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
+  const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex') };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}) };
   const changes = plan(probe.root, config);
   const dry = options['dry-run'];
   const list = changes.length ? `:\n${changes.map((c) => `  ${c.how.padEnd(7)}${c.file}`).join('\n')}` : null;
@@ -317,20 +339,25 @@ function init(options) {
   }
   if (dry) return say(tip ? 'The board already exists there.' : old ? `Would move the board to ${ref} on ${where(remote)}.` : `Would start the board at ${ref} on ${where(remote)}.`);
   // The board first: if the remote says no, the repository is left as it was.
-  if (old && !same) move(from, log, old);
+  if (old && !same) {
+    move(from, log, old);
+    // The page comes with an entry, and the ones that moved have none.
+    if (ref === REFS[1]) log.append(() => ({ type: 'settings', who: me, settings: {} }));
+  }
   else if (!tip && options.restore && log.deleted()) log.restore(log.deleted());
   // A teammate starting it at the same moment is fine: both just add an empty settings entry to one log.
   else if (!tip) log.append(() => ({ type: 'settings', who: me, settings: {} }), { create: true, fresh: options.fresh });
   write(changes);
   if (list) say(`Wrote${list}`);
   say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving && !same ? ' Commit and push this now: until teammates pull it, the board is closed for them.' : ''}`);
+  const address = online(log);
+  if (address) say(`Your team can open it at ${address}`);
   const next = [
     'Look at the changes and commit them. Teammates get the board when they pull, and the live updates start once it\'s committed.',
     `If this project has a formatter or linter, tell it to skip ${FOLDER}/. Otherwise it may fail, or reformat files that the next update puts back.`,
-    'Claude Code: start it in the repository root and accept the trust question.',
-    'Codex: trust the project, then approve both hooks under /hooks. Codex also asks before an agent may write to the\n     board, because its sandbox blocks the network and .git.',
+    `Each person then runs this once. It checks everything, and says what their agents still need: ${TOOL} join`,
     ...(ref === REFS[1] ? ['This board is a branch. GitHub Actions and Vercel leave it alone. If another service builds every branch, turn that off for "agent-board".'] : []),
-    ...reach(probe.root, log),
+    ...reach(probe.root, log, apps),
     `Check with: ${TOOL} doctor`,
   ];
   say(`\nNext:\n${next.map((step, i) => `  ${i + 1}. ${step}`).join('\n')}`);
@@ -369,7 +396,7 @@ function uninstall(options) {
 }
 
 function runDoctor(ctx) {
-  const lines = doctor(ctx.log.root, ctx.log, label(ctx.me), Date.now(), { id: readConfig(ctx.log)?.id, remotes: remotes(ctx.log) });
+  const lines = doctor(ctx.log.root, ctx.log, label(ctx.me), Date.now(), { id: readConfig(ctx.log)?.id, apps: readConfig(ctx.log)?.apps, remotes: remotes(ctx.log) });
   for (const [ok, line] of lines) say(`${ok ? 'ok   ' : 'needs'} ${line}`);
 }
 
@@ -436,12 +463,55 @@ async function main([name, ...argv]) {
   return COMMANDS[name].run({ log, me: whoami(log, { as }) }, args, rest);
 }
 
+function showOnline(ctx) {
+  const address = online(ctx.log);
+  if (address) return say(`${address}\nEveryone who can open the repository can open it. It's as private as the repository is.`);
+  if (!place(ctx.log)) throw new Refused('This needs a board on GitHub. For a page on this computer: page');
+  throw new Refused(`This board is off the branch list, and GitHub only shows branches. To move it to one: ${TOOL} init --branch`);
+}
+
+function accounts(ctx) {
+  const { board, logins, why } = withAccounts(ctx, current(ctx), 20_000);
+  if (why && !logins.size) throw new Refused(`GitHub's record of who pushed what can't be read: ${why}.`);
+  const names = new Map();
+  let unknown = 0;
+  for (const { who } of board.events) {
+    if (!who.login) unknown += 1;
+    else names.set(who.person, (names.get(who.person) ?? new Map()).set(who.login, (names.get(who.person)?.get(who.login) ?? 0) + 1));
+  }
+  for (const [person, from] of names) say(`${person}: ${[...from].map(([login, count]) => `@${login} (${count})`).join(', ')}`);
+  if (unknown) say(`${unknown} ${unknown === 1 ? 'entry has' : 'entries have'} no account on record${why ? `, because ${why}` : ': pushed together with others, before the board was on a branch, or only just now'}.`);
+  for (const line of doubts(board)) say(`\nLook at this: ${line}`);
+  say("\nThis is GitHub's own record of who pushed. It doesn't say which agent it was, or whether they did what they wrote.");
+}
+
+/** The one thing a teammate runs after pulling. Approving hooks stays theirs: no program should do that for them. */
+function join(ctx, _args, { name }) {
+  const { log } = ctx;
+  if (name !== undefined) {
+    if (!isName(name)) throw new Refused('--name takes a name such as "Sam".');
+    log.git(['config', 'agentboard.name', name]);
+    ctx.me = whoami(log);
+  }
+  const board = current(ctx);
+  const wrote = log.remote === '.' ? { ok: true } : log.canPush(board.tip);
+  if (!wrote.ok) throw new BoardError(`This computer can read the board but not write to it: ${wrote.why} Ask for write access to the repository, or sign git in as an account that has it.`);
+  say(`You're on the board as ${label({ ...ctx.me, worker: null })}. This computer can read and write it.`);
+  const address = online(log);
+  if (address) say(`Your team's page: ${address}`);
+  const { found, missing } = steps(readConfig(log)?.apps, (app) => log.recall(`fired-${app}`)?.at);
+  if (found.length) say(`\nAgents on this computer:\n${found.map((line) => `  ${line}`).join('\n')}`);
+  if (missing.length) say(`\nNot found here, so there's nothing to do for them: ${missing.join(', ')}.`);
+  say('\nThen just work as usual: your agents read the rules in AGENTS.md.\n');
+  say(status(board, log.now()));
+}
+
 function runHook(argv) {
   try {
     const app = argv[argv.indexOf('--app') + 1];
     const out = hook((options) => {
       const log = open(options);
-      if (app === 'claude' || app === 'codex') log.remember(`fired-${app}`, { at: Date.now() });
+      if (APPS.includes(app)) log.remember(`fired-${app}`, { at: Date.now() });
       return log;
     }, { app });
     if (out) process.stdout.write(out);

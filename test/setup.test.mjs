@@ -308,7 +308,7 @@ describe('init', { concurrency: 4 }, () => {
     await exec(alex, ['claim', 'a']);
     assert.equal(git(remote, 'ls-tree', '--name-only', 'refs/agent-board/log'), 'vercel.json');
     assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
-    assert.equal(git(remote, 'ls-tree', '--name-only', 'agent-board'), 'vercel.json');
+    assert.equal(git(remote, 'ls-tree', '--name-only', 'agent-board'), 'README.md\nvercel.json', 'and the page is there at once');
   });
 
   it('works alone, with no remote', async () => {

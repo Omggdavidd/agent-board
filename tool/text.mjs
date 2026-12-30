@@ -14,6 +14,8 @@ const MINUTE = 60_000;
 const one = (text, max = 160) => clean(text, max); // one line, whatever was written
 /** Someone else's words, marked as such, on one line. */
 const quote = (text, max = 160) => `"${one(text, max).replaceAll('"', "'")}"`;
+/** A name, with the GitHub account that pushed the entry where that was looked up. */
+export const named = (who) => label(who) + (who.login ? ` (@${who.login})` : '');
 const indent = (text) => clean(text, 4000, true).replace(/\n/g, '\n    ');
 
 export const views = (board, now) => [...board.tasks.values()].map((task) => view(task, now, board.config));
@@ -36,15 +38,15 @@ export function groups(board, now) {
 export function line(task, now) {
   const name = task.id + (task.title ? `  ${quote(task.title, 90)}` : '');
   const marks = [];
-  if (task.stuck && !task.stale) marks.push(`${label(task.holder)} is stuck: ${quote(task.stuck.text, 120)}`);
-  else if (task.stale) marks.push(`${label(task.holder)} went quiet ${ago(now - task.seen)} ago; anyone can take it${task.notes.at(-1)?.need ? `. It asked for: ${quote(task.notes.at(-1).need, 120)}` : ''}`);
-  else if (task.state === 'claimed') marks.push(`${label(task.holder)}, ${ago(now - task.since)}, last heard ${ago(now - task.seen)} ago`);
-  else if (task.state === 'to-check') marks.push(`by ${label(task.result.who)}, waiting ${ago(now - task.result.at)}`);
-  else if (task.state === 'done') marks.push(`${label(task.result.who)}, ${task.check ? `checked by ${label(task.check.who)}` : 'not checked by anyone else'}`);
-  if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${label(task.sentBack.who)}: ${quote(task.sentBack.why, 120)}`);
+  if (task.stuck && !task.stale) marks.push(`${named(task.holder)} is stuck: ${quote(task.stuck.text, 120)}`);
+  else if (task.stale) marks.push(`${named(task.holder)} went quiet ${ago(now - task.seen)} ago; anyone can take it${task.notes.at(-1)?.need ? `. It asked for: ${quote(task.notes.at(-1).need, 120)}` : ''}`);
+  else if (task.state === 'claimed') marks.push(`${named(task.holder)}, ${ago(now - task.since)}, last heard ${ago(now - task.seen)} ago`);
+  else if (task.state === 'to-check') marks.push(`by ${named(task.result.who)}, waiting ${ago(now - task.result.at)}`);
+  else if (task.state === 'done') marks.push(`${named(task.result.who)}, ${task.check ? `checked by ${named(task.check.who)}` : 'not checked by anyone else'}`);
+  if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${named(task.sentBack.who)}: ${quote(task.sentBack.why, 120)}`);
   // The notes are where a try is written down, so without this a task handed back once would look untouched.
   const last = task.notes.findLast((note) => note.tried);
-  if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${label(last.who)} tried: ${quote(last.tried, 120)}`);
+  if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${named(last.who)} tried: ${quote(last.tried, 120)}`);
   if (task.hard) marks.push(`hard: ${task.tries} ${task.tries === 1 ? 'try' : 'tries'}, ${ago(task.worked)} of work so far`);
   return `${name}\n    ${marks.join('\n    ') || 'nobody has tried it'}`;
 }
@@ -70,19 +72,19 @@ export function show(board, task, now) {
   const out = [line(t, now)];
   for (const n of t.notes) {
     const parts = [n.text && `did: ${indent(n.text)}`, n.tried && `tried: ${indent(n.tried)}`, n.next && `next: ${indent(n.next)}`, n.need && `asked for: ${indent(n.need)}`].filter(Boolean);
-    out.push(`  ${label(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${one(n.where)}` : ''}\n    ${parts.join('\n    ')}`);
+    out.push(`  ${named(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${one(n.where)}` : ''}\n    ${parts.join('\n    ')}`);
   }
   if (t.result) {
-    out.push(`  Result by ${label(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${one(t.result.where)}` : ''}\n    ${indent(t.result.text)}\n    proof: ${indent(t.result.proof)}`);
+    out.push(`  Result by ${named(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${one(t.result.where)}` : ''}\n    ${indent(t.result.text)}\n    proof: ${indent(t.result.proof)}`);
   }
-  if (t.sentBack) out.push(`  Sent back by ${label(t.sentBack.who)}, ${ago(now - t.sentBack.at)} ago\n    ${indent(t.sentBack.why)}`);
+  if (t.sentBack) out.push(`  Sent back by ${named(t.sentBack.who)}, ${ago(now - t.sentBack.at)} ago\n    ${indent(t.sentBack.why)}`);
   if (t.check) {
     const moved = t.check.where && t.result.where && commitOf(t.check.where) !== commitOf(t.result.where);
-    out.push(`  Checked by ${label(t.check.who)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${one(t.check.where)}` : ''}${moved ? ' (not the commit the result named)' : ''}\n    ${indent(t.check.checked)}`);
+    out.push(`  Checked by ${named(t.check.who)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${one(t.check.where)}` : ''}${moved ? ' (not the commit the result named)' : ''}\n    ${indent(t.check.checked)}`);
   }
   if (t.state === 'to-check') out.push(`  If you check it, run it yourself first. Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
-  for (const m of t.talk) out.push(`  ${label(m.who)}, ${ago(now - m.at)} ago\n    ${indent(m.text)}`);
+  for (const m of t.talk) out.push(`  ${named(m.who)}, ${ago(now - m.at)} ago\n    ${indent(m.text)}`);
   const found = [...board.findings.values()].filter((f) => f.task === t.id);
   if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f)}`).join('\n')}`);
   return out.join('\n');
@@ -90,14 +92,14 @@ export function show(board, task, now) {
 export const commitOf = (where) => where.split('@').at(-1);
 
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
-export const finding = (f) => `${f.name} (${STATE[f.state]}, ${label(f.who)}): ${quote(f.text, 400)}`;
+export const finding = (f) => `${f.name} (${STATE[f.state]}, ${named(f.who)}): ${quote(f.text, 400)}`;
 
 /** One change, short enough to sit in a prompt. */
 export function change(event) {
-  const who = label(event.who);
+  const who = named(event.who);
   switch (event.type) {
     case 'add': return `${who} added ${event.task}${event.title ? `: ${quote(event.title, 90)}` : ''}`;
-    case 'claim': return `${who} is on ${event.task}${event.lost ? `, taken over from ${label(event.lost.who)}` : ''}`;
+    case 'claim': return `${who} is on ${event.task}${event.lost ? `, taken over from ${named(event.lost.who)}` : ''}`;
     case 'note': return `${who} on ${event.task}: ${quote(event.text)}`;
     case 'stuck': return `${who} is stuck on ${event.task}: ${quote(event.text)}`;
     case 'say': return `${who} wrote on ${event.task}: ${quote(event.text)}`;

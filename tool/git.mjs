@@ -9,6 +9,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Refused, decide, label, readEvent, replay } from './rules.mjs';
+import { place } from './github.mjs';
+import { render } from './online.mjs';
 
 /** Something outside the rules went wrong: no network, no permission, not a repository. */
 export class BoardError extends Error {
@@ -111,8 +113,10 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     });
   }
 
+  let latest = { tip: undefined, all: [] };
   function read(tip) {
-    const all = entries(tip);
+    const all = tip && latest.tip === tip ? latest.all : entries(tip);
+    latest = { tip, all };
     // Someone's real branch could have this name, and an entry on top of it would hide its files.
     if (all.length && !readEvent(all[0].raw)) throw new BoardError(`${ref} on ${remote} holds something other than a board, so it was left alone.`);
     return { ...replay(all), tip };
@@ -129,7 +133,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       if (!tip && !(create && (fresh || !deleted))) throw new BoardError(missing());
       const board = read(tip);
       const entry = decide(board, make(board), now());
-      const commit = write(tip, entry);
+      const commit = write(tip, entry, latest.all);
       const pushed = push(commit);
       if (pushed.ok && elsewhere()) {
         const there = fetch();
@@ -197,15 +201,21 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       ? `The shared board was deleted from ${remote === '.' ? 'this computer' : remote}, or someone moved it. Pull first: if it moved, that brings the new place. This computer still has a copy. If it was deleted, to put it back: init --restore. To start an empty one: init --fresh`
       : `There is no board on ${remote === '.' ? 'this computer' : remote} yet. Run: init${remote === '.' ? '' : `. If ${remote} is your own fork, name the shared repository's remote first: git config agentboard.remote <name>`}`;
 
-  function write(parent, entry) {
+  function write(parent, entry, before) {
     // The one file every entry has. On a branch, Vercel would build a preview for each entry: it ignores [skip ci], but
     // it reads this from the commit itself. Every entry has it, so a board that moves to a branch isn't built either.
     const quiet = run(['hash-object', '-w', '--stdin'], { input: '{"git":{"deploymentEnabled":false}}\n' }).out.trim();
-    const tree = run(['mktree'], { input: `100644 blob ${quiet}\tvercel.json\n` }).out.trim();
-    // Plain ASCII, so no commit encoding setting can change what was written.
+    const files = [`100644 blob ${quiet}\tvercel.json`];
+    if (ref.startsWith('refs/heads/')) {
+      const page = render(replay([...before, { id: 'new', raw: entry }]), entry.at, { activity: activity() });
+      files.push(`100644 blob ${run(['hash-object', '-w', '--stdin'], { input: page }).out.trim()}\tREADME.md`);
+    }
+    const tree = run(['mktree'], { input: `${files.join('\n')}\n` }).out.trim();
+    // Plain ASCII, so no commit encoding setting can change what was written. On GitHub, "#12" or "@sam" in a commit
+    // message would post on that issue or notify that person, so those two are spelled out as well.
     // The random part keeps two agents that write the same words in the same second from making the same commit: git
     // would tell both of them their push went through.
-    const json = JSON.stringify({ ...entry, n: randomBytes(6).toString('hex') }).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    const json = JSON.stringify({ ...entry, n: randomBytes(6).toString('hex') }).replace(/[#@\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
     const input = `${headline(entry)}${ref.startsWith('refs/heads/') ? ' [skip ci]' : ''}\n\n${json}\n`;
     return run([...identity(), 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-F', '-'], { input }).out.trim();
   }
@@ -251,7 +261,7 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     return offset;
   }
 
-  return {
+  const log = {
     now,
     syncClock,
     restore,
@@ -263,7 +273,14 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
     remote,
     ref,
     fetch,
+    /** Whether this computer may write to the board, asked without writing: { ok, why }. */
+    canPush(tip) {
+      const tried = run(['-c', 'core.hooksPath=/dev/null', 'push', '--dry-run', '--porcelain', '--no-verify', '--no-signed', '--recurse-submodules=no', remote, `${tip}:${ref}`], { allow: true, late: true });
+      return tried.ok || LOST_RACE.test(`${tried.out}\n${tried.err}`) ? { ok: true } : { ok: false, why: reason(`${tried.out}\n${tried.err}`) };
+    },
     read,
+    /** Every entry's commit, oldest first. */
+    order: (tip) => line(tip).reverse(),
     append,
     known,
     remoteTip,
@@ -287,6 +304,12 @@ export function openLog({ cwd = process.cwd(), ref, remote, timeout = 30_000, de
       rmSync(local, { recursive: true, force: true });
     },
   };
+  /** GitHub's own list of who pushed to the board's branch. */
+  function activity() {
+    const at = place(log);
+    return at && `${at.web}/activity?ref=${ref.slice('refs/heads/'.length)}`;
+  }
+  return log;
 }
 
 // "fetch first" and "non-fast-forward" come from this side; the rest is the other side when two pushes land together.

@@ -10,7 +10,7 @@ const base = mkdtempSync(path.join(tmpdir(), 'agent-board-test-'));
 after(() => rmSync(base, { recursive: true, force: true }));
 export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 /** The environment without the agent running these tests, so nobody is recognised by accident. */
-export const bare = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|AGENT|AI_AGENT|GIT_)/.test(key)));
+export const bare = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key)));
 
 export function exec(cwd, args, { input = '', env = {} } = {}) {
   return new Promise((resolve) => {

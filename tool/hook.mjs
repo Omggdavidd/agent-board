@@ -1,5 +1,5 @@
-// What an agent app runs when a session starts and before each prompt. It prints a few lines for the agent and always
-// exits 0: a slow network or a broken board must never hold up someone's prompt.
+// What an agent app runs when a session starts, before each prompt, or after a command. It prints a few lines for the
+// agent and always exits 0: a slow network or a broken board must never hold up someone's prompt.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { label } from './rules.mjs';
@@ -9,25 +9,50 @@ import { whoami } from './who.mjs';
 const FRESH = 20_000; // agents on one machine share a clone, so one look at the remote serves them all for this long
 const NETWORK = 4_000;
 const TOTAL = 7_000; // the apps give up at 10 s, and would tell the person so
-const APPS = { claude: 'Claude', codex: 'Codex' };
+const APPS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity', copilot: 'Copilot' };
+
+/**
+ * What the app just told us, in one shape, or null when there's nothing to say here. Each app was tried: Grok drops
+ * what a hook says at a start or a prompt and passes on what it says after a tool; Copilot listens only at a start.
+ */
+function moment(app, input) {
+  const event = input.hook_event_name ?? input.hookEventName;
+  const text = (value) => (typeof value === 'string' && value ? value : null);
+  if (app === 'grok') return event === 'PostToolUse' ? { event, session: text(input.sessionId), sub: !!input.agentId } : null;
+  if (app === 'antigravity') {
+    const session = text(input.conversationId);
+    return Number.isInteger(input.invocationNum) ? { cwd: text(input.workspacePaths?.[0]), session, sub: !!input.rootConversationId && input.rootConversationId !== session } : null;
+  }
+  if (app === 'copilot') return { start: true, session: text(input.sessionId) };
+  if (event !== 'SessionStart' && event !== 'UserPromptSubmit') return null;
+  // Grok and Copilot read Claude's file too, and ignore what it says. They have their own file, so say nothing here:
+  // counting this as told would lose the news.
+  if (app === 'claude' && ('hookEventName' in input || (process.env.COPILOT_CLI && 'timestamp' in input && !input.transcript_path))) return null;
+  return { event, start: event === 'SessionStart', session: text(input.session_id), sub: !!input.agent_id };
+}
+
+/** The same words, the way each app wants them. */
+function answer(app, event, text) {
+  if (app === 'antigravity') return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+  if (app === 'copilot') return { additionalContext: text };
+  return { hookSpecificOutput: { hookEventName: event, additionalContext: text } };
+}
 
 export function hook(open, { app, input = readInput() }) {
-  const event = input.hook_event_name;
-  if (event !== 'SessionStart' && event !== 'UserPromptSubmit') return '';
-  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+  const at = moment(app, input);
+  if (!at) return '';
+  const { session, start } = at;
+  const cwd = at.cwd ?? (typeof input.cwd === 'string' ? input.cwd : process.cwd());
   runFrom(cwd, fileURLToPath(new URL('./board.mjs', import.meta.url)));
   const log = open({ cwd, timeout: NETWORK, deadline: Date.now() + TOTAL });
   const now = log.now();
-  const session = typeof input.session_id === 'string' ? input.session_id : null;
-  // Other apps read Claude's hook file too. Their own marks win over the name written in it.
-  const env = process.env;
-  const name = env.CURSOR_VERSION ? 'Cursor' : env.GROK_SESSION_ID ? 'Grok' : env.COPILOT_CLI ? 'Copilot' : (APPS[app] ?? 'Agent');
+  const name = app === 'claude' && process.env.CURSOR_VERSION ? 'Cursor' : (APPS[app] ?? 'Agent');
   const me = whoami(log, { app: name, session });
 
   let note = '';
   let tip = log.known();
   const looked = log.recall('looked')?.at ?? 0;
-  if (!tip || now - looked > FRESH || event === 'SessionStart') {
+  if (!tip || now - looked > FRESH || start) {
     log.remember('looked', { at: now });
     try {
       if (!tip || log.remoteTip(NETWORK) !== tip) tip = log.fetch(NETWORK);
@@ -45,10 +70,10 @@ export function hook(open, { app, input = readInput() }) {
   const key = session ?? 'none';
   const from = seen[key]?.id;
   const known = from && board.events.some((entry) => entry.id === from);
-  const fresh = event === 'SessionStart' || !known;
+  const fresh = start || !known;
   const said = fresh ? { text: brief(board, me, now, note), all: true } : update(board, me, from, now, { note, reminded: seen[key]?.reminded });
   // A subagent shares its parent's session, so it must not use up the news meant for the parent.
-  if (!input.agent_id) {
+  if (!at.sub) {
     log.remember('seen', recent({ ...seen, [key]: { id: last, at: now, reminded: said.reminded } }));
     // What didn't fit has to stay unread, or nobody would ever see it.
     const unread = log.recall('unread') ?? {};
@@ -58,7 +83,7 @@ export function hook(open, { app, input = readInput() }) {
   }
   const { text } = said;
   if (!text) return '';
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+  return JSON.stringify(answer(app, at.event, text));
 }
 
 const recent = (seen) => Object.fromEntries(Object.entries(seen).sort(([, a], [, b]) => b.at - a.at).slice(0, 50));
