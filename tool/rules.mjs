@@ -12,7 +12,7 @@ export const DEFAULTS = {
   hardAfterMinutes: 60,
 };
 
-export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20, links: 20 };
+export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20, links: 20, used: 20 };
 export const FINDING_STATES = ['untested', 'checked', 'dead'];
 const TASK_ID = /^[a-z0-9](?:[a-z0-9._/-]{0,78}[a-z0-9])?$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,39}$/u;
@@ -151,6 +151,18 @@ export function readRuns(raw) {
   return runs;
 }
 
+/** Counts of tokens, for work on this task or another one. Null when it isn't such a list. */
+export function readUsed(raw) {
+  if (!Array.isArray(raw) || !raw.length || raw.length > LIMITS.used) return null;
+  const amount = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1e12;
+  const used = [];
+  for (const one of raw) {
+    if (!one || !isTaskId(one.task) || !isName(one.app) || ![one.in, one.cached, one.out].every(amount)) return null;
+    used.push({ task: one.task, app: one.app, ...(one.check === true ? { check: true } : {}), ...(one.part === true ? { part: true } : {}), ...(one.more === true ? { more: true } : {}), ...(one.said === true ? { said: true } : {}), in: one.in, cached: one.cached, out: one.out });
+  }
+  return used;
+}
+
 /** One entry of the log as this version understands it, or null. A bad or newer entry is skipped, never trusted. */
 export function readEvent(raw) {
   if (!raw || typeof raw !== 'object' || (raw.v !== 1 && raw.v !== 2) || !TYPES.has(raw.type)) return null;
@@ -202,6 +214,8 @@ export function readEvent(raw) {
     const links = readLinks(raw[key]);
     if (links) event[key] = links;
   }
+  const used = readUsed(raw.used);
+  if (used) event.used = used;
   for (const key of FIELDS) {
     if (typeof raw[key] === 'string') event[key] = clean(raw[key], key === 'title' ? LIMITS.title : LIMITS.text, key !== 'title');
   }
@@ -607,6 +621,7 @@ export function decide(board, raw, now) {
   if (event.commit) stored.commit = event.commit;
   if (event.pushed !== undefined) stored.pushed = event.pushed;
   if (event.ran !== undefined) stored.ran = event.ran;
+  if (event.used) stored.used = event.used;
   return stored;
 }
 

@@ -5,9 +5,9 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
-import { MOST, apps, asTask, deadBelow, helpers, links, nameOf, notesOf, people } from './known.mjs';
+import { MOST, apps, asTask, deadBelow, helpers, links, nameOf, notesOf, people, tokens } from './known.mjs';
 import { SKEW, areaFor, buildsHere, clean, runReport, seen, shown, sortedAreas, takers } from './rules.mjs';
-import { change, groups, named } from './text.mjs';
+import { amount, change, groups, named, tokensText } from './text.mjs';
 
 const source = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8');
 const PORTS = 20; // how many to try after the one that was asked for
@@ -112,6 +112,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
   if (!board) return { ...base, groups: null, accounts: [], findings: [], events: [] };
   const areas = sortedAreas(board).map(({ name, does, checks }) => ({ name, does: does.map(seen), checks: checks.map(seen) }));
   const all = links(board);
+  const spent = tokens(board);
   // The page names three at most. All of them, under each thing, could be more than an answer can hold.
   const wrong = (key) => {
     const dead = deadBelow(board, key);
@@ -122,7 +123,8 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     const outside = wasOutside && t.holder && !buildsHere(board, t, t.holder) ? area?.doesFrom : null;
     const checks = t.state === 'to-check' && area?.checks.length ? area.checks.map(seen) : null;
     const helped = helpers(board, t).map(({ who, how }) => ({ who, how }));
-    return { ...t, notes: notesOf(board, t), ...(helped.length ? { helped } : {}), ...wrong(asTask(board, t.id)), ...(t.holder && t.seen > base.now + SKEW ? { ahead: true } : {}), area: t.id.includes('/') ? t.id.split('/')[0] : null, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}) };
+    const used = tokensText(board, t, shown);
+    return { ...t, notes: notesOf(board, t), ...(used ? { tokens: used } : {}), ...(helped.length ? { helped } : {}), ...wrong(asTask(board, t.id)), ...(t.holder && t.seen > base.now + SKEW ? { ahead: true } : {}), area: t.id.includes('/') ? t.id.split('/')[0] : null, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}) };
   };
   return names({
     ...base,
@@ -138,6 +140,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     }),
     people: people(board).map((p) => ({ ...p, person: seen(p.person) })),
     apps: apps(board),
+    ...(spent.people.length ? { tokens: { ...spent, tasks: undefined, more: Math.max(0, spent.people.length - 30), people: spent.people.slice(0, 30).map(({ who, part, in: read, out }) => ({ who, ...(read + out ? { read: `${part ? 'over ' : ''}${amount(read)}`, written: amount(out) } : { read: 'not yet', written: '' }) })) } } : {}),
     events: board.events.slice(-60).reverse().map((event) => ({ ...happened(event), kind: KIND[event.type] ?? 'other' })),
   });
 }
@@ -205,7 +208,7 @@ table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weig
 .line,.words,.when{overflow-wrap:anywhere;font-size:13px}.line b{font-weight:500}.line{color:var(--soft)}.line b{color:var(--ink)}.words{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}details[open]>.words{-webkit-line-clamp:none}.when{color:var(--soft)}.when.warn{color:var(--warn)}
 .dead :is(b,.words){color:var(--soft)}.dead b{text-decoration:line-through}
 :is(.who,.apps) :is(th,td){padding:6px 0;font-size:13px;}:is(.who,.apps) thead th{font-size:12px;padding-top:0}:is(.who,.apps) :is(th,td):not(:first-child){text-align:right;white-space:nowrap;padding-left:12px}
-.why{color:var(--soft);font-size:13px;margin:10px 0 20px}.app{display:flex;gap:10px;align-items:center}
+.why{color:var(--soft);font-size:13px;margin:10px 0 20px}.apps+.apps{margin-top:20px}.app{display:flex;gap:10px;align-items:center}
 .wait i{display:block;height:60px;position:relative}.wait i+i{border-top:1px solid var(--line)}.wait i::before,.wait i::after{content:"";position:absolute;left:14px;border-radius:4px;background:var(--line)}.wait i::before{top:16px;height:12px;width:38%}.wait i::after{top:36px;height:8px;width:18%}
 @media(prefers-reduced-motion:no-preference){.rows.wait{animation:wait 1.6s ease-in-out infinite}@keyframes wait{50%{opacity:.55}}}
 @media(max-width:760px){button,select,input,.head{min-height:40px}select,input{font-size:16px}.rows summary{grid-template-columns:minmax(0,1fr) 16px;row-gap:10px}.chain:empty{display:none}.chain{grid-column:1/-1;grid-row:2;grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr)}

@@ -258,6 +258,13 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     assert.equal(p.document.activeElement.querySelector('b').textContent, 'find-33', 'the keyboard goes on from the first new one');
   });
 
+  it('shows the tokens before anything was checked', async () => {
+    const p = await open(send(boardOf([[1, 'Ana/Codex', 'claim', 'a'], [2, 'Ana/Codex', 'note', 'a', { text: 'x', used: [{ task: 'a', app: 'Codex', in: 4000, cached: 5, out: 1200 }] }], [3, 'Ana/Grok', 'claim', 'b'], [4, 'Ana/Grok', 'note', 'b', { text: 'x', used: [{ task: 'b', app: 'Grok', more: true, in: 0, cached: 0, out: 0 }] }]]), 5));
+    assert.equal(p.find('#team').hidden, false);
+    assert.equal(p.find('#people .who'), null);
+    assert.deepEqual(p.root.querySelectorAll('#people .apps tbody tr').map(cells), [['Ana/Codex', '4k', '1.2k'], ['Ana/Grok', 'not yet', '']]);
+  });
+
   it('lists people by name, not by how much they did', async () => {
     const p = await open(send(boardOf(TEAM), 12));
     assert.deepEqual(p.root.querySelectorAll('#people .who tbody tr').map(cells), [['Ana', '0', '1', '0', '0'], ['Kim', '0', '0', '1', '0'], ['Sam', '1', '0', '0', '0']]);

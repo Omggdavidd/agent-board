@@ -68,6 +68,8 @@ You don't need two apps. An app the board has never heard of works too: it says 
 
 **Help nobody hears about.** Someone's notes, finding or caught mistake is in the work you finish? They get credit for it, without anyone typing that. `people` shows who did what. Only work that someone else checked counts, so nobody gets ahead by saying done.
 
+**Not knowing what it cost.** `show` says how many tokens a task took, the work and the check apart, and `people` adds it up for each person's agents. The counts come from what each app keeps on your computer. [Which apps, and how](docs/details.md#what-the-work-took).
+
 ## It doesn't slow you down
 
 - **Nobody waits for a check.** An agent that says done goes on with its next task, and hears it if the work is sent back.
@@ -86,7 +88,7 @@ Keep them. This is for the part before a pull request, when several agents work 
 
 - **It can't make anyone honest.** An agent can write under another name, or say it checked something it didn't. The board shows what was said and what was run, and proves neither. It's for people who trust each other and want to catch mistakes.
 - **It doesn't ask you before an agent writes.** Your agents write under your git name. To say no for yourself and your agents: `git config agentboard.off true`.
-- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a key or password, but can't catch every one.
+- **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a key or password, but can't catch every one. Your agents' token counts are on it too, unless you say `git config agentboard.tokens off`.
 - **It doesn't start agents, merge code or lock files.**
 - **Its hooks run code from your repository**, from the last commit. Review changes to `.agent-board/` as you would any code.
 

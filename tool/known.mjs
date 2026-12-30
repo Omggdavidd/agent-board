@@ -191,6 +191,54 @@ export function people(board) {
   return [...all.values()].sort((a, b) => b.done - a.done || b.helped - a.helped || b.checked - a.checked || a.person.localeCompare(b.person));
 }
 
+/**
+ * What the work took, by what each computer reported: for each task, and for each person's app. `counted` says for how
+ * many of the results by an agent there is a count, because a sum over half of them would mislead.
+ */
+const took = new WeakMap();
+const WROTE = { note: false, stuck: false, done: false, release: false, confirm: true, reject: true };
+export function tokens(board) {
+  if (took.has(board)) return took.get(board);
+  const tasks = new Map();
+  const all = new Map();
+  const at = (map, key, start) => map.get(key) ?? map.set(key, start()).get(key);
+  const here = (task, who, app, check) => at(at(tasks, task, () => new Map()), `${who.person}/${app}/${check}`.toLowerCase(), () => ({ who: { person: who.person, agent: app }, ...(check ? { check: true } : {}), in: 0, cached: 0, out: 0, none: true }));
+  for (const { type, who, task: on, used } of board.events) {
+    // Whoever wrote about a task worked on it. An entry without a word on that is a hole in the count.
+    if (who.agent && Object.hasOwn(WROTE, type) && board.tasks.has(on)) {
+      const one = here(on, who, who.agent, WROTE[type]);
+      if (!used?.some(({ task, app, check }) => task === on && !!check === WROTE[type] && app.toLowerCase() === who.agent.toLowerCase())) one.part = true;
+    }
+    for (const { task, app, check, part, more, said, ...one } of used ?? []) {
+      if (!board.tasks.has(task)) continue;
+      const total = at(all, `${who.person}/${app}`.toLowerCase(), () => ({ who: { person: who.person, agent: app }, in: 0, cached: 0, out: 0, checking: 0, tasks: new Set() }));
+      const mine = here(task, who, app, !!check);
+      for (const sum of [mine, total]) for (const key of ['in', 'cached', 'out']) sum[key] += one[key];
+      if (one.in + one.cached + one.out) mine.none = false;
+      // A number that someone gave is for all of it. The others add up, and the last says whether there's more to come.
+      mine.part = part || (mine.part && !said);
+      mine.more = more;
+      if (check) total.checking += one.in + one.out;
+      total.tasks.add(task);
+    }
+  }
+  for (const by of tasks.values()) for (const one of by.values()) if (one.none || one.part || one.more) at(all, `${one.who.person}/${one.who.agent}`.toLowerCase(), () => ({ tasks: null })).part = true;
+  for (const [key, one] of all) if (!one.tasks) all.delete(key);
+  const results = [...board.tasks.values()].filter(({ result }) => result?.who.agent);
+  const whole = ({ id, result: { who } }) => {
+    const one = tasks.get(id)?.get(`${who.person}/${who.agent}/false`.toLowerCase());
+    return !!one && !one.none && !one.part && !one.more;
+  };
+  const found = {
+    tasks: new Map([...tasks].map(([id, by]) => [id, [...by.values()].sort((a, b) => !!a.check - !!b.check)])),
+    people: [...all.values()].map((one) => ({ ...one, tasks: one.tasks.size })).sort((a, b) => a.who.person.localeCompare(b.who.person) || a.who.agent.localeCompare(b.who.agent)),
+    results: results.length,
+    counted: results.filter(whole).length,
+  };
+  took.set(board, found);
+  return found;
+}
+
 /** How each app's work fares: results that were checked, and how many of those passed the first time. */
 export function apps(board) {
   const all = new Map();

@@ -144,6 +144,7 @@ function build(t) {
   }
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
+  if (t.tokens) more.append(fact('Tokens', t.tokens));
   if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ['Ran', runs(t.sentBack)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
@@ -344,15 +345,16 @@ function drawFindings(b) {
 function drawPeople(b) {
   // By name: this says who did what, and isn't a contest.
   const people = (b.people ?? []).filter((p) => p.done || p.helped || p.checked || p.caught).sort((x, y) => x.person.localeCompare(y.person));
-  $('team').hidden = !people.length;
-  part('people', [people, b.apps, b.settings.check, whole.has('people')], () => {
+  $('team').hidden = !people.length && !b.tokens;
+  part('people', [people, b.apps, b.tokens, b.settings.check, whole.has('people')], () => {
     const [shown, all] = few('people', people, '#people .who tbody tr', `Show all ${people.length}`);
     const apps = [...(b.apps ?? [])].sort((x, y) => x.app.localeCompare(y.app));
     return [
-      table('who', ['Person', 'Done', 'Helped', 'Checked', 'Caught'], shown.map((p) => [el('span', '', p.person), number(p.done), number(p.helped), number(p.checked), number(p.caught)])),
+      ...(people.length ? [table('who', ['Person', 'Done', 'Helped', 'Checked', 'Caught'], shown.map((p) => [el('span', '', p.person), number(p.done), number(p.helped), number(p.checked), number(p.caught)])),
       all,
-      el('p', 'why', b.settings.check === 'off' ? 'Checking is off, so nobody else looked at what counts as done.' : 'Only checked work counts. Helped means a note, a finding or a caught mistake of theirs went into it.'),
+      el('p', 'why', b.settings.check === 'off' ? 'Checking is off, so nobody else looked at what counts as done.' : 'Only checked work counts. Helped means a note, a finding or a caught mistake of theirs went into it.')] : []),
       ...(apps.length ? [table('apps', ['App', 'Right the first time'], apps.map((a) => [el('span', 'app', mark({ app: a.app }), a.app), `${a.first} of ${a.checked}`]))] : []),
+      ...(b.tokens ? [table('apps', ['Tokens', 'Read', 'Written'], b.tokens.people.map((one) => [el('span', 'app', mark(one.who), one.who.label), one.read, one.written])), el('p', 'why', `${b.tokens.more ? `And ${b.tokens.more} more. ` : ''}Counted in full for ${b.tokens.counted} of ${b.tokens.results} results by agents.`)] : []),
     ].filter(Boolean);
   });
 }

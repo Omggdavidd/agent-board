@@ -13,11 +13,12 @@ import { clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
-import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn } from './known.mjs';
+import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, removal, remove, shared, steps, write } from './setup.mjs';
+import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
@@ -64,7 +65,8 @@ Looking
   status [--mine] [--area api]      everything unfinished, only yours, or one area  (--json for a program)
   next                              what you could do now, best first: a result that waits comes before new work
   show <task or finding>            notes, failed tries, proof; for a finding, what it rests on and what rests on it
-  people                            who finished, helped and checked what, and how often each app is right first time
+  people                            who finished, helped and checked what, how often each app is right first time, and
+                                    how many tokens the work took
   log [--last 20]                   the last things that happened
   unread                            what others did since you last looked
   wait [--minutes 5] [--mine]       waits until someone does something; --mine only for what concerns you
@@ -106,23 +108,25 @@ Setting up
                                     who builds and who checks each area (only a person; --clear removes)
   uninstall [--yes]                 takes out what init put in
   To turn it off for yourself and your agents here: git config agentboard.off true
+  To keep only the token counts off the board: git config agentboard.tokens off
   demo                              two agents, one task, on a throwaway repository
 
 Use - in place of a text to read it from standard input, which is safest for text with quotes or backticks.
+--used 52k/8k on note, done, release, confirm or reject says what an app the board can't count read and wrote.
 --as Claude, --as Claude#2 or --as me says who is asking when the board can't tell.`;
 
 const text = { type: 'string' };
 const flag = { type: 'boolean' };
 const COMMANDS = {
   claim: { args: ['task'], options: { title: text, take: flag, anyway: flag }, run: claim },
-  note: { args: ['task', 'text?'], options: { tried: text, next: text, where: text, form: text }, run: simple('note', { where: true }) },
+  note: { args: ['task', 'text?'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('note', { where: true }) },
   stuck: { args: ['task', 'text'], run: simple('stuck') },
-  release: { args: ['task'], options: { tried: text, next: text, where: text, form: text }, run: simple('release', { where: true }) },
-  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text }, run: done },
+  release: { args: ['task'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('release', { where: true }) },
+  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
   form: { args: ['task'], run: form },
   check: { args: ['task'], options: { run: { type: 'string', multiple: true }, here: flag }, run: check },
-  confirm: { args: ['task', 'checked'], options: { where: text, result: text }, run: simple('confirm', { where: true }) },
-  reject: { args: ['task', 'why'], options: { result: text }, run: simple('reject') },
+  confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
+  reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
   add: { args: ['task'], options: { title: text }, run: add },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
@@ -252,14 +256,30 @@ function fits(ctx, entry) {
 }
 
 /** Adds one entry, after a last look for secrets, and returns the board with it. */
-function put(ctx, entry, check = () => {}) {
+function put(ctx, { used: said, ...entry }, check = () => {}) {
   fits(ctx, entry);
-  const written = ctx.log.append((board) => {
-    check(board);
-    return { who: ctx.me, ...entry };
-  });
+  const spent = spend(ctx.log, ctx.me, entry, said === undefined ? null : usedBy(ctx, said));
+  let written;
+  try {
+    written = ctx.log.append((board) => {
+      check(board);
+      return { who: ctx.me, ...entry, used: spent.used(board) };
+    });
+  } catch (error) {
+    // After any other trouble the entry may have got in. The next one looks whether it did.
+    if (error instanceof Refused) spent.kept();
+    throw error;
+  }
+  spent.sent(written.board, written.entry.used);
   if (ctx.log.rewritten()) say("Note: the board's shared history was rewritten since this computer last read it.");
   return written;
+}
+
+function usedBy({ me }, said) {
+  if (!me.agent) throw new Refused("--used is for an agent's work. Say which one: --as Cursor.");
+  const used = asUsed(said);
+  if (!used) throw new Refused('--used takes what was read and what was written, such as --used 52k/8k.');
+  return used;
 }
 
 function task(id) {
@@ -529,7 +549,7 @@ async function done(ctx, args, options) {
   };
   const pushed = commit ? onRemote(ctx.log, commit) : undefined;
   const built = options['built-on'] === undefined ? undefined : named(options['built-on'], 'built-on');
-  const entry = { type: 'done', task: task(args.task), text: args.text, proof: options.proof, tried: options.tried, next: options.next, ...(built?.length ? { built } : {}), where, ...(commit ? { commit, pushed } : {}) };
+  const entry = { type: 'done', task: task(args.task), text: args.text, proof: options.proof, tried: options.tried, next: options.next, used: options.used, ...(built?.length ? { built } : {}), where, ...(commit ? { commit, pushed } : {}) };
   const commands = options.run ?? [];
   if (commands.length) {
     if (explicit) throw new Refused('--run tests the commit this folder is at, so leave out --where.');
@@ -679,6 +699,7 @@ function showTask(ctx, { task: id }) {
   const known = board.findings.get(id);
   if (!found && !known) throw new Refused(`${clean(id, 80)} isn't on the board.`);
   const both = found && known ? '\n\nA finding has this name too:\n' : '';
+  if (found?.state === 'to-check' && label(found.result.who) !== label(ctx.me)) reading(ctx.log, ctx.me, id, board);
   tell(ctx, `${found ? show(board, found, ctx.log.now()) : ''}${both}${known ? showFinding(board, known, ctx.log.now()) : ''}`);
 }
 
@@ -693,7 +714,7 @@ function findings(ctx, { words = '' }, { kind, map: drawing }) {
 
 function showPeople(ctx, _args, { json }) {
   const board = current(ctx);
-  if (json) return say(JSON.stringify({ people: people(board), apps: apps(board) }, null, 2));
+  if (json) return say(JSON.stringify({ people: people(board), apps: apps(board), tokens: tokens(board).people }, null, 2));
   tell(ctx, peopleText(board, ctx.me));
 }
 
@@ -1133,6 +1154,7 @@ async function main([name, ...argv]) {
     get me() { return (me ??= whoami(log, { as })); },
     set me(value) { me = value; },
   };
+  if (rest.used !== undefined) usedBy(ctx, rest.used); // heard before a long test, not after it
   await COMMANDS[name].run(ctx, args, rest);
   if (WRITES.has(name)) {
     whileYouWorked(ctx);
@@ -1241,6 +1263,7 @@ function join(ctx, _args, { name }) {
   if (found.length) say(`\nAgents on this computer:\n${found.map((line) => `  ${line}`).join('\n')}`);
   if (missing.length) say(`\nNot found here, so there's nothing to do for them: ${missing.join(', ')}.`);
   say(`\n${isOff(log) ? ABOUT_OFF : 'Then just work as usual: your agents read the rules in AGENTS.md.'}\n`);
+  if (!isOff(log) && !uncounted(log)) say('How many tokens your agents use on a task goes on the board, and nothing else from their files. To keep that off: git config agentboard.tokens off\n');
   say(status(board, log.now()));
 }
 

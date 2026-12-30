@@ -86,6 +86,25 @@ A claim shows up to three findings that share words with the task. That's a gues
 
 It counts what was written, under the names people typed. It says nothing about how hard anything was, so don't pay anyone by it.
 
+## What the work took
+
+Each time an agent writes on the board, the tokens it used since its last entry go to the task it is on. `show` has them for one task, `people` for everyone, and so do the pages. Three numbers, because they cost very different amounts: **read** for the first time, read **again from its cache**, and **written**, with the thinking in it. Work and checks are counted apart. There are no prices: those depend on the plan you pay for.
+
+| App | Where the count comes from |
+| --- | --- |
+| Claude, Codex, Copilot, Antigravity | The app's own file for that session. Tried for real, and the same as a count made by other code |
+| Grok | The same, but Grok writes it only when its turn is over. Until then it says "not counted yet", and it's added with the next entry an agent makes in that clone. Several tasks in one turn share it evenly |
+| Amp, Cline, Droid, Gemini, Goose, Kilo, Kimi, OpenCode, Pi, Qwen | Built from what is known about their files. Nobody has tried them yet |
+| Cursor, Kiro and any other | They keep no count the board can read. Who knows the number can add it: `done <task> "…" --used 52k/8k` is 52,000 read and 8,000 written |
+
+- Who worked on a task without a count is named as "not counted". When a part is missing, because counting was off for a while or one session wrote from two clones, it says "at least". "So far" means the last step isn't in yet: Codex writes it down after the command, so it comes with the next entry. `people` says how many results are counted in full.
+- What an agent does between two tasks isn't counted, such as a chat with you. What it does while it has a task is, even if that was about something else.
+- Subagents of Claude, Codex, Kilo and OpenCode are in it. Two subagents of one Claude session on two tasks can't be told apart: the total is right, the split may not be.
+- When an app doesn't say which of its sessions is asking, there is a count only if just one was active in the last ten minutes. Antigravity, Goose, Kilo and OpenCode need Node 22.13 or newer.
+- The board reads those files only on your own computer, and takes nothing from them but numbers. An agent that another one started under a name of its own isn't counted as the one that started it. The numbers are what each computer reported: anyone who can write on the board can write any.
+
+**Don't want yours on the board?** `git config agentboard.tokens off`, or with `--global` for every repository on this computer. The board notices when an agent writes. If you turn it off and on again with no entry in between, what was used meanwhile still counts.
+
 ## Settings
 
 `settings` shows them all, and `settings "name=value"` changes one for the whole team.
@@ -114,7 +133,7 @@ Areas are set with `area`, and how text with your own tokens is refused with `in
 
 `init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents that change files need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
 
-**Another agent, such as DeepSeek's or Qwen's?** It needs two things: to read `AGENTS.md` and to run a command. If it names itself in `AI_AGENT`, the board uses that. Otherwise it's asked for a name before it writes, and `export AGENT_BOARD_AS=DeepSeek` answers that once. Set it only in the shell you start that agent from: every app started there writes under that name. Amp, Cline, Goose, Kilo, Kiro and Pi are recognised by what they say they set; the board hasn't been run in them yet.
+**Another agent, such as DeepSeek's or Qwen's?** It needs two things: to read `AGENTS.md` and to run a command. If it names itself in `AI_AGENT`, the board uses that. Otherwise it's asked for a name before it writes, and `export AGENT_BOARD_AS=DeepSeek` answers that once. Set it only in the shell you start that agent from: every app started there writes under that name. Amp, Cline, Goose, Kilo, Kiro, Pi and Qwen are recognised by what they say they set; the board hasn't been run in them yet.
 
 **The board never asks you before an agent writes.** The rules in `AGENTS.md` tell every agent to claim its task and note what it did and tried. Each entry is a push to the shared board under your git name. Whether you're asked first depends on the app, such as Codex, and what you allowed it.
 

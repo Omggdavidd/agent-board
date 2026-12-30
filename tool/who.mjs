@@ -17,10 +17,11 @@ const APPS = [
   // These are by what each app says it sets. Nobody has run the board in them yet.
   { app: 'Amp', process: /(^|\/)amp$/i, on: (e) => e.AGENT === 'amp', session: () => null },
   { app: 'Cline', process: /(^|\/)cline/i, on: (e) => e.CLINE_WRAPPER_PATH, session: () => null },
-  { app: 'Goose', process: /(^|\/)goose/i, on: (e) => e.AGENT === 'goose' || e.GOOSE_TERMINAL, session: () => null },
+  { app: 'Goose', process: /(^|\/)goose/i, on: (e) => e.AGENT === 'goose' || e.GOOSE_TERMINAL, session: (e) => e.AGENT_SESSION_ID },
   { app: 'Kilo', process: /(^|\/)kilo/i, on: (e) => e.KILO_RUN_ID || e.KILO, session: (e) => e.KILO_RUN_ID },
   { app: 'Kiro', process: /(^|\/)kiro/i, on: (e) => e.KIRO_SESSION_ID, session: (e) => e.KIRO_SESSION_ID },
-  { app: 'Pi', process: /(^|\/)pi$/i, on: (e) => e.PI_CODING_AGENT, session: () => null },
+  { app: 'Pi', process: /(^|\/)pi$/i, on: (e) => e.PI_CODING_AGENT || e.PI_SESSION_ID, session: (e) => e.PI_SESSION_ID },
+  { app: 'Qwen', process: /(^|\/)qwen/i, on: (e) => e.QWEN_CODE_SESSION_ID, session: (e) => e.QWEN_CODE_SESSION_ID },
 ];
 /** The names these write under. */
 export const KNOWN = APPS.map(({ app }) => app);
@@ -34,11 +35,16 @@ function named(value) {
 /** Two sessions of one app are two workers, so one can't write on the other's claim by accident. */
 export const short = (session) => (session ? createHash('sha256').update(String(session)).digest('hex').slice(0, 4) : null);
 
+let asked = null;
+/** The app that is asking, with its session's own id. That id stays on this computer; the board gets the short form. */
+export const asker = () => asked;
+
 export function whoami(log, { as, app, session, env = process.env, terminal = [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY) } = {}) {
   const person = personName(log, env);
   if (app) return { person, agent: app, worker: short(session), session: short(session) };
   let found = APPS.filter((entry) => entry.on(env));
   if (found.length > 1) found = nearest(found);
+  asked = found.length === 1 ? { app: found[0].app, id: found[0].session(env) ?? null } : null;
   // Someone who has this set in their shell starts their agents from it too, and those aren't them.
   const chosen = as ?? (env.AGENT_BOARD_AS === 'me' && (found.length || env.AI_AGENT) ? undefined : env.AGENT_BOARD_AS);
   // An app stays an app under --as me, even when it has no session id.

@@ -434,6 +434,6 @@ describe('the page', { concurrency: 4 }, () => {
   it('has a mark for every app it was tried with', () => {
     const apps = [...read(path.dirname(fileURLToPath(import.meta.url)), '../tool/who.mjs').matchAll(/app: '(\w+)'/g)].map((m) => m[1]);
     // The rest get their first letter.
-    assert.deepEqual(apps.filter((app) => !Object.hasOwn(LOGOS, app)), ['Amp', 'Cline', 'Goose', 'Kilo', 'Kiro', 'Pi']);
+    assert.deepEqual(apps.filter((app) => !Object.hasOwn(LOGOS, app)), ['Amp', 'Cline', 'Goose', 'Kilo', 'Kiro', 'Pi', 'Qwen']);
   });
 });

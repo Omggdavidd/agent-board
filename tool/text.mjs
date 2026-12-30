@@ -1,7 +1,7 @@
 // The board in words: for a terminal, and for the few lines an agent sees before it answers.
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt } from './known.mjs';
+import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
 import { LIMITS, LOOKS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** How to run the board from where the reader is. `runFrom` changes it for a subfolder. */
@@ -135,6 +135,22 @@ export function status(board, now, { doneShown = 5, mine = null, area = null } =
   return ((board.tasks.size || areas.length || board.findings.size) && parts.join('\n\n')) || `Nothing on the board yet. Start with: ${TOOL} claim <task>`;
 }
 
+/** 950, 88k, 1.2M */
+export const amount = (n) => (n < 1000 ? String(n) : n < 999_500 ? `${n < 9950 ? (n / 1000).toFixed(1).replace('.0', '') : Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1).replace('.0', '')}M`);
+/** "88k read, 13k written, 1.2M again from its cache": the same in the terminal and on the pages. */
+export const took = ({ in: read, cached, out, part, more, none, check }) =>
+  `${none ? `not counted${more ? ' yet' : ''}` : `${part ? 'at least ' : more ? 'so far ' : ''}${amount(read)} read, ${amount(out)} written${cached ? `, ${amount(cached)} again from its cache` : ''}`}${check ? ' (checking)' : ''}`;
+const MOST_TOKENS = 8;
+/** What a task took: everyone who worked on it, with those who have no count, so that a part isn't taken for the whole. */
+export function tokensOf(board, task) {
+  const all = tokens(board);
+  return all.people.length ? (all.tasks.get(task.id) ?? []) : [];
+}
+export function tokensText(board, task, name) {
+  const all = tokensOf(board, task);
+  return [...all.slice(0, MOST_TOKENS).map((one) => `${name(one.who)} ${took(one)}`), ...(all.length > MOST_TOKENS ? [`and ${all.length - MOST_TOKENS} more`] : [])].join('; ');
+}
+
 /** Everything known about one task: what the next one to pick it up should read first. */
 export function show(board, task, now) {
   const t = view(task, now, board.config);
@@ -158,6 +174,8 @@ export function show(board, task, now) {
   if (t.check) {
     out.push(`  ${checkReport(t)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}\n${block(t.check.checked)}`);
   }
+  const spent = tokensText(board, t, typed);
+  if (spent) out.push(`  Tokens: ${spent}`);
   if ([t.result, t.check, t.sentBack].some((entry) => entry?.ran?.length)) out.push(`  ${REPORTED}`);
   if (t.state === 'to-check') out.push(`  Start a check (use your own --run command, never the board's proof):\n    ${TOOL} check ${t.id}\n  Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
@@ -207,6 +225,8 @@ export function peopleText(board, me = null) {
   out.push(board.config.check === 'off' ? 'Checking is off, so nobody else looked at what counts as done here.' : "Done: finished, and checked by another agent or person. Helped: their notes, findings or a caught mistake are in another person's done work. Checked: said yes to another person's work, and it still stands. Caught: sent another person's work back. Findings: ones that still stand, or were a dead end from the start. Holds: has now.");
   const byApp = apps(board);
   if (byApp.length) out.push(table(['App', 'Results checked', 'Right the first time'], byApp.map((a) => [quote(a.app), a.checked, a.first])));
+  const { people: spent, results, counted } = tokens(board);
+  if (spent.length) out.push(table(['Tokens', 'Read', 'Written', 'From cache', 'For checks', 'Tasks'], spent.slice(0, 30).map((one) => [`${typed(one.who)}${one.part ? ', at least' : ''}`, amount(one.in), amount(one.out), amount(one.cached), amount(one.checking), one.tasks])), `${spent.length > 30 ? `and ${spent.length - 30} more\n` : ''}Counted in full for ${counted} of ${results} results by agents, from what each app keeps on its own computer.`);
   return out.join('\n\n');
 }
 

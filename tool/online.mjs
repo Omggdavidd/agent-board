@@ -1,9 +1,9 @@
 // The board as a page on GitHub: a README on the board's own branch. Everyone who can open the repository can open it,
 // on a phone too, and nobody has to host anything or hand out a token. Each entry carries a fresh one, so times are
 // written as times: nothing here can count up after it was written.
-import { MOST, apps, asTask, deadBelow, links, map, nameOf, notesOf, people } from './known.mjs';
+import { MOST, apps, asTask, deadBelow, links, map, nameOf, notesOf, people, tokens } from './known.mjs';
 import { SKEW, areaFor, buildsHere, checkReport, clean, proofOf, ran, seen, shown, sortedAreas, takers } from './rules.mjs';
-import { change, groups } from './text.mjs';
+import { change, groups, tokensText, took } from './text.mjs';
 
 const MINUTE = 60_000;
 /** GitHub shows a page up to 500 KB. Past this, tasks keep their line and lose what's under it. */
@@ -48,7 +48,7 @@ export function render(board, now, { activity = null } = {}) {
     if (!tasks.length) return;
     out.push(`## ${title} (${tasks.length})`, '');
     for (const task of tasks.slice(0, max)) {
-      const [head, ...more] = item(task, row(task), notesOf(board, task));
+      const [head, ...more] = item(board, task, row(task), notesOf(board, task));
       const under = more.join('\n');
       size += Buffer.byteLength(under);
       out.push(head, ...(size > ROOM ? [] : more));
@@ -125,18 +125,23 @@ function areas(board, g, out, few) {
 /** Who did what, by name: it isn't a contest. */
 function team(board, out) {
   const rows = people(board).filter((p) => p.done || p.helped || p.checked || p.caught).sort((a, b) => a.person.localeCompare(b.person));
-  if (!rows.length) return;
+  const spent = tokens(board);
+  if (!rows.length && !spent.people.length) return;
   const cell = (n) => n || '';
-  out.push('## People', '', board.config.check === 'off' ? "Checking is off, so nobody else looked at what counts as done." : 'Only checked work counts. Helped means a note, a finding or a caught mistake of theirs went into it.', '', '| Person | Done | Helped | Checked | Caught |', '| :-- | --: | --: | --: | --: |');
-  for (const p of rows.slice(0, SHOWN.people)) out.push(`| ${plain(seen(p.person))} | ${cell(p.done)} | ${cell(p.helped)} | ${cell(p.checked)} | ${cell(p.caught)} |`);
-  out.push('');
-  if (rows.length > SHOWN.people) out.push(`and ${rows.length - SHOWN.people} more`, '');
+  out.push('## People', '');
+  if (rows.length) {
+    out.push(board.config.check === 'off' ? "Checking is off, so nobody else looked at what counts as done." : 'Only checked work counts. Helped means a note, a finding or a caught mistake of theirs went into it.', '', '| Person | Done | Helped | Checked | Caught |', '| :-- | --: | --: | --: | --: |');
+    for (const p of rows.slice(0, SHOWN.people)) out.push(`| ${plain(seen(p.person))} | ${cell(p.done)} | ${cell(p.helped)} | ${cell(p.checked)} | ${cell(p.caught)} |`);
+    out.push('');
+    if (rows.length > SHOWN.people) out.push(`and ${rows.length - SHOWN.people} more`, '');
+  }
   const byApp = apps(board).sort((a, b) => a.app.localeCompare(b.app)).slice(0, SHOWN.people);
   if (byApp.length) out.push(`Right the first time: ${byApp.map((a) => `${plain(a.app)} ${a.first} of ${a.checked}`).join(', ')}.`, '');
+  if (spent.people.length) out.push(`Tokens: ${spent.people.slice(0, SHOWN.people).map((one) => `${plain(shown(one.who))} ${took(one)}`).join('; ')}. Counted in full for ${spent.counted} of ${spent.results} results by agents.`, '');
 }
 
 /** One task: a line anyone can skim, and under it what was tried and proved. */
-function item(task, line, notes) {
+function item(board, task, line, notes) {
   const more = [];
   const by = (entry) => `${plain(shown(entry.who))}, ${at(entry.at)}`;
   for (const n of notes.slice(-SHOWN.notes)) {
@@ -144,6 +149,8 @@ function item(task, line, notes) {
     if (parts.length) more.push(`${by(n)}<br>${parts.join('<br>')}`);
   }
   if (task.result) more.push(`Result by ${by(task.result)}<br>${plain(task.result.text, 600)}${task.result.proof && task.result.proof !== proofOf(task.result.ran) ? `<br>**Proof:** ${plain(task.result.proof, 600)}` : ''}${task.result.ran?.length ? `<br>**Ran:** ${plain(ran(task.result), 2500)}` : ''}${task.result.tried ? `<br>**Tried:** ${plain(task.result.tried, 600)}` : ''}${task.result.next ? `<br>**Next:** ${plain(task.result.next, 600)}` : ''}`);
+  const spent = tokensText(board, task, (who) => plain(shown(who)));
+  if (spent) more.push(`**Tokens:** ${spent}`);
   if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${plain(task.check.checked, 600)}`);
   const head = `- **${plain(task.id)}**${task.title ? ` ${plain(task.title, 140)}` : ''}<br>${line}`;
   if (!more.length) return [head];
