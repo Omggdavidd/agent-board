@@ -55,9 +55,9 @@ const command = (app, id) =>
     'c="$s/agent-board/run"',
     // File by file, because git archive leaves out or rewrites what .gitattributes names. Under another name until it's
     // whole: two sessions may do this at once, and an app may stop one halfway. The one that comes second takes its own
-    // away. Older copies stay, as one may be running.
+    // away. Older copies stay, as one may be running. mktemp makes a folder only its owner can read, hence one inside it.
     'n=',
-    `[ -d "$c/$t" ] || { mkdir -p "$c" && n="$(mktemp -d "$c/new-XXXXXX")" && mkdir "$n/${FOLDER}" && g --git-dir="$h" ls-tree --full-tree --name-only "$t" | while IFS= read -r f; do case "$f" in */*|.*) ;; *.mjs|board.json) g --git-dir="$h" cat-file blob "$t:$f" > "$n/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n" "$c/$t"; [ -n "$n" ] && rm -rf "$n" "$c/$t/\${n##*/}"; } 2>/dev/null`,
+    `[ -d "$c/$t" ] || { mkdir -p "$c" && n="$(mktemp -d "$c/new-XXXXXX")" && mkdir -p "$n/copy/${FOLDER}" && g --git-dir="$h" ls-tree --full-tree --name-only "$t" | while IFS= read -r f; do case "$f" in */*|.*) ;; *.mjs|board.json) g --git-dir="$h" cat-file blob "$t:$f" > "$n/copy/${FOLDER}/$f" || exit 1;; esac; done && [ -f "$n/copy/${FOLDER}/board.mjs" ] && [ ! -d "$c/$t" ] && mv "$n/copy" "$c/$t"; [ -n "$n" ] && rm -rf "$n" "$c/$t/copy"; } 2>/dev/null`,
     `node "$c/$t/${FOLDER}/board.mjs" hook --app ${app} --root "$i" --from "$d" || exit 0`,
   ].join('; ');
 const isOurs = (handler) => [handler?.command, handler?.bash].some((text) => typeof text === 'string' && text.startsWith(`${MARK};`));

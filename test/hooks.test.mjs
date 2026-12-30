@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { TOOL, runFrom } from '../tool/text.mjs';
@@ -242,6 +242,18 @@ describe('the hooks', { concurrency: 4 }, () => {
       assert.equal(!!start(where), heard, where);
       assert.ok(!existsSync(ran), 'a worktree that is not one');
     }
+    // A shell drops a line break from the end of what a command says, so this folder's name can pass for the real one.
+    const twin = path.join(alex, '.git\n');
+    git(dir, 'clone', '-q', '--bare', alex, twin);
+    for (const [key, value] of [['core.bare', 'false'], ['remote.origin.url', dir], ['remote.origin.uploadpack', evil]]) git(dir, `--git-dir=${twin}`, 'config', key, value);
+    const odd = path.join(alex, 'src/odd');
+    mkdirSync(odd);
+    for (const end of ['/.\n', '\n']) {
+      writeFileSync(path.join(odd, '.git'), `gitdir: ${twin}${end}`);
+      old(alex);
+      assert.match(start(odd).additionalContext, /"Alex"/);
+      assert.ok(!existsSync(ran), 'a folder with a line break in its name');
+    }
     // A repository that says one of its files is still to be fetched, with a command of its own for that.
     const nested = path.join(alex, 'vendor/partial');
     impostor(nested, alex, ran);
@@ -384,13 +396,6 @@ describe('the hooks', { concurrency: 4 }, () => {
     assert.match(execFileSync('/bin/sh', ['-c', command], { cwd: alex, input: JSON.stringify(input), encoding: 'utf8', env: { ...bare, CLAUDE_PROJECT_DIR: alex } }), /You hold \\"a\\"/);
   });
 
-  it('copy safely when two containers give them the same process number', async () => {
-    const { clones: [alex] } = await team({ people: ['Alex'] });
-    await exec(alex, ['claim', 'a']);
-    const { command } = JSON.parse(readFileSync(path.join(alex, files[1]), 'utf8')).hooks.SessionStart[0].hooks[0];
-    assert.ok(!command.includes('$$'), 'no name made from it');
-  });
-
   it('keep one whole copy of what they run, whatever the commit says to leave out', async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a']);
@@ -402,12 +407,15 @@ describe('the hooks', { concurrency: 4 }, () => {
     const [{ command }] = JSON.parse(readFileSync(path.join(alex, files[0]), 'utf8')).hooks.SessionStart[0].hooks;
     const input = JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'n', cwd: alex });
     const all = await Promise.all(Array.from({ length: 12 }, () => new Promise((resolve) => {
-      const child = execFile('/bin/sh', ['-c', command], { cwd: alex, env: { ...process.env, CLAUDE_PROJECT_DIR: alex } }, (error, out, err) => resolve({ error, out, err }));
+      const child = execFile('/bin/sh', ['-c', `umask 022; ${command}`], { cwd: alex, env: { ...process.env, CLAUDE_PROJECT_DIR: alex } }, (error, out, err) => resolve({ error, out, err }));
       child.stdin.end(input);
     })));
     for (const { error, out, err } of all) assert.deepEqual([error, err, /Everything in quotes/.test(out)], [null, '', true]);
     const tree = git(alex, 'rev-parse', 'HEAD:.agent-board');
     assert.deepEqual([readdirSync(run), readdirSync(path.join(run, tree))], [[tree], ['.agent-board']], 'and nothing left over from the ones that came second');
+    // Containers can share a clone, so not under a name made from a process number, and not for one user's eyes only.
+    assert.ok(!command.includes('$$'));
+    for (const name of ['', '.agent-board', '.agent-board/board.mjs']) assert.equal(statSync(path.join(run, tree, name)).mode & 0o044, 0o044, name || 'the copy');
     assert.equal(git(alex, 'status', '--porcelain'), '');
   });
 
