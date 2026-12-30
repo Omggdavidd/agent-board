@@ -1,10 +1,14 @@
 // The board in a browser, on this computer only. It can read and nothing else: there is no address that changes
 // anything.
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
-import { doubts, online, pushers, withLogins } from './github.mjs';
+import { fileURLToPath } from 'node:url';
+import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
+import { clean, label } from './rules.mjs';
 import { change, groups, named } from './text.mjs';
 
+const source = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8');
 const EVERY = 10_000; // one look at the remote serves every open tab for this long
 
 export function serve(log, port) {
@@ -21,9 +25,18 @@ export function serve(log, port) {
         problem = tip ? null : `${log.missing()}.`;
       } catch (error) {
         problem = error.message;
+        cached ??= last();
       }
     }
     return cached;
+  };
+  /** What this computer already has, with no network: something to read at once while the first look is on its way. */
+  const last = () => {
+    try {
+      return cached ?? (log.known() ? log.read(log.known()) : null);
+    } catch {
+      return null;
+    }
   };
   const server = createServer((request, response) => {
     const { port: own } = server.address();
@@ -34,8 +47,9 @@ export function serve(log, port) {
     const send = (status, type, body) => response.writeHead(status, { ...head, 'content-type': `${type}; charset=utf-8` }).end(body);
     if (!safe) return send(403, 'text/plain', 'Open this page by its own address.');
     if (request.method !== 'GET') return send(405, 'text/plain', 'This page only reads.');
-    const file = { '/': ['text/html', HTML], '/page.js': ['text/javascript', SCRIPT], '/page.css': ['text/css', STYLE] }[request.url];
+    const file = { '/': ['text/html', HTML], '/page.css': ['text/css', STYLE], '/browser.mjs': ['text/javascript', source('browser.mjs')], '/logos.mjs': ['text/javascript', source('logos.mjs')] }[request.url];
     if (file) return send(200, ...file);
+    if (request.url === '/last.json') return send(200, 'application/json', JSON.stringify(forPage(last(), log, null)));
     if (request.url === '/board.json') return send(200, 'application/json', JSON.stringify(forPage(load(), log, problem)));
     return send(404, 'text/plain', 'Not here.');
   });
@@ -49,7 +63,17 @@ export function serve(log, port) {
   });
 }
 
-const names = (value) => JSON.parse(JSON.stringify(value, (key, v) => (key === 'who' || key === 'holder' || key === 'firstBy') && v?.person ? named(v) : v));
+/** A name the page can shorten: the person and the app at a glance, all of it when asked. */
+const name = (who) => ({ person: who.person, app: who.agent ?? null, worker: who.worker ?? null, label: label(who), full: named(who) });
+const names = (value) => JSON.parse(JSON.stringify(value, (key, v) => (key === 'who' || key === 'holder' || key === 'firstBy') && v?.person ? name(v) : v));
+
+const DID = { add: 'added', claim: 'is on', note: 'wrote a note on', stuck: 'is stuck on', say: 'wrote on', release: 'handed back', done: 'finished', confirm: 'checked', reject: 'sent back', finding: 'found' };
+/** One change as the page shows it: who, what they did to what, and their words apart from ours. */
+function happened(event) {
+  const words = event.type === 'claim' ? (event.lost ? `Taken over from ${named(event.lost.who)}` : '') : (event.checked ?? event.why ?? event.text ?? event.next ?? event.title ?? '');
+  const did = DID[event.type];
+  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : event.task, text: clean(words, 300) } : { at: event.at, who: null, did: change(event), what: '', text: '' };
+}
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */
 function repoName(log) {
@@ -59,106 +83,65 @@ function repoName(log) {
 
 export function forPage(board, log, problem) {
   const base = { repo: repoName(log), problem, now: log.now() };
-  if (!board) return { ...base, groups: null, findings: [], events: [] };
+  if (!board) return { ...base, groups: null, accounts: [], findings: [], events: [] };
   return names({
     ...base,
     settings: board.config,
-    doubts: doubts(board),
+    accounts: twoAccounts(board),
     online: online(log),
-    groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map((t) => ({ ...t, worked: Math.round(t.worked / 60_000) }))])),
+    groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map((t) => ({ ...t, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null }))])),
     findings: [...board.findings.values()].reverse(),
-    events: board.events.slice(-60).reverse().map((event) => ({ at: event.at, text: change(event) })),
+    events: board.events.slice(-60).reverse().map(happened),
   });
 }
 
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Agent board</title><link rel="stylesheet" href="/page.css"></head>
-<body><header><h1 id="repo">Agent board</h1><p id="sum" role="status"></p><ul id="doubts" hidden></ul><p id="online" hidden><a rel="noreferrer">Open the page your team can see</a></p></header>
-<main><section id="work" aria-label="Tasks"></section>
-<aside><section aria-labelledby="f"><h2 id="f">Findings</h2><ul id="findings"></ul></section>
-<section aria-labelledby="h"><h2 id="h">What happened</h2><ol id="events"></ol></section></aside></main>
-<script src="/page.js"></script></body></html>`;
+<body class="loading"><header><div><h1 id="repo">Agent board</h1><p id="sum" role="status">Reading the board…</p></div><a id="online" rel="noreferrer" hidden>Your team’s page</a></header>
+<details id="doubts" hidden></details>
+<main><section id="work" aria-label="Tasks"><div class="rows wait" aria-hidden="true"><i></i><i></i><i></i><i></i></div></section>
+<aside><section id="found" aria-labelledby="f" hidden><h2 id="f">Findings</h2><ul id="findings"></ul></section>
+<section id="happened" aria-labelledby="h" hidden><h2 id="h">What happened</h2><ol id="events"></ol><button id="all" type="button" hidden>Show earlier</button></section></aside></main>
+<script type="module" src="/browser.mjs"></script></body></html>`;
 
 const STYLE = `
-:root{--paper:#fbfaf7;--card:#fff;--ink:#1c1b19;--soft:#69655e;--line:#dedad2;--warn:#a23b12;--ok:#2f6b45}
-@media(prefers-color-scheme:dark){:root{--paper:#171513;--card:#1f1c19;--ink:#efebe4;--soft:#a39c91;--line:#393430;--warn:#f0966c;--ok:#84c79b}}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:clamp(16px,4vw,48px)}
-header,main{max-width:1120px;margin-inline:auto}header{margin-bottom:32px}
-h1{font:600 clamp(24px,4vw,32px)/1.15 ui-serif,Georgia,serif;margin:0;overflow-wrap:anywhere}#sum{margin:6px 0 0;color:var(--soft)}#doubts{margin:12px 0 0;gap:4px;color:var(--warn)}#online{margin:6px 0 0;font-size:14px}[hidden]{display:none!important}a{color:inherit;text-underline-offset:3px}a:focus-visible{outline:2px solid var(--ink);outline-offset:3px;border-radius:2px}
-main{display:grid;gap:40px;grid-template-columns:minmax(0,1fr)}@media(min-width:900px){main{grid-template-columns:minmax(0,1fr) 320px}}
-h2{font-size:15px;font-weight:600;margin:0 0 8px}h2 span{color:var(--soft);font-weight:400;margin-left:6px}
-.group{margin-bottom:32px}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-details+details{border-top:1px solid var(--line)}summary{list-style:none;cursor:pointer;padding:12px 16px;min-height:44px;display:grid;gap:2px}
-summary::-webkit-details-marker{display:none}summary:hover{background:color-mix(in srgb,var(--ink) 4%,transparent)}
-summary:focus-visible{outline:2px solid var(--ink);outline-offset:-3px;border-radius:9px}
-.id{font:500 14px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}.title{overflow-wrap:anywhere}.why{color:var(--soft);font-size:14px;overflow-wrap:anywhere}
-.warn{color:var(--warn)}.ok{color:var(--ok)}.more{padding:4px 16px 16px;display:grid;gap:14px}
-.entry p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.entry .by{color:var(--soft);font-size:13px}.entry b{font-weight:600}
-ul,ol{list-style:none;margin:0 0 32px;padding:0;display:grid;gap:12px;font-size:14px}li{overflow-wrap:anywhere}li .by{display:block;color:var(--soft);font-size:13px}
-.empty{color:var(--soft);margin:0 0 32px;font-size:14px}`;
-
-const SCRIPT = `
-const $=(id)=>document.getElementById(id);
-const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n};
-let now=0;
-const span=(at)=>{const m=Math.max(0,Math.floor((now-at)/60000));return m<1?'just now':m<60?m+' min ago':m<2880?Math.floor(m/60)+' h ago':Math.floor(m/1440)+' days ago'};
-// Times are updated where they stand. Rebuilding a row would drop a selection and lose a screen reader's place.
-const ago=(at)=>{const n=el('span','',span(at));n.dataset.at=at;return n};
-const set=(n,text)=>{if(n.textContent!==text)n.textContent=text};
-const TITLES={trouble:'Needs someone',check:'Waiting for a check',working:'Being worked on',open:'Open',done:'Done'};
-function why(t){
- const out=[];
- if(t.stuck&&!t.stale)out.push(['warn',t.holder+' is stuck: '+t.stuck.text]);
- else if(t.stale)out.push(['warn',t.holder+' went quiet ',ago(t.seen),'. Anyone can take it.']);
- else if(t.state==='claimed')out.push(['',t.holder+', last heard ',ago(t.seen)]);
- else if(t.state==='to-check')out.push(['','By '+t.result.who+', ',ago(t.result.at)]);
- else if(t.state==='done')out.push(t.check?['ok','By '+t.result.who+', checked by '+t.check.who]:['','By '+t.result.who+', not checked by anyone else']);
- if(t.state==='open'&&t.sentBack)out.push(['warn','Sent back by '+t.sentBack.who+': '+t.sentBack.why]);
- const last=t.notes.filter((n)=>n.tried).at(-1);
- if(last&&t.state==='open'&&last.at>=(t.sentBack?.at??0))out.push(['',last.who+' tried: '+last.tried]);
- if(t.hard)out.push(['warn',t.tries+(t.tries===1?' try':' tries')+' and '+t.worked+' min of work so far']);
- return out}
-function entry(by,at,where,parts){
- const n=el('div','entry');const p=el('p','by',by+', ');p.append(ago(at));if(where)p.append(', at '+where);n.append(p);
- for(const [name,text] of parts)if(text){const p=el('p');if(name)p.append(el('b','',name+' '));p.append(text);n.append(p)}
- return n}
-const rows=new Map();
-function row(t,open){
- const key=JSON.stringify({...t,worked:t.hard?t.worked:0});const old=rows.get(t.id);
- if(old?.key===key)return old.node;
- const node=build(t,open);rows.set(t.id,{key,node});return node}
-function build(t,open){
- const d=el('details');d.dataset.id=t.id;d.open=open.has(t.id);
- const s=el('summary');s.append(el('span','id',t.id));if(t.title)s.append(el('span','title',t.title));
- for(const [cls,...parts] of why(t)){const w=el('span','why '+cls);w.append(...parts);s.append(w)}
- const more=el('div','more');
- for(const n of t.notes)more.append(entry(n.who,n.at,n.where,[['',n.text],['Tried:',n.tried],['Next:',n.next],['Asked for:',n.need]]));
- if(t.result)more.append(entry('Result by '+t.result.who,t.result.at,t.result.where,[['',t.result.text],['Proof:',t.result.proof]]));
- if(t.sentBack)more.append(entry('Sent back by '+t.sentBack.who,t.sentBack.at,'',[['',t.sentBack.why]]));
- if(t.check)more.append(entry('Checked by '+t.check.who,t.check.at,t.check.where,[['',t.check.checked]]));
- for(const m of t.talk)more.append(entry(m.who,m.at,'',[['',m.text]]));
- if(!more.childNodes.length)more.append(el('p','why','No notes yet.'));
- d.append(s,more);return d}
-let last='';
-async function load(){
- let b;try{b=await(await fetch('/board.json')).json()}catch{set($('sum'),'This page lost its connection. Start it again in the terminal.');return}
- now=b.now;set($('repo'),b.repo);document.title=b.repo+' board';
- for(const n of document.querySelectorAll('[data-at]'))set(n,span(+n.dataset.at));
- const {now:_,...rest}=b;const same=JSON.stringify(rest);if(same===last)return;last=same;
- const g=b.groups;
- set($('sum'),(b.problem?b.problem+(g?' Showing the last copy.':''):!g?'':[g.trouble.length&&g.trouble.length+' need someone',g.check.length&&g.check.length+' to check',g.working.length&&g.working.length+' being worked on',g.open.length&&g.open.length+' open',g.done.length&&g.done.length+' done'].filter(Boolean).join(', ')||'Nothing on the board yet.')+(!b.problem&&b.settings?.check==='off'?'. Checking is off: nobody has to check finished work.':''));
- if(!g)return;
- $('doubts').hidden=!b.doubts.length;$('doubts').replaceChildren(...b.doubts.map((d)=>el('li','',d)));
- $('online').hidden=!b.online;if(b.online)$('online').firstChild.href=b.online;
- const open=new Set([...document.querySelectorAll('details[open]')].map((d)=>d.dataset.id));
- const focus=document.activeElement?.closest?.('details')?.dataset.id;
- $('work').replaceChildren(...Object.keys(TITLES).filter((k)=>g[k].length).map((k)=>{
-  const s=el('section','group');const h=el('h2','',TITLES[k]);h.append(el('span','',g[k].length));
-  const r=el('div','rows');r.append(...g[k].slice(0,100).map((t)=>row(t,open)));s.append(h,r);return s}));
- if(focus)[...document.querySelectorAll('details')].find((d)=>d.dataset.id===focus)?.firstChild.focus();
- const STATE={untested:'Not checked yet',checked:'Checked',dead:'Dead end'};
- $('findings').replaceChildren(...(b.findings.length?b.findings.slice(0,30).map((f)=>{const n=el('li');n.append(el('span','id',f.name));n.append(el('div','',f.text));n.append(el('span','by',STATE[f.state]+', '+f.who));return n}):[el('li','why','None yet.')]));
- $('events').replaceChildren(...b.events.map((e)=>{const n=el('li','',e.text);const w=el('span','by');w.append(ago(e.at));n.append(w);return n}));
-}
-load();setInterval(load,10000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});`;
+:root{color-scheme:light dark;--page:light-dark(#fafafa,#141414);--card:light-dark(#fff,#1b1b1b);--ink:light-dark(#1a1a1a,#ededed);--soft:light-dark(#666,#a0a0a0);--line:light-dark(#e4e4e4,#303030);--hover:light-dark(#f5f5f5,#222);--warn:light-dark(#9a4a00,#f0a35e);--ok:light-dark(#1f7a43,#6fcf97)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.5 system-ui,sans-serif;padding:clamp(20px,4vw,48px) clamp(16px,4vw,40px)}
+header,#doubts,main{max-width:1180px;margin-inline:auto}p,ul,ol,h1,h2{margin:0;padding:0}ul,ol{list-style:none}
+header{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;margin-bottom:24px}header div{min-width:0}
+h1{font-size:22px;line-height:1.25;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}#sum{color:var(--soft)}
+h2{font-size:14px;font-weight:600;margin-bottom:8px}h2 span{color:var(--soft);font-weight:400;margin-left:6px;font-variant-numeric:tabular-nums}
+a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--soft)}#online{flex:none;padding:6px 0}
+code,.id{font:12px/1.5 ui-monospace,Menlo,monospace}code{color:var(--soft);overflow-wrap:anywhere}
+.text.warn,.person.warn .said,#sum.warn{color:var(--warn)}.soft{color:var(--soft)}
+.hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:pre}
+:is(a,summary,button):focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:6px}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.icon.open{color:var(--soft)}[open]>summary .icon.open{transform:rotate(90deg)}
+#doubts{margin-bottom:24px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+#doubts summary{display:flex;gap:8px;align-items:center;padding:10px 14px;min-height:44px}#doubts summary span{flex:1}#doubts .icon.warn{color:var(--warn)}
+#doubts div{padding:0 14px 14px 38px;display:grid;gap:8px}#doubts p{color:var(--soft)}#doubts li{overflow-wrap:anywhere;padding:3px 0}
+main{display:grid;gap:40px;grid-template-columns:minmax(0,1fr)}@media(min-width:1080px){main{grid-template-columns:minmax(0,1fr) 280px}}
+.group{margin-bottom:28px}.group>.soft{margin-top:8px}.rows{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.rows details+details{border-top:1px solid var(--line)}
+.rows summary{display:grid;grid-template-columns:minmax(0,1fr) auto 16px;gap:4px 20px;align-items:center;padding:12px 14px;min-height:60px}
+.rows summary:hover{background:var(--hover)}.rows summary:focus-visible{outline-offset:-3px;border-radius:10px}
+.task{display:grid;min-width:0}.title{font-size:15px;font-weight:500;overflow-wrap:anywhere}.id{color:var(--soft);overflow-wrap:anywhere}
+.hint{color:var(--soft);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden;overflow-wrap:anywhere}.hint.warn{color:var(--warn)}
+.chain{display:grid;grid-template-columns:136px 16px 136px;gap:0 12px;align-items:center}.chain>:only-child{grid-column:1/-1;justify-self:start}
+.chain>.arrow{color:var(--soft)}
+.person{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 10px;align-items:center;min-width:0;position:relative}
+.person .mark{grid-row:1/3}.person .name{font-weight:500;line-height:1.35;overflow-wrap:anywhere}.person .said{grid-column:2;color:var(--soft);font-size:13px;line-height:1.35;display:flex;flex-wrap:wrap;gap:0 4px;align-items:center}
+.person .said .icon{width:14px;height:14px}.person.ok .said{color:var(--ok)}.nobody .mark{grid-row:auto}.nobody .name{color:var(--soft);font-weight:400}.nobody.wait .name{color:var(--ink)}
+.mark{width:20px;height:20px;flex:none;fill:currentColor;display:grid;place-items:center}.letter{border:1px solid var(--line);border-radius:6px;font-size:11px;font-weight:600}.ring{border:1.5px dashed var(--soft);border-radius:50%}
+.more{padding:4px 14px 16px;display:grid;gap:16px}.entry{display:grid;gap:4px}.by{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;color:var(--soft);font-size:13px}.by b{color:var(--ink);font-weight:600}.by .mark{width:16px;height:16px;color:var(--ink)}.by>*{min-width:0;overflow-wrap:anywhere}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch}.label{color:var(--soft)}
+.empty{color:var(--soft)}aside{display:grid;gap:32px;align-content:start;min-width:0}#findings,#events{display:grid;gap:14px}#events li:focus{outline:none}#all{font:inherit;font-size:13px;color:var(--ink);background:none;border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-height:36px;margin-top:16px;cursor:pointer}#all:hover{background:var(--hover)}
+.did{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px}.did .mark{width:16px;height:16px;margin-top:3px}
+.line,.words,.when{overflow-wrap:anywhere;font-size:13px}.line b{font-weight:500}.line{color:var(--soft)}.line b{color:var(--ink)}.words{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.when{color:var(--soft)}
+.wait i{display:block;height:60px;position:relative}.wait i+i{border-top:1px solid var(--line)}.wait i::before,.wait i::after{content:"";position:absolute;left:14px;border-radius:4px;background:var(--line)}.wait i::before{top:16px;height:12px;width:38%}.wait i::after{top:36px;height:8px;width:18%}
+@media(prefers-reduced-motion:no-preference){.wait{animation:wait 1.6s ease-in-out infinite}@keyframes wait{50%{opacity:.55}}}
+@media(max-width:760px){.rows summary{grid-template-columns:minmax(0,1fr) 16px;row-gap:10px}.chain:empty{display:none}.chain{grid-column:1/-1;grid-row:2;grid-template-columns:minmax(0,1fr) 16px minmax(0,1fr)}}`;

@@ -120,8 +120,8 @@ export function withLogins(board, logins) {
   return board;
 }
 
-/** What the accounts show that the names hide. */
-export function doubts(board) {
+/** Names that more than one account has written under: { person, logins }. */
+export function twoAccounts(board) {
   const accounts = new Map();
   for (const { who } of board.events) {
     if (!who.login) continue;
@@ -129,11 +129,15 @@ export function doubts(board) {
     if (!accounts.has(key)) accounts.set(key, { person: who.person, logins: new Set() });
     accounts.get(key).logins.add(who.login);
   }
-  const out = [];
-  for (const { person, logins } of accounts.values()) if (logins.size > 1) out.push(`Entries by "${person}" came from ${logins.size} GitHub accounts: ${[...logins].map((l) => `@${l}`).join(', ')}.`);
+  return [...accounts.values()].filter(({ logins }) => logins.size > 1).map(({ person, logins }) => ({ person, logins: [...logins] }));
+}
+
+/** What the accounts show that the names hide. */
+export function doubts(board) {
+  const out = twoAccounts(board).map(({ person, logins }) => `Entries by "${person}" came from ${logins.length} GitHub accounts: ${logins.map((l) => `@${l}`).join(', ')}.`);
   for (const task of board.tasks.values()) if (sameAccount(task)) out.push(`${task.id}: ${label(task.result.who)} and ${label(task.check.who)} are different names, but one GitHub account, @${task.check.who.login}, pushed both the work and the check.`);
   return out;
 }
 
 /** Two people's names on work and check, and one account behind both. */
-const sameAccount = ({ result, check, state }) => state === 'done' && !!check?.who.login && check.who.login === result?.who.login && check.who.person.toLowerCase() !== result.who.person.toLowerCase();
+export const sameAccount = ({ result, check, state }) => state === 'done' && !!check?.who.login && check.who.login === result?.who.login && check.who.person.toLowerCase() !== result.who.person.toLowerCase();

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { openLog } from '../tool/git.mjs';
-import { serve } from '../tool/page.mjs';
+import { LOGOS } from '../tool/logos.mjs';
+import { forPage, serve } from '../tool/page.mjs';
 import { exec, git, repo, team } from './helpers.mjs';
 
 const at = (root, file) => path.join(root, file);
@@ -367,10 +369,10 @@ describe('the page', () => {
     const page = await serve(openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' }), 0);
     try {
       const board = await (await fetch(`${page.url}/board.json`)).json();
-      assert.equal(board.groups.working[0].holder, 'Alex');
+      assert.equal(board.groups.working[0].holder.full, 'Alex');
       const home = await fetch(page.url);
       assert.match(home.headers.get('content-security-policy'), /default-src 'none'; script-src 'self'/);
-      assert.ok(!/innerHTML|insertAdjacent|document\.write/.test(await (await fetch(`${page.url}/page.js`)).text()));
+      assert.ok(!/innerHTML|insertAdjacent|document\.write/.test(await (await fetch(`${page.url}/browser.mjs`)).text()));
       assert.equal((await fetch(page.url, { method: 'POST' })).status, 405);
       const { request } = await import('node:http');
       const status = await new Promise((resolve) => request(page.url, { headers: { host: 'evil.example' } }, (r) => { r.resume(); resolve(r.statusCode); }).end());
@@ -378,5 +380,55 @@ describe('the page', () => {
     } finally {
       page.close();
     }
+  });
+
+  it('says who did the work and who checked it, short, with the whole name behind it', async () => {
+    const { clones: [alex, sam] } = await team({ people: ['Alex', 'Sam'] });
+    await exec(alex, ['claim', 'a', '--as', 'Claude#1']);
+    await exec(alex, ['done', 'a', 'Made it', '--proof', '3 tests pass', '--as', 'Claude#1']);
+    const result = / --result (\w+)/.exec((await exec(sam, ['show', 'a', '--as', 'Codex#2'])).out)[1];
+    await exec(sam, ['confirm', 'a', 'Ran it myself', '--result', result, '--as', 'Codex#2']);
+    const log = openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' });
+    const board = log.read(log.fetch());
+    const [task] = forPage(board, log, null).groups.done;
+    assert.deepEqual([task.result.who, task.check.who].map(({ person, app, full }) => [person, app, full]), [['Alex', 'Claude', 'Alex/Claude#1'], ['Sam', 'Codex', 'Sam/Codex#2']]);
+    assert.equal(task.account, null);
+    const [newest] = forPage(board, log, null).events;
+    assert.deepEqual([newest.who.person, newest.did, newest.what, newest.text], ['Sam', 'checked', 'a', 'Ran it myself']);
+    // One account behind both names: the check is marked on the task itself, not only in a line at the top.
+    for (const event of board.events) event.who.login = 'alex-dev';
+    const doubted = forPage(board, log, null);
+    assert.equal(doubted.groups.done[0].account, 'alex-dev');
+    assert.deepEqual(doubted.accounts, []);
+    board.events.at(-1).who.login = 'someone-else';
+    board.events[0].who.login = 'alex-too';
+    assert.equal(forPage(board, log, null).groups.done[0].account, null);
+    assert.deepEqual(forPage(board, log, null).accounts.map((a) => a.person), ['Alex']);
+  });
+
+  it('has something to show before the remote answers, and says so while there is nothing', async () => {
+    const { remote, clones: [alex] } = await team({ people: ['Alex'] });
+    await exec(alex, ['claim', 'a']);
+    renameSync(remote, `${remote}-gone`);
+    const page = await serve(openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' }), 0);
+    try {
+      const last = await (await fetch(`${page.url}/last.json`)).json();
+      assert.equal(last.groups.working[0].id, 'a');
+      assert.equal(last.problem, null);
+      const now = await (await fetch(`${page.url}/board.json`)).json();
+      assert.ok(now.problem);
+      assert.equal(now.groups?.working[0].id, 'a', 'what it already showed stays');
+      assert.match(await (await fetch(page.url)).text(), /Reading the board…/);
+      assert.match((await fetch(`${page.url}/logos.mjs`)).headers.get('content-type'), /^text\/javascript/);
+      assert.equal((await fetch(`${page.url}/git.mjs`)).status, 404);
+    } finally {
+      page.close();
+    }
+  });
+
+  it('has a mark for every app it can recognise', () => {
+    const apps = [...read(path.dirname(fileURLToPath(import.meta.url)), '../tool/who.mjs').matchAll(/app: '(\w+)'/g)].map((m) => m[1]);
+    assert.ok(apps.length >= 8);
+    assert.deepEqual(apps.filter((app) => !Object.hasOwn(LOGOS, app)), []);
   });
 });

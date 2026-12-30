@@ -62,7 +62,7 @@ It checks that this computer can read the board and may push, and says what each
 ## See it
 
 - **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
-- **On your computer:** `node .agent-board/board.mjs page`, which updates by itself.
+- **On your computer:** `node .agent-board/board.mjs page`, which updates by itself. Each row shows who did the work and who checked it, by app; point at a name to see all of it.
 - **In a terminal:** `status`, or `show <task>`.
 
 ## Who really wrote that?
