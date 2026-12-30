@@ -11,8 +11,10 @@ import { TOOL } from './text.mjs';
 
 export const FOLDER = '.agent-board';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-/** One person's own switch, in their git settings: no live updates for them, and nothing changes for anyone else. */
+/** One person's own switch, in their git settings: nothing is heard or written here, and nothing changes for anyone else. */
 const OFF = 'agentboard.off';
+export const isOff = (log) => log.git(['config', '--bool', '--get', OFF], { allow: true }).out.trim() === 'true';
+export const ABOUT_OFF = `You turned the board off for yourself: no live updates, and nothing is written from here. To turn it on again: git config ${OFF} false`;
 /** Does nothing in a shell. It tells our hooks from someone's own that happen to mention the board. */
 const MARK = ': agent-board';
 /**
@@ -352,7 +354,7 @@ export function reach(root, log, apps) {
 export function doctor(root, log, me, now, { id, apps, remotes }) {
   log.sweep();
   const lines = [];
-  if (log.git(['config', '--bool', '--get', OFF], { allow: true }).out.trim() === 'true') lines.push([true, `You turned the live updates off for yourself. To turn them on again: git config --unset ${OFF}`]);
+  if (isOff(log)) lines.push([true, ABOUT_OFF]);
   for (const hook of chosen(apps)) {
     const { file, app } = hook;
     const on = hasOurs(readJson(root, hook).value, hook, id);

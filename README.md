@@ -59,7 +59,9 @@ It checks that this computer can read the board and may push, and says what each
 
 `init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
 
-**Don't want the live updates yourself?** `git config agentboard.off true` turns them off for you in this repository, and changes nothing for anyone else. The board and its commands still work.
+**The board never asks you before an agent writes.** The rules in `AGENTS.md` tell every agent to claim its task and note what it did and tried. Each entry is a push to the shared board under your git name. Whether you're asked first depends on the app, such as Codex, and what you allowed it.
+
+**Don't want that?** `git config agentboard.off true` turns the board off for you and your agents in this clone, and changes nothing for anyone else. There are then no live updates, and every command that would write says no. You can still read the board. Add `--global` for every repository on this computer. An agent that may change your git settings could turn it back on.
 
 ## See it
 

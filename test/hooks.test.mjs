@@ -193,17 +193,27 @@ describe('the hooks', { concurrency: 4 }, () => {
     }
   });
 
-  it('stay off for one person who asked for that, and for nobody else', async () => {
+  it('stay off for one person who asked for that, with their agents, and for nobody else', async () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'a']);
     const start = (clone, file) => fire(clone, file, 'SessionStart', { session_id: 'o' });
     git(sam, 'config', 'agentboard.off', 'yes');
     for (const file of files) assert.equal(start(sam, file), null);
     assert.ok(start(alex, files[0]));
-    assert.match((await exec(sam, ['doctor'])).out, /You turned the live updates off for yourself\. To turn them on again: git config --unset agentboard\.off/);
-    assert.equal((await exec(sam, ['status'])).code, 0, 'the board itself still works');
-    git(sam, 'config', '--unset', 'agentboard.off');
+    const on = /You turned the board off for yourself: no live updates, and nothing is written from here\. To turn it on again: git config agentboard\.off false/;
+    for (const command of ['doctor', 'join']) assert.match((await exec(sam, [command])).out, on);
+    const before = git(sam, 'ls-remote', 'origin');
+    const result = 'abcdef1';
+    for (const args of [['claim', 'b'], ['claim', 'a', '--take'], ['note', 'a', 'x'], ['stuck', 'a', 'x'], ['release', 'a', '--tried', 'x', '--next', 'y'], ['done', 'a', 'x', '--proof', 'y'], ['confirm', 'a', 'x', '--result', result], ['reject', 'a', 'x', '--result', result], ['say', 'a', 'x'], ['add', 'c'], ['finding', 'f', 'x'], ['settings', 'check=off']]) {
+      const { code, out, err } = await exec(sam, args, { env: claude });
+      assert.deepEqual([code, out], [1, ''], args[0]);
+      assert.match(err, /^The person here turned the board off, so nothing was written\. Go on with your work without it\.$/, args[0]);
+    }
+    assert.equal(git(sam, 'ls-remote', 'origin'), before);
+    for (const args of [['status'], ['show', 'a'], ['findings'], ['unread']]) assert.equal((await exec(sam, args)).code, 0, 'it can still be read');
+    git(sam, 'config', 'agentboard.off', 'false');
     assert.ok(start(sam, files[0]));
+    assert.equal((await exec(sam, ['claim', 'b'])).code, 0);
   });
 
   it('run what was committed, whatever happened to the files since', async () => {

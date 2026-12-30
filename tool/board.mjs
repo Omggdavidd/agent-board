@@ -11,7 +11,7 @@ import { doubts, online, place, pushers, withLogins } from './github.mjs';
 import { hook } from './hook.mjs';
 import { DEFAULTS, FINDING_STATES, LIMITS, Refused, ago, alike, clean, isName, isTaskId, label, trouble } from './rules.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
-import { APPS, FOLDER, doctor, plan, reach, removal, remove, steps, write } from './setup.mjs';
+import { ABOUT_OFF, APPS, FOLDER, doctor, isOff, plan, reach, removal, remove, steps, write } from './setup.mjs';
 import { THEIRS, TOOL, change, finding, news, runFrom, show, status, views } from './text.mjs';
 import { whoami } from './who.mjs';
 
@@ -59,7 +59,7 @@ Setting up
   doctor                            what works here and what still needs you
   settings [name=value]             check=other-agent|other-person|off, staleMinutes, checkInMinutes, …
   uninstall [--yes]                 takes out what init put in
-  To turn the live updates off for yourself only: git config agentboard.off true
+  To turn it off for yourself and your agents here: git config agentboard.off true
   demo                              two agents, one task, on a throwaway repository
 
 Use - in place of a text to read it from standard input, which is safest for text with quotes or backticks.
@@ -172,8 +172,12 @@ function noSecret(value, own) {
   if (what) throw new Refused(`That looks like it holds ${what}, and the board keeps everything for good. Nothing was written. Take it out and try again.`);
 }
 
-/** Adds one entry, after a last look for secrets, and returns the board with it. */
+/**
+ * Adds one entry, after a last look for secrets, and returns the board with it. The rules file tells every agent to write
+ * here, under the name of the person it works for, so this is where that person can say no.
+ */
 function put(ctx, entry) {
+  if (isOff(ctx.log)) throw new BoardError('The person here turned the board off, so nothing was written. Go on with your work without it.');
   const own = readConfig(ctx.log)?.secrets;
   // A name goes into every entry too, and one given with --as can hold as much as a short token.
   noSecret(label(ctx.me), own);
@@ -583,7 +587,7 @@ function join(ctx, _args, { name }) {
   const { found, missing } = steps(readConfig(log)?.apps, (app) => log.recall(`fired-${app}`)?.at);
   if (found.length) say(`\nAgents on this computer:\n${found.map((line) => `  ${line}`).join('\n')}`);
   if (missing.length) say(`\nNot found here, so there's nothing to do for them: ${missing.join(', ')}.`);
-  say('\nThen just work as usual: your agents read the rules in AGENTS.md.\n');
+  say(`\n${isOff(log) ? ABOUT_OFF : 'Then just work as usual: your agents read the rules in AGENTS.md.'}\n`);
   say(status(board, log.now()));
 }
 
