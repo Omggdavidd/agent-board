@@ -58,6 +58,22 @@ describe('a page of work', () => {
     assert.deepEqual(order(task('a', 'old'), (id) => id === 'old'), [['a']]);
   });
 
+  it('never takes one task for a part of another without saying so', () => {
+    const wrong = (page) => readPlan(page).wrong.join('\n');
+    const names = (page) => readPlan(page).tasks.map((one) => one.task);
+    assert.match(wrong(`### web/base\nBase\nDone when: x\n### Web/orders\nOrders\nDone when: y\n`), /"Web\/orders" is no task's name/);
+    assert.match(wrong(`## web/base\nBase\nDone when: x\n### Orders list\nOrders\nDone when: y\n`), /web\/base has two lines that start with "Done when:"\. Is "Orders list" meant to be a task/);
+    assert.match(wrong(`${task('a')}## Orders\nOrders\nDone when: y\n`), /"Orders" says when it's done, but it isn't under a task's name/);
+    assert.match(wrong(`${task('a')}\`\`\`js\n${task('b')}`), /code block never ends.*```js/);
+    assert.match(wrong(`${task('a')}<!-- later\n${task('b')}`), /comment never ends.*<!-- later/);
+    assert.deepEqual(names(`${task('a')}\`\`\`npm test\`\`\`\n${task('b')}`), ['a', 'b']);
+    assert.deepEqual(names(`# web/x\nX\nDone when: it runs\n${task('b')}`), ['web/x', 'b']);
+    assert.deepEqual(names(`# shop\n${task('b')}`), ['b'], 'a title of one word is a title');
+    const { tasks, wrong: none } = readPlan(`## a\nUse \`<!--\` as it is\nmore <!-- not this --> here\n<!-- nor\nthis -->\n\`\`\`html\n<!-- kept -->\n\`\`\`\nDone when: it runs\n\n---\n\n## b\nSee \`-->\`\nDone when: it runs\nAfter: a\n\n***\n`);
+    assert.deepEqual(none, []);
+    assert.deepEqual(tasks, [{ task: 'a', title: 'Use `<!--` as it is', text: 'more  here\n```html\n<!-- kept -->\n```', doneWhen: 'it runs', after: [] }, { task: 'b', title: 'See `-->`', text: '', doneWhen: 'it runs', after: ['a'] }]);
+  });
+
   it('says all that is wrong with it at once', () => {
     const no = (page, ...patterns) => assert.throws(() => rounds(readPlan(page), none), (error) => error instanceof Refused && patterns.every((one) => one.test(error.message)) || assert.fail(error.message));
     no('Just words', /no task in it/);

@@ -31,7 +31,51 @@ export const howTo = (tool, areas = '') => `Turn the work into tasks that severa
 ${areas ? `\nWho works where, which goes by a task's first word:\n${areas}\n` : ''}`;
 
 const PART = /^\s*(?:[-*]\s+)?\**(done when|after)\**\s*:\**\s*(.*)$/i;
-const FENCE = /^\s*(`{3,}|~{3,})/;
+const FENCE = /^\s*(?:(`{3,})(?!.*`)|(~{3,}))/; // with backticks further on, it's code inside a line
+const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+/** One word with a slash in it: most likely meant as a task's name. */
+const meant = (heading) => /^\S+\/\S+$/.test(heading);
+
+/** The page without its comments, line by line, with whether a line is inside a code block. What is code stays as it is. */
+function lines(page, wrong) {
+  const out = [];
+  let fence = null;
+  let comment = null;
+  for (const line of page.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (fence) {
+      out.push({ line, code: true });
+      const end = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (end && end[0] === fence.mark[0] && end.length >= fence.mark.length) fence = null;
+      continue;
+    }
+    let rest = line;
+    let kept = '';
+    while (rest) {
+      if (comment) {
+        const end = rest.indexOf('-->');
+        if (end < 0) break;
+        rest = rest.slice(end + 3);
+        comment = null;
+        continue;
+      }
+      // Code inside the line comes first, so what looks like a comment in there is none.
+      const next = /(`+)(?!`)[^]*?[^`]\1(?!`)|<!--/.exec(rest);
+      const until = next ? next.index + (next[0] === '<!--' ? 0 : next[0].length) : rest.length;
+      kept += rest.slice(0, until);
+      rest = rest.slice(until);
+      if (next?.[0] === '<!--') {
+        comment = line;
+        rest = rest.slice(4);
+      }
+    }
+    const [, ticks, tildes] = FENCE.exec(kept) ?? [];
+    if (ticks ?? tildes) fence = { mark: ticks ?? tildes, line };
+    if (kept || !line) out.push({ line: kept, code: !!fence });
+  }
+  if (fence) wrong.push(`A code block never ends, so what follows would be lost in it. It starts with "${clean(fence.line, 60)}".`);
+  if (comment) wrong.push(`A comment never ends, so what follows would be lost in it. It starts with "${clean(comment, 60)}".`);
+  return out;
+}
 
 /** The tasks on a page, and the headings that are none, or every reason why it can't be used, all at once. */
 export function readPlan(page) {
@@ -40,26 +84,41 @@ export function readPlan(page) {
   const wrong = [];
   let now = null;
   let part = 'about';
-  let fence = null;
-  for (const line of page.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
-    const mark = FENCE.exec(line)?.[1];
-    if (mark && !fence) fence = mark;
-    else if (mark && fence && mark[0] === fence[0] && mark.length >= fence.length) fence = null;
-    const heading = fence ? null : /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)?.[1].replace(/^`(.*)`$/, '$1');
-    if (heading && isTaskId(heading) && !/^#\s/.test(line)) {
-      now = { task: heading, about: [], done: [], after: [] };
-      part = 'about';
-      tasks.push(now);
+  let above = null; // the last heading that is no task's name
+  let first = true;
+  for (const { line, code } of lines(page, wrong)) {
+    const [, marks, said] = (!code && /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line)) || [];
+    if (said) {
+      const heading = said.replace(/^(`|\*\*)(.*)\1$/, '$2');
+      const title = first && marks === '#'; // a page called "shop" is no task
+      first = false;
+      if (isTaskId(heading) && (!title || heading.includes('/'))) {
+        now = { task: heading, level: marks.length, about: [], done: [], after: [], had: new Set() };
+        part = 'about';
+        above = null;
+        tasks.push(now);
+        continue;
+      }
+      if (!title && meant(heading)) wrong.push(`"${clean(heading, 60)}" is no task's name: those have small letters, digits, dashes and slashes.`);
+      if (now && marks.length > now.level) above = heading; // a part of the task's own text
+      else {
+        if (!title) left.push(clean(heading, 60));
+        now = null; // what follows is about something else
+        above = heading;
+        continue;
+      }
+    }
+    const [, name, rest] = (!code && PART.exec(line)) || [];
+    if (!now) {
+      if (name && /^done/i.test(name)) wrong.push(`"${clean(above ?? 'The start of the page', 60)}" says when it's done, but it isn't under a task's name, such as: ## web/orders-list`);
       continue;
     }
-    if (heading && /^#{1,2}\s/.test(line)) {
-      if (!/^#\s/.test(line)) left.push(clean(heading, 60));
-      now = null; // what follows is about something else
-      continue;
+    if (name) {
+      part = name.toLowerCase() === 'after' ? 'after' : 'done';
+      if (now.had.has(part)) wrong.push(`${now.task} has two lines that start with "${part === 'after' ? 'After' : 'Done when'}:".${above ? ` Is "${clean(above, 60)}" meant to be a task? Then give it a task's name.` : ''}`);
+      now.had.add(part);
     }
-    if (!now) continue;
-    const [, name, rest] = (!fence && PART.exec(line)) || [];
-    if (name) part = name.toLowerCase() === 'after' ? 'after' : 'done';
+    if (!code && RULE.test(line)) continue;
     now[part].push(name ? rest : line);
   }
   const ids = new Set();
