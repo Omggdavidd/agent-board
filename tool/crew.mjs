@@ -155,6 +155,8 @@ Never merge a pull request, push to the main branch, force-push, or touch anothe
 /** Only names the board has checked go in here, never what someone typed: this is meant to be obeyed. */
 export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, hint = '' }) {
   if (job === 'check') {
+    // Work like "answers as SQLite does" has corners without end, and every round found two more.
+    const again = task.tries ? `\nThis was sent back before, and the board says why. Look first whether that is fixed now, and whether anything that worked is broken. Something new is a reason to reject when it loses or leaks data, breaks what the task names, or is something a person who uses this would run into. When all that is left is a rare corner, confirm, and name it in what you write, so it isn't lost.` : '';
     return `Check one result on this repository's agent board, and then stop. Someone else made it, and says it works. Find out.
 
 1. Read it: ${tool} show ${task.id}
@@ -165,7 +167,7 @@ export function orders({ job, task, result, why }, { main, tool = TOOL, begun = 
    If not: ${tool} reject ${task.id} "<everything that is wrong, and how to see it>" --result ${result.id.slice(0, 10)}
 5. Once the board has your answer, stop at once and write nothing more: nobody reads it.
 
-Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold each thing you say against the code before you write it down.
+Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold each thing you say against the code before you write it down.${again}
 ${RULES}${hint}`;
   }
   return `Do one task from this repository's agent board, and then stop. Other agents are working on other tasks at the same time.
@@ -562,7 +564,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       if (tip && tip !== read) {
         const now = log.read(tip).tasks.get(task.id);
         read = tip;
-        if (job === 'check') return now?.result?.id === result.id && [now.check, now.sentBack].some((one) => one && same(one.who, member.me));
+        if (job === 'check') return now?.result?.id !== result.id || now.state !== 'to-check'; // also when it went back meanwhile, for a check on GitHub that failed
         made = now?.state === 'to-check' && now.result.id !== task.result?.id && same(now.result.who, member.me) ? now.result : null;
       }
       if (!made) return false;
@@ -603,8 +605,10 @@ They push branches and open pull requests. They are told never to merge.${merges
     const timed = () => ((member.took ??= {})[job] ??= []).push(Date.now() - from); // not for work that was handed back
     if (job === 'check') {
       const answered = now?.result?.id !== result.id || now.state !== 'to-check';
-      if (answered) tell(`${member.name} ${now?.sentBack ? 'sent back' : 'confirmed'} ${task.id} (${took})`);
-      if (answered) timed();
+      const own = [now?.check, now?.sentBack].some((one) => one && same(one.who, member.me));
+      if (answered && own) tell(`${member.name} ${now.sentBack ? 'sent back' : 'confirmed'} ${task.id} (${took})`);
+      else if (answered) tell(`${member.name} stops checking ${task.id}: it has its answer already (${took})`);
+      if (answered && own) timed();
       if (now?.check && now.result.id === result.id && same(now.check.who, member.me)) {
         seen.add(result.id);
         if (merges) watched = 0; // it may be ready now

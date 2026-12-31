@@ -158,6 +158,12 @@ test('Antigravity may read the output of its own test runs, and no other file ou
   assert.deepEqual(permissions.allow.filter((rule) => !rule.startsWith('command(')), ['read_file(/c/.git/agent-board/runs)']);
 });
 
+test('a second check looks at what was sent back first, and a first one is told nothing of the kind', () => {
+  const told = (tries) => orders({ job: 'check', task: { id: 'web/a', tries }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main' });
+  assert.match(told(1), /sent back before.*is fixed now.*breaks what the task names.*rare corner, confirm, and name it/);
+  assert.doesNotMatch(told(0), /sent back before|rare corner/);
+});
+
 test('the last words of an app are the line that says why it stopped', () => {
   assert.match(said('Now the tests.\nError: Internal error: {\n  "message": "API error (status 403 Forbidden): I can\'t help with that",\n  "http_status": 403\n}\n'), /^"message".*403 Forbidden/);
   assert.equal(said('It works.\nYou are out of credits\n'), 'You are out of credits');
@@ -1069,6 +1075,21 @@ it('a look that could not be written down ends no crew', { skip }, async () => {
   assert.doesNotMatch(it.out, /Stopped|goes back/);
   rmSync(hook);
   await it.says(/web\/one goes back: .* conflicts with the main branch/);
+  it.child.kill('SIGINT');
+  await it.ended;
+});
+
+it('a check stops when the work goes back meanwhile, and is nobody\'s answer', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const stuck = JSON.stringify(path.join(bin, 'stuck'));
+  teach(path.dirname(bin), ["  board('confirm'", `  if (!existsSync(${stuck})) { writeFileSync(${stuck}, ''); await new Promise((resolve) => setTimeout(resolve, 60_000)); }\n  board('confirm'`]);
+  const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one'], env);
+  await it.says(/Cleo checks web\/one/);
+  writeFileSync(path.join(bin, 'conflicts'), '');
+  const from = Date.now();
+  await it.says(/web\/one goes back: [^]*Cleo stops checking web\/one: it has its answer already/);
+  assert.ok(Date.now() - from < 30_000);
+  assert.doesNotMatch(it.out, /Cleo (sent back|confirmed)/);
   it.child.kill('SIGINT');
   await it.ended;
 });
