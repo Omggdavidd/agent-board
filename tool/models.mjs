@@ -58,11 +58,12 @@ FLAGS.deepseek = FLAGS.codex;
  */
 export function chosen(members, preset, run = spawnSync) {
   const lists = new Map();
+  const { DEEPSEEK_API_KEY: _, ...env } = process.env; // none of these apps' business
   const has = (app, bin) => {
     if (!LISTS[app]) return null;
     if (!lists.has(app)) {
       try {
-        const { status, stdout } = run(bin, LISTS[app].args, { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
+        const { status, stdout } = run(bin, LISTS[app].args, { encoding: 'utf8', env, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 });
         lists.set(app, status === 0 ? LISTS[app].names(stdout) : []);
       } catch {
         lists.set(app, []);

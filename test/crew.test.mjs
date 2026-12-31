@@ -61,6 +61,14 @@ test('a preset gives each app the first model that its plan has, and its own set
   assert.deepEqual(chosen(crewOf({ build: 'claude' }, settings({ 'agentboard.crew.claude': 'mine -' }), () => true), 'fast', run), [null]);
 });
 
+test('careful goes by the app, also under another name', () => {
+  const board = boardOf(entry(alex, 'add', 'web/a', { title: 'A' }), entry(worker('Claude'), 'claim', 'web/a'), entry(worker('Claude'), 'done', 'web/a', { text: 'It works', proof: 'y', where: 'web/a', commit: 'a'.repeat(40) }));
+  const of = (agent, strict) => pick(board, { ...member('check', agent), me: worker(agent, 'crew2') }, now(), { person: alex, strict })?.job ?? null;
+  assert.deepEqual(['claude', 'Claude2', 'claude-work'].map((agent) => of(agent, true)), [null, null, 'check']);
+  assert.deepEqual(['Claude2', 'Codex'].map((agent) => of(agent, false)), ['check', 'check']);
+  assert.equal(of('Codex', true), 'check');
+});
+
 test('DeepSeek is only there when it is named and has a key, and gets neither the key nor this person\'s apps', () => {
   const was = process.env.DEEPSEEK_API_KEY;
   delete process.env.DEEPSEEK_API_KEY;
@@ -1046,5 +1054,14 @@ it('careful takes two apps, and only the other one checks', { skip }, async () =
   assert.match(odd.out + odd.err, /--preset takes fast, best, careful/);
   const ran = await exec(clone, quick('web/one', '--preset', 'careful'), { env });
   assert.match(ran.out, /Cleo confirmed web\/one/);
+});
+
+it('who failed to open a pull request can still check the work once another one did', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', bob: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  writeFileSync(path.join(bin, 'unopened'), '');
+  teach(path.dirname(bin), ["  board('claim', task);\n  if", `  board('claim', task);\n  if (process.env.AGENT_BOARD_AS.startsWith('Bob')) writeFileSync(${JSON.stringify(path.join(bin, 'opened'))}, '');\n  if`]);
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--tasks', 'web/one', '--merge', '--yes'], { env });
+  assert.match(ran.out, /web\/one goes back: there is no pull request[^]*Bob fixes web\/one[^]*Ann confirmed web\/one[^]*Merged pull request 1/);
 });
 });

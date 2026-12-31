@@ -104,6 +104,9 @@ const starters = (board, id) => {
   return [events[0]?.who, (events.find((event) => event.title) ?? events[0])?.who];
 };
 
+/** What is the same app under another name, such as a second account's: Claude, claude and Claude2. */
+const kin = (name) => (name ?? '').toLowerCase().replace(/[\d-]+$/, '');
+
 /** Whether this person's agents may act on it unasked. Named one by one, or with the whole team's, it's their choice. */
 function allowed(board, task, { person, only, team }) {
   if (only) return only.has(task.id);
@@ -117,12 +120,12 @@ function allowed(board, task, { person, only, team }) {
  * names of everyone here: a check that one of them began and left is nobody's.
  */
 export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true, strict = false }) {
-  const all = views(board, now).filter((task) => !taken.has(task.id) && !member.passed.has(task.id) && allowed(board, task, { person, only, team }));
+  const all = views(board, now).filter((task) => !taken.has(task.id) && allowed(board, task, { person, only, team }));
   const oldest = (list, at) => list.sort((a, b) => at(a) - at(b))[0];
   if (member.job === 'build') {
     const held = views(board, now).find((task) => task.state === 'claimed' && same(task.holder, member.me) && !taken.has(task.id) && !member.passed.has(task.id));
     if (held) return { job: 'build', task: held, why: 'goes on with' };
-    const free = all.filter((task) => task.free && buildsHere(board, task.id, member.me) && task.tries < TRIES && (task.after ?? []).every((id) => landed(board.tasks.get(id))));
+    const free = all.filter((task) => task.free && !member.passed.has(task.id) && buildsHere(board, task.id, member.me) && task.tries < TRIES && (task.after ?? []).every((id) => landed(board.tasks.get(id))));
     const back = free.filter((task) => task.sentBack);
     const task = oldest(back.filter((one) => same(one.result?.who, member.me)), (one) => one.sentBack.at) ?? oldest(back, (one) => one.sentBack.at) ?? oldest(free, (one) => one.addedAt);
     if (task) return { job: 'build', task, why: task.sentBack ? 'fixes' : 'starts' };
@@ -130,7 +133,7 @@ export function pick(board, member, now, { person, only = null, team = false, ta
   }
   const waits = all.filter((task) => task.state === 'to-check' && task.result.commit && task.checking.every((one) => crew.has(label(one.who))) && canCheck(board, task, member.me) && !member.passed.has(task.result.id));
   // Another model misses other things, so one from a different app comes first.
-  const task = oldest(waits.filter((one) => one.result.who.agent !== member.me.agent), (one) => one.result.at) ?? (strict ? null : oldest(waits, (one) => one.result.at));
+  const task = oldest(waits.filter((one) => kin(one.result.who.agent) !== kin(member.me.agent)), (one) => one.result.at) ?? (strict ? null : oldest(waits, (one) => one.result.at));
   return task ? { job: 'check', task, result: task.result, why: 'checks' } : null;
 }
 
@@ -196,6 +199,8 @@ function opinions(pr) {
 
 const isOpen = (one) => (one.status ? one.status !== 'COMPLETED' : ['PENDING', 'EXPECTED'].includes(one.state));
 
+const hasPassed = (one) => !isOpen(one) && ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(one.conclusion || one.state);
+
 /** Why a pull request needs its builder again, in our own words, or null, and whether its checks still run. */
 export function trouble(pr, result) {
   const at = `pull request ${pr.number}`;
@@ -232,7 +237,7 @@ export function ready(pr, task, { main, person, ours = true, seen = false, workf
   if (pr.isDraft) return { why: 'It is still a draft.' };
   const checks = lastRuns(pr.statusCheckRollup ?? []);
   if (checks.some(isOpen) || pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN') return { waiting: true };
-  if (pr.mergeStateStatus === 'UNSTABLE' || checks.some((one) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(one.conclusion || one.state))) return { why: 'Not every check on it passed.' };
+  if (pr.mergeStateStatus === 'UNSTABLE' || checks.some((one) => !hasPassed(one))) return { why: 'Not every check on it passed.' };
   // Another app's mark, such as a preview's, doesn't say that the repository's own checks ran.
   if (workflows && !checks.some((one) => one.workflowName)) return now - result.at < 10 * MINUTE ? { waiting: true } : { why: 'None of the repository\'s own checks ran on it.' };
   const said = opinions(pr);
@@ -346,7 +351,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const { preset } = options;
   if (preset !== undefined && !PRESETS.includes(preset)) throw new Refused(`--preset takes ${PRESETS.join(', ')}.`);
   const members = crewOf(options, log);
-  if (preset === 'careful' && new Set(members.map((member) => member.app)).size < 2) throw new Refused('With --preset careful another app checks the work, so it takes two. Name them: crew --preset careful --build claude --check codex');
+  if (preset === 'careful' && new Set(members.map((member) => kin(member.app))).size < 2) throw new Refused('With --preset careful another app checks the work, so it takes two. Name them: crew --preset careful --build claude --check codex');
   if (preset) chosen(members, preset).forEach((model, at) => { members[at].model = model; });
   const person = { person: ctx.me.person, agent: null, worker: null, session: null };
   // The same names each time, so a crew that was stopped finds its own unfinished work again.
@@ -449,7 +454,13 @@ They push branches and open pull requests. They are told never to merge.${merges
   for (const member of members.filter((one) => one.own)) say(`${member.name} is started with a command from your git settings: ${clean(member.own, Infinity)}`);
   if (options['dry-run']) return;
   const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
-  const unmerged = () => merges && [...mine].some((id) => pullRequest(place(log), board.tasks.get(id).result)?.state === 'OPEN');
+  /** Whether nothing on GitHub holds this work. One that was merged or closed before it was made doesn't. */
+  const lost = (pr, result) => (pr === null || (!!pr && pr.state !== 'OPEN' && pr.headRefOid !== result.commit)) && !isIn(log, main, result.commit);
+  const unmerged = () => merges && [...mine].some((id) => {
+    const { result } = board.tasks.get(id);
+    const pr = pullRequest(place(log), result);
+    return pr?.state === 'OPEN' || lost(pr, result);
+  });
   if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay && !unmerged()) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
   if (!options.yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say('\nNothing was started. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
@@ -519,7 +530,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key)));
-    for (const { key } of Object.values(APPS)) if (key && (member.own || member.known.key !== key)) delete env[key]; // nobody else's to use
+    for (const { key } of Object.values(APPS)) if (key && APPS[member.app]?.key !== key) delete env[key]; // nobody else's to use
     if (member.model) delete env.CLAUDE_CODE_EFFORT_LEVEL; // it would win from the preset
     Object.assign(env, { AGENT_BOARD_AS: member.as, AGENT_BOARD_CREW: '1' });
     const from = Date.now();
@@ -556,7 +567,11 @@ They push branches and open pull requests. They are told never to merge.${merges
       finished.add(task.id);
       watched = 0; // its pull request is new: look before deciding that nothing is left
       tell(`${member.name} finished ${task.id} (${took})`);
-      await unopened(member, now, cwd);
+      try {
+        await unopened(member, now, cwd);
+      } catch (error) {
+        if (!expected(error)) throw error; // the work itself is done, and watch() looks again
+      }
       return { answered: true };
     }
     if (now?.state === 'open' && now.notes.some((note) => same(note.who, member.me) && note.at >= from - MINUTE)) {
@@ -576,18 +591,25 @@ They push branches and open pull requests. They are told never to merge.${merges
   async function unopened(member, task, dir) {
     const { result } = task;
     if (!watches || !result.commit || !['to-check', 'done'].includes(task.state)) return;
-    const missing = () => pullRequest(place(log), result) === null && !isIn(log, main, result.commit);
-    if (!missing()) return;
+    const missing = () => lost(pullRequest(place(log), result), result);
+    if (!missing()) return; // also without an answer: watch() looks again
     await new Promise((resolve) => setTimeout(resolve, LOOK / 3)); // GitHub can be a moment behind
     if (stopping || !missing()) return;
     const why = 'GitHub has no pull request for it. Find out why. If nothing speaks against it, push the branch and open one.';
-    const others = members.some((one) => one !== member && one.job === 'build' && one.strikes < STRIKES);
+    const others = members.some((one) => one !== member && one.job === 'build' && one.strikes < STRIKES && !one.passed.has(task.id));
     if (merges && others && task.state === 'to-check' && task.tries < TRIES && !saidBefore(board, task, why)) {
       member.passed.add(task.id);
       put({ log, me: { ...person, agent: 'Crew' } }, { type: 'reject', task: task.id, of: result.id, why, ran: [] });
       tell(`${task.id} goes back: there is no pull request for it.`);
       look();
-    } else tell(`${task.id} needs you: there is no pull request for it, so it can't be merged. Its work is in ${dir}`);
+    } else needs(task, dir);
+  }
+
+  /** Said once for each result. */
+  function needs(task, dir) {
+    if (told.has(`${task.result.id} none`)) return;
+    told.add(`${task.result.id} none`);
+    tell(`${task.id} needs you: there is no pull request for it, so it can't be merged. Its work is in ${dir}`);
   }
 
   /** Sends a crew's work back when its pull request is in trouble. No agent is needed to see that. */
@@ -625,6 +647,7 @@ They push branches and open pull requests. They are told never to merge.${merges
         if (silent < SILENT) checking = true; // a dropped connection must not end the crew
       }
       if (pr !== undefined) silent = 0;
+      if (pr !== undefined && task.state === 'done' && lost(pr, task.result)) needs(task, path.join(folder, folderName(id)));
       if (!pr) continue;
       if (pr.state !== 'OPEN') { mine.delete(id); continue; }
       settle(task.result.commit, pr);
@@ -644,10 +667,10 @@ They push branches and open pull requests. They are told never to merge.${merges
     }
   }
 
-  /** A job that waits for another one isn't listed until that ended, so what's there has to be the same for a minute. */
+  /** A job that waits for another one isn't listed until that ended, so what's there has to be good, and the same, for a minute. */
   function settle(commit, pr) {
     const checks = pr.statusCheckRollup ?? [];
-    if (pr.headRefOid !== commit || checks.some(isOpen)) green.delete(commit);
+    if (pr.headRefOid !== commit || lastRuns(checks).some((one) => !hasPassed(one))) green.delete(commit);
     else if (green.get(commit)?.count !== checks.length) green.set(commit, { count: checks.length, at: watched });
   }
 
@@ -695,7 +718,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       const tried = (refusals.get(task.result.commit) ?? 0) + 1;
       refusals.set(task.result.commit, tried);
       // Another merge just before this one, or a dropped connection: the next look may find it in order.
-      if (tried < 4 && PASSING.test(wrong)) handed.delete(task.result.commit);
+      if (tried < 4 * (WATCH / LOOK) && PASSING.test(wrong)) handed.delete(task.result.commit);
       else {
         handed.set(task.result.commit, 0);
         waits(`GitHub didn't merge it: ${JSON.stringify(wrong)}`);
