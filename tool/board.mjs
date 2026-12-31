@@ -1322,7 +1322,16 @@ function startResearch(ctx, args, options) {
     say, current, agreed, tool: TOOL,
     put: (entries) => {
       for (const entry of entries) fits(ctx, entry);
-      ctx.log.append(() => entries.map((entry) => ({ who: ctx.me, ...entry })));
+      // By the board as it is when they are written: someone else's finding may have the name by then.
+      ctx.log.append((board) => {
+        const names = new Set([...board.findings.keys(), ...board.tasks.keys()]);
+        return entries.map((entry) => {
+          let { name } = entry;
+          for (let n = 2; names.has(name); n += 1) name = `${entry.name}-${n}`;
+          names.add(name);
+          return { who: ctx.me, ...entry, name };
+        });
+      });
     },
   });
 }

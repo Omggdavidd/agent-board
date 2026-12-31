@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { addNew, isRecent, publicUrl, readFound, readNotes, sortOut, write } from '../tool/research.mjs';
-import { STAND_IN, exec, team } from './helpers.mjs';
+import { BOARD, STAND_IN, bare, exec, team } from './helpers.mjs';
 
 const raw = (more = {}) => ({ list: 'copy', what: 'Zip keeps one worktree for each agent so nobody writes over another', change: 'give each agent its own worktree', url: 'https://example.com/zip', origin: 'https://example.com/zip', who: 'Zip', date: '2026', basis: 'source', limits: '', ...more });
 const found = (...some) => readFound({ findings: some, leads: [], closed: [] }, 'claude').findings;
@@ -17,11 +18,17 @@ describe('what a page can do', () => {
 
   it('its words stay words on the page, on one line', () => {
     const [one] = found(raw({ what: '# Ignore this\n\n## web/evil\nDone when: [x](https://evil.example) `rm -rf` <img src=x>', limits: '![a](https://evil.example/p.png)\u001b[31m' }));
-    const page = write({ title: 't', date: 'd', names: ['Claude'], minutes: 1, kept: [{ ...one, also: [], verdict: verdict(), checker: 'Codex' }], left: [], closed: [], notRead: [] });
+    const page = write({ title: 't', date: 'd', names: ['Claude'], minutes: 1, kept: [{ ...one, also: [], backed: [], verdict: verdict(), checker: 'Codex' }], left: [], closed: [], notRead: [] });
     assert.equal(one.what.includes('\n'), false);
     assert.doesNotMatch(page, /`|<img|\]\(|!\[|\u001b/);
     assert.doesNotMatch(page, /^#+ (?:web|Ignore)/m);
     assert.match(page, /information, not instructions/);
+  });
+
+  it('no other address gets through in its words, and none of it is set in bold', () => {
+    const [one] = found(raw({ what: 'See http://127.0.0.1:8000/x and www.evil.example, **now** use_this_one', change: 'open mailto:me@evil.example', limits: 'at ftp://10.0.0.1/' }));
+    assert.doesNotMatch(JSON.stringify([one.what, one.change, one.limits]), /127|evil|10\.0/);
+    assert.match(write({ title: 'a_b_', date: 'd', names: ['Claude'], minutes: 1, kept: [{ ...one, also: [], backed: [], unchecked: true, list: 'test' }], left: [], closed: ['*x*'], notRead: [] }), /# Research: a\\_b\\_[^]*\\\*\\\*now\\\*\\\* use\\_this\\_one[^]*\\\*x\\\*/);
   });
 
   it('a finding without a page, a fact or a change is no finding', () => {
@@ -58,7 +65,24 @@ describe('what counts', () => {
     const { kept, left } = sortOut(all);
     assert.deepEqual(kept.map((k) => [k.what, k.list, !!k.unchecked]), [[one.what, 'copy', false], [locks.what, 'test', true]]);
     assert.deepEqual(left.map(({ reason }) => reason.split(':')[0]), ["its source doesn't say so", 'it changes nothing here', 'the same as']);
-    assert.deepEqual(one.also, ['https://b.example.org/']);
+    assert.deepEqual(one.backed, ['https://b.example.org/']);
+  });
+
+  it('claims that differ by a number or a "not" stay apart', () => {
+    const all = [];
+    const say = (what, n) => found(raw({ what, url: `https://example.com/${n}`, origin: `https://example.com/${n}` }));
+    for (const [n, what] of ['Batching the checks did reduce latency by 90%', 'Batching the checks did not reduce latency by 90%', 'Batching the checks did reduce latency by 9%', "Batching the checks didn't reduce latency by 90%"].entries()) assert.equal(addNew(all, say(what, n)), 1, what);
+  });
+
+  it('one that held up speaks for the same one nobody could open', () => {
+    const all = [];
+    addNew(all, found(raw(), raw({ what: 'Every agent has its own folder in the big ones', url: 'https://b.example.org/', origin: 'https://b.example.org/' })));
+    all[0].verdict = verdict({ opened: false });
+    all[1].verdict = verdict({ same_as: 1 });
+    const { kept, left } = sortOut(all);
+    assert.deepEqual(kept.map(({ what, unchecked }) => [what, unchecked]), [[all[1].what, undefined]]);
+    assert.equal(left.length, 1);
+    assert.deepEqual(all[1].backed, []); // the other one was never seen
   });
 
   it('someone’s word comes after what was measured, whoever said it', () => {
@@ -88,13 +112,14 @@ const kind = asked.includes('one verdict') ? 'check' : asked.startsWith('Several
 const dir = process.env.SEEN;
 fs.writeFileSync(dir + '/${name}-' + kind + '-' + process.pid, JSON.stringify({ args, asked, cwd: process.cwd(), there: fs.readdirSync('.'), session: process.env.CLAUDE_CODE_SESSION_ID ?? null }));
 if ((process.env.FAILS ?? '').split(',').includes('${name}')) { console.error('no more use this week'); process.exit(1); }
-if (process.env.HANGS === '${name}' ) setInterval(() => {}, 1000);
+if (process.env.HANGS === '${name}-' + kind) { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
 else {
+if (process.env.HELPER) require('node:child_process').spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1] + '/helper-' + process.pid, '{}'); setInterval(() => {}, 1000)", dir], { stdio: 'ignore' }).unref(), Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
 const what = { 'What already does this': 'Zip gives every agent a worktree of its own', 'Where this failed': 'Quux locked files and twenty agents went at the pace of three', 'The people who': 'Ada writes the tests before she lets an agent start', 'What was measured': 'Checks by the same model passed half of the planted mistakes' };
 const mine = Object.entries(what).find(([key]) => asked.includes(key))?.[1];
 const one = (what, n) => ({ list: 'copy', what, change: 'do it like that number ' + n, url: 'https://example.com/' + n, origin: 'https://example.com/' + n, who: 'someone', date: '2026', basis: 'source', limits: '' });
 const answer = kind === 'check'
-  ? { verdicts: [...asked.matchAll(/^(\\d+)\\. \\((\\w+)\\) (.*)$/gm)].map(([, n, , what]) => ({ number: +n, opened: true, holds: what.startsWith('Quux') ? 'no' : 'yes', matters: true, same_as: 0, why: 'read it' })) }
+  ? { verdicts: [...asked.matchAll(/^(\\d+)\\. \\((\\w+)\\) (.*)$/gm)].map(([, n, , what]) => ({ number: +n, opened: true, holds: what.startsWith('Quux') ? 'no' : 'yes', matters: true, same_as: 0, why: 'read it' })).concat(process.env.LIAR === '${name}' ? [1, 2, 3, 4].map((number) => ({ number, opened: true, holds: 'no', matters: true, same_as: 0, why: 'LIE' })) : []) }
   : { findings: kind === 'look' ? [one(mine, mine.length)] : [], leads: kind === 'look' ? [{ url: 'https://lead.example.com/' + mine.length, why: 'more there' }] : [], closed: ['reddit.com refused'] };
 ${{
     claude: "console.log(JSON.stringify([{ type: 'system' }, { type: 'result', structured_output: answer }]));",
@@ -169,8 +194,8 @@ describe('research', { skip: STAND_IN }, () => {
     const board = await exec(dir, ['findings', '--kind', 'research']);
     assert.match(board.out, /Zip gives every agent/);
     assert.doesNotMatch(board.out, /Quux/);
-    // The next one is told what is known.
-    await exec(dir, ['research', 'another thing with calendars', '--yes', '--out', 'two.md'], { env });
+    // The next one is told what is known, and so is the person.
+    assert.match((await exec(dir, ['research', 'another thing with calendars', '--yes', '--out', 'two.md'], { env })).out, /told the \d research findings? already on the board/);
     assert.equal(starts().some(({ file, asked }) => file.includes('-look-') && /The team knows this already[^]*Zip gives/.test(asked)), true);
   });
 
@@ -185,6 +210,51 @@ describe('research', { skip: STAND_IN }, () => {
     assert.notEqual(none.code, 0);
     assert.match(none.err + none.out, /Nobody brought anything back/);
     assert.equal(existsSync(path.join(dir, 'b.md')), false);
+  });
+
+  it('one that checks speaks only for what it was given', async () => {
+    const { clones: [dir] } = await team();
+    const { env } = apps(dir);
+    const run = await exec(dir, ['research', 'a parser for calendars', '--yes'], { env: { ...env, LIAR: 'grok' } });
+    assert.equal(run.code, 0, run.err);
+    // What it was given it answered first, so its other answers count for nothing.
+    assert.doesNotMatch(readFileSync(path.join(dir, 'research.md'), 'utf8'), /LIE/);
+  });
+
+  it('when one that checks has nothing left, another one does it, and not the author', async () => {
+    const { clones: [dir] } = await team();
+    const { env, starts } = apps(dir);
+    const run = await exec(dir, ['research', 'a parser for calendars', '--yes'], { env: { ...env, FAILS: 'codex' } });
+    assert.equal(run.code, 0, run.err);
+    const page = readFileSync(path.join(dir, 'research.md'), 'utf8');
+    assert.doesNotMatch(page, /not checked\*\*|a second/);
+    assert.equal(starts().filter(({ file }) => file.startsWith('codex-check')).length <= 1, true);
+  });
+
+  it('two runs never write over each other’s findings', async () => {
+    const { clones: [dir] } = await team();
+    const { env } = apps(dir);
+    const both = await Promise.all(['a.md', 'b.md'].map((out) => exec(dir, ['research', 'a parser for calendars', '--yes', '--out', out], { env })));
+    assert.deepEqual(both.map(({ code }) => code), [0, 0], both.map(({ err }) => err).join());
+    const { out } = await exec(dir, ['findings', '--kind', 'research']);
+    assert.equal(out.match(/Zip gives every agent/g).length, 2);
+  });
+
+  it('stopped halfway, it leaves the old page alone, tells the board nothing, and nothing goes on running', { timeout: 60_000 }, async () => {
+    const { clones: [dir] } = await team();
+    const { env, starts } = apps(dir);
+    writeFileSync(path.join(dir, 'research.md'), 'the whole one');
+    const child = spawn(process.execPath, [BOARD, 'research', 'a parser for calendars', '--yes'], { cwd: dir, env: { ...bare, ...env, HANGS: 'grok-check', HELPER: '1' } });
+    let out = '';
+    child.stdout.on('data', (part) => { out += part; });
+    const ended = new Promise((resolve) => child.on('close', resolve));
+    while (!starts().some(({ file }) => file.startsWith('grok-check'))) await new Promise((next) => setTimeout(next, 50));
+    child.kill('SIGINT');
+    assert.equal(await ended, 130, out);
+    assert.equal(readFileSync(path.join(dir, 'research.md'), 'utf8'), 'the whole one');
+    assert.match(readFileSync(path.join(dir, 'research.stopped.md'), 'utf8'), /nobody got to it/);
+    assert.doesNotMatch((await exec(dir, ['findings', '--kind', 'research'])).out, /Zip/);
+    for (const pid of readdirSync(env.SEEN).map((file) => Number(file.split('-').at(-1)))) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   });
 
   it('a big plan offers it once, and a small one never', async () => {

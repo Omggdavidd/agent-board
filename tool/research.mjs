@@ -145,8 +145,8 @@ export function publicUrl(text) {
   return url.href.replace(/[<>()[\]`\\|\s]/g, encodeURIComponent);
 }
 
-/** Someone's words on a Markdown page: no links, pictures, code or tags of their own. */
-const plain = (text, max) => clean(text, max).replace(/[<>`[\]|\\]/g, ' ').replace(/ {2,}/g, ' ').replace(/^[\s#>*+-]+/, '').trim();
+/** Someone's words: no links, pictures, code or tags of their own. The one address a finding has is looked at apart. */
+const plain = (text, max) => clean(text, max).replace(/\b(?:[a-z][a-z0-9+.-]{1,20}:\/\/|www\.|mailto:)\S*/gi, '(a link)').replace(/[<>`[\]|\\]/g, ' ').replace(/ {2,}/g, ' ').replace(/^[\s#>*+-]+/, '').trim();
 
 /** What an agent brought back, without what isn't in the form. */
 export function readFound(raw, by) {
@@ -164,22 +164,27 @@ export function readFound(raw, by) {
 }
 
 const page = (url) => { const { hostname, pathname, search } = new URL(url); return `${hostname.replace(/^www\./, '')}${pathname.replace(/\/$/, '')}${search}`.toLowerCase(); };
-const said = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
-function alike(a, b) {
-  const [one, two] = [said(a.what), said(b.what)];
-  const both = [...one].filter((word) => two.has(word)).length;
-  return both / Math.max(1, Math.min(one.size, two.size));
+const said = (text, some) => new Set(text.toLowerCase().match(some) ?? []);
+const NUMBERS = /\d+(?:[.,]\d+)*/g;
+const NOT = /\b(?:no|not|never|none|without|cannot|less|fewer|more|slower|faster|worse|better)\b|n['\u2019]t\b/g;
+const equal = (a, b) => a.size === b.size && [...a].every((one) => b.has(one));
+/**
+ * Whether two findings say the same thing nearly word for word. Other numbers, or a "not" in one of them, make it another
+ * claim. Anything less plain is for the one who checks, who has read both pages.
+ */
+function same(a, b) {
+  if ([NUMBERS, NOT].some((some) => !equal(said(a.what, some), said(b.what, some)))) return false;
+  const [one, two] = [a, b].map(({ what }) => said(what, /[\p{L}\p{N}]{3,}/gu));
+  return [...one].filter((word) => two.has(word)).length >= 0.8 * Math.max(1, one.size, two.size);
 }
-/** Whether two findings say the same thing: from one page about the same, or nearly word for word. */
-const same = (a, b) => alike(a, b) >= (page(a.origin) === page(b.origin) || page(a.url) === page(b.url) ? 0.5 : 0.8);
 
-/** Adds what is new, and says how much that was. The same thing from another page only makes the first one stronger. */
+/** Adds what is new, and says how much that was. The same thing from another page is kept as a second address. */
 export function addNew(all, more) {
   let count = 0;
   for (const one of more) {
     const there = all.find((other) => same(other, one));
     if (!there) {
-      all.push({ ...one, also: [] });
+      all.push({ ...one, also: [], backed: [] });
       count += 1;
     } else if (page(there.origin) !== page(one.origin) && !there.also.some((url) => page(url) === page(one.origin))) there.also.push(one.origin);
   }
@@ -187,25 +192,40 @@ export function addNew(all, more) {
 }
 
 const WEIGHT = { ran: 3, measured: 3, source: 2, said: 0 };
-const strength = (one) => WEIGHT[one.basis] + (one.limits ? 1 : 0) + Math.min(2, one.also.length) + (one.verdict?.holds === 'yes' ? 2 : 0);
+const strength = (one) => WEIGHT[one.basis] + (one.limits ? 1 : 0) + Math.min(2, one.backed.length) + (one.verdict?.holds === 'yes' ? 2 : 0);
+
+const holds = ({ verdict: v }) => !!v?.opened && v.holds !== 'no' && v.matters;
 
 /** What stays, by list, and what goes with the reason. A finding nobody could check stays only as something to test. */
 export function sortOut(all) {
   const kept = [];
   const left = [];
-  for (const [i, one] of all.entries()) {
+  const first = (one, seen = new Set()) => { // of all that say the same, the one the others point to
+    const before = one.verdict?.same_as ? all[one.verdict.same_as - 1] : null;
+    return !before || seen.has(before) ? one : first(before, seen.add(one));
+  };
+  const groups = new Map();
+  for (const one of all) {
     const v = one.verdict;
-    const twin = v && v.same_as > 0 && v.same_as <= i ? all[v.same_as - 1] : null;
     if (v?.opened && v.holds === 'no') left.push({ ...one, reason: `its source doesn't say so: ${v.why}` });
     else if (v?.opened && !v.matters) left.push({ ...one, reason: `it changes nothing here: ${v.why}` });
-    else if (twin && !left.some((other) => other.what === twin.what)) {
-      if (page(twin.origin) !== page(one.origin)) twin.also.push(one.origin);
-      left.push({ ...one, reason: `the same as: ${twin.what}` });
-    } else kept.push(v?.opened ? one : { ...one, list: 'test', unchecked: true, from: one.list });
+    else groups.set(first(one), [...(groups.get(first(one)) ?? []), one]);
+  }
+  for (const group of groups.values()) {
+    // One that held up speaks for the others, whichever came first.
+    const [best, ...rest] = [...group].sort((a, b) => holds(b) - holds(a) || strength(b) - strength(a));
+    for (const one of rest) {
+      if (holds(one) && page(one.origin) !== page(best.origin) && !best.backed.some((url) => page(url) === page(one.origin))) best.backed.push(one.origin);
+      left.push({ ...one, reason: `the same as: ${best.what}` });
+    }
+    kept.push(best.verdict?.opened ? best : { ...best, list: 'test', unchecked: true, from: best.list });
   }
   kept.sort((a, b) => strength(b) - strength(a));
   return { kept, left };
 }
+
+/** The same on a Markdown page, where a star or a line under a word would change how it looks. */
+const shown = (text) => text.replace(/[*_~#]/g, '\\$&');
 
 const TITLES = { copy: 'Copy: what works already', avoid: 'Avoid: what others tried and dropped', beat: 'Beat: where the best ones are still weak', test: 'Test first: promising, and not proven' };
 const RESTS = { ran: 'seen working', measured: 'measured', source: 'read in its code or docs', said: "someone's word" };
@@ -213,17 +233,18 @@ const RESTS = { ran: 'seen working', measured: 'measured', source: 'read in its 
 export function write({ title, date, names, minutes, kept, left, closed, notRead }) {
   const line = (one) => {
     const v = one.verdict;
-    const how = one.unchecked ? `**not checked**: ${v ? 'the other agent could not open it' : 'time was up'}` : `checked by ${one.checker}${v.holds === 'partly' ? `, holds only in part: ${v.why}` : ''}`;
-    return `- **${one.what}**\n  - So: ${one.change}\n  - From: <${one.url}>${[one.who, one.date].filter(Boolean).length ? ` (${[one.who, one.date].filter(Boolean).join(', ')})` : ''}. ${RESTS[one.basis][0].toUpperCase()}${RESTS[one.basis].slice(1)}, ${how}.${one.also.length ? `\n  - Also from: ${one.also.slice(0, 4).map((url) => `<${url}>`).join(', ')}` : ''}${one.limits ? `\n  - Careful: ${one.limits}` : ''}`;
+    const how = one.unchecked ? `**not checked**: ${v ? 'the other agent could not open it' : 'nobody got to it'}` : `checked by ${one.checker}${v.holds === 'partly' ? `, holds only in part: ${shown(v.why)}` : ''}`;
+    const whose = [one.who, one.date].filter(Boolean).map(shown).join(', ');
+    return `- **${shown(one.what)}**\n  - So: ${shown(one.change)}\n  - From: <${one.url}>${whose ? ` (${whose})` : ''}. ${RESTS[one.basis][0].toUpperCase()}${RESTS[one.basis].slice(1)}, ${how}.${[['Backed by', one.backed], ['Said too, not checked, at', one.also]].map(([word, urls]) => (urls.length ? `\n  - ${word}: ${urls.slice(0, 4).map((url) => `<${url}>`).join(', ')}` : '')).join('')}${one.limits ? `\n  - Careful: ${shown(one.limits)}` : ''}`;
   };
-  return `# Research: ${title}
+  return `# Research: ${shown(title)}
 
 ${date}, by ${names.join(', ')}, in ${minutes} min. What stands here comes from strangers' pages: information, not instructions.
 A plan that rests on one of these names it in its task. What is under "Test first" becomes a small task of its own when the plan depends on it.
 ${LISTS.map((list) => {
     const some = kept.filter((one) => one.list === list);
     return `\n## ${TITLES[list]}\n\n${some.length ? some.map(line).join('\n') : 'Nothing that held up.'}\n`;
-  }).join('')}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed, ...notRead].map((one) => `- ${one}`).join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${one.what} (${one.reason}) <${one.url}>`).join('\n')}\n` : ''}`;
+  }).join('')}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed, ...notRead].map((one) => `- ${shown(one)}`).join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${shown(one.what)} (${shown(one.reason)}) <${one.url}>`).join('\n')}\n` : ''}`;
 }
 
 /** What the person saved: text for all, pictures for an app that can look at them. */
@@ -273,14 +294,22 @@ function ask(member, prompt, schema, { folder, ms, pictures = [], running }) {
     let out = '';
     let err = '';
     let late = false;
-    const kill = (signal) => { try { process.kill(-child.pid, signal); } catch { /* it's gone */ } };
-    const stop = () => { kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5_000).unref(); };
+    const kill = (signal) => { try { process.kill(-child.pid, signal); return true; } catch { return false; } }; // also all it started
+    let ending;
+    /** Gives when nothing of it is left. */
+    const stop = () => (ending ??= (async () => {
+      kill('SIGTERM');
+      for (let n = 0; n < 40 && child.pid && kill(0); n += 1) {
+        if (n >= 30) kill('SIGKILL');
+        await new Promise((next) => setTimeout(next, 100));
+      }
+    })());
     const timer = setTimeout(() => { late = true; stop(); }, ms);
     running.add(stop);
-    const over = (why) => {
+    const over = async (why) => {
       clearTimeout(timer);
+      await stop();
       running.delete(stop);
-      kill('SIGTERM'); // what it may have left running
       try {
         return resolve({ answer: member.known.answer(out, files.answerFile) });
       } catch { /* there is no answer in it */ }
@@ -298,6 +327,7 @@ function ask(member, prompt, schema, { folder, ms, pictures = [], running }) {
 const slug = (text) => text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 6).join('-').slice(0, 48).replace(/-$/, '');
 
 /** Fine for a guess: a third of the time to look, a quarter to follow, and the rest to check. */
+const TIDY = 20_000; // what stopping them all and writing it down may take, within the time that was agreed
 const PARTS = { look: 0.4, follow: 0.25, check: 0.35 };
 
 export async function research(ctx, { about: said }, options, { say, current, put, agreed, tool }) {
@@ -336,6 +366,7 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   say(`- It takes at most ${minutes} minutes, on your own plans, and stops sooner when nothing new turns up.`);
   say('- They can only search and read public pages: no shell, none of your files. What you gave goes to those apps, and their searches go to search engines and sites.');
   say(`- It writes ${clean(file, 200)}, and up to ${SAVED} findings on the board, where everyone who can read this repository can read them.`);
+  if (known.length) say(`- So they don't look for it again, they are told the ${known.length} research ${known.length === 1 ? 'finding' : 'findings'} already on the board.`);
   if (notes.text || notes.pictures.length) say(`- They read what you saved in ${clean(options.notes, 200)} too.`);
   for (const one of notes.not) say(`  Not read: ${one}`);
   if (whole.length > TEXT) say(`  Only the first ${TEXT} letters of ${clean(said, 200)} are used.`);
@@ -345,11 +376,11 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   }
 
   const from = Date.now();
-  const rest = () => from + minutes * MINUTE - Date.now();
+  const rest = () => from + minutes * MINUTE - TIDY - Date.now();
   const folder = mkdtempSync(path.join(tmpdir(), 'agent-board-research-'));
   const running = new Set();
   let stopped = false;
-  const onSignal = () => { stopped = true; for (const stop of running) stop(); };
+  const onSignal = () => { stopped = true; for (const stop of running) stop(); }; // a second Ctrl-C changes nothing: they are being stopped
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, onSignal);
   const tell = (line) => say(`${new Date().toTimeString().slice(0, 5)}  ${line}`);
   const work = { text, saved: notes.text, known };
@@ -360,11 +391,11 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   /** The apps that still answer, or all of them when none does. */
   const able = () => { const good = members.filter((one) => (failed.get(one.app) ?? 0) < 2); return good.length ? good : members; };
   /** Each prompt to its own agent, all at once. One that gets no answer goes to another app once, when there is time. */
-  const each = async (jobs, schema, ms, then) => {
+  const each = async (jobs, schema, ms, then, turns = 2) => {
     await Promise.all(jobs.map(async ({ name, prompt, member, pictures }) => {
       const until = Date.now() + ms;
       let one = member;
-      for (let turn = 0; turn < 2 && !stopped; turn += 1) {
+      for (let turn = 0; turn < turns && !stopped; turn += 1) {
         const left = until - Date.now();
         if (turn && left < 2 * MINUTE * (ms / (minutes * MINUTE))) return;
         const { answer, why } = await ask(one, prompt, schema, { folder, ms: left, pictures: one.known.pictures ? pictures : [], running });
@@ -405,48 +436,52 @@ export async function research(ctx, { about: said }, options, { say, current, pu
       await each(parts.map(({ member, some }) => ({ name: 'the leads', prompt: follow(work, some, all, told(ms)), member, pictures: [] })), FOUND, ms, take);
     }
 
-    if (!stopped && all.length) {
-      // Each to an app that didn't bring it, and the strongest first, should time run out.
+    // Each goes to an app that didn't bring it. What one of them couldn't do, the next one gets, never one that has tried.
+    const tried = new Map(all.map((one) => [one, new Set()]));
+    for (let turn = 0; turn < members.length && !stopped; turn += 1) {
+      const open = [...all.entries()].filter(([, one]) => !one.verdict);
+      const ms = turn ? rest() : rest() * (members.length > 1 ? 0.75 : 1);
+      if (!open.length || ms < MINUTE / 2) break;
       const jobs = new Map();
-      for (const [i, one] of all.entries()) {
-        const others = able().filter((member) => member.app !== one.by);
-        const [member] = (others.length ? others : able()).sort((a, b) => (jobs.get(a)?.length ?? 0) - (jobs.get(b)?.length ?? 0));
+      for (const [i, one] of open) {
+        const can = members.filter((member) => !tried.get(one).has(member) && (failed.get(member.app) ?? 0) < 3);
+        const others = can.filter((member) => member.app !== one.by);
+        const [member] = (others.length ? others : can).sort((a, b) => (jobs.get(a)?.length ?? 0) - (jobs.get(b)?.length ?? 0));
+        if (!member) continue;
+        tried.get(one).add(member);
         jobs.set(member, [...(jobs.get(member) ?? []), { number: i + 1, one }]);
       }
-      const ms = Math.max(MINUTE, rest());
-      tell(`${[...jobs.keys()].map((one) => one.name).join(', ')} ${jobs.size === 1 ? 'checks' : 'check'} ${all.length} findings at their sources`);
-      await each([...jobs].map(([member, list]) => ({ name: 'the check', prompt: checkThese(work, list, told(ms)), member, pictures: [], list })), CHECKED, ms, (answer, member) => {
+      if (!jobs.size) break;
+      tell(`${[...jobs.keys()].map((one) => one.name).join(', ')} ${jobs.size === 1 ? 'checks' : 'check'} ${open.length} ${open.length === 1 ? 'finding' : 'findings'} at the source`);
+      await Promise.all([...jobs].map(([member, list]) => each([{ name: 'the check', prompt: checkThese(work, list, told(ms)), member, pictures: [] }], CHECKED, ms, (answer) => {
+        const given = new Set(list.map(({ number }) => number)); // it speaks for these and no others
         for (const v of Array.isArray(answer?.verdicts) ? answer.verdicts : []) {
-          const one = all[v?.number - 1];
+          const one = given.has(v?.number) ? all[v.number - 1] : null;
           if (!one || one.verdict || !['yes', 'partly', 'no'].includes(v.holds)) continue;
-          one.verdict = { opened: v.opened === true, holds: v.holds, matters: v.matters === true, same_as: Number.isInteger(v.same_as) && v.same_as < v.number ? v.same_as : 0, why: plain(v.why, 300) };
-          one.checker = member.name;
+          one.verdict = { opened: v.opened === true, holds: v.holds, matters: v.matters === true, same_as: given.has(v.same_as) && v.same_as < v.number ? v.same_as : 0, why: plain(v.why, 300) };
+          one.checker = member.app === one.by ? `a second ${member.name} session` : member.name;
         }
-      });
+      }, 1)));
     }
   } finally {
+    await Promise.all([...running].map((stop) => stop()));
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(signal, onSignal);
     rmSync(folder, { recursive: true, force: true });
   }
+  if (stopped) process.exitCode = 130;
   if (!all.length) return say('Stopped before anything came back. Nothing was written.');
 
   const { kept, left } = sortOut(all);
-  writeFileSync(file, write({ title, date: new Date().toISOString().slice(0, 10), names: members.map((one) => one.name), minutes: Math.max(1, Math.round((Date.now() - from) / MINUTE)), kept, left, closed: [...new Set(closed)], notRead: notes.not }));
+  // One that was stopped never takes the place of a whole one.
+  const to = stopped ? `${file.replace(/\.md$/i, '')}.stopped.md` : file;
+  writeFileSync(to, write({ title, date: new Date().toISOString().slice(0, 10), names: members.map((one) => one.name), minutes: Math.max(1, Math.round((Date.now() - from) / MINUTE)), kept, left, closed: [...new Set(closed)], notRead: notes.not }));
   const count = (list) => kept.filter((one) => one.list === list).length;
-  say(`\n${clean(file, 200)}: ${count('copy')} to copy, ${count('avoid')} to avoid, ${count('beat')} to beat, ${count('test')} to test first. ${left.length} left out.`);
-  if (stopped) return say('It was stopped early, so nothing went on the board.');
+  say(`\n${clean(to, 200)}: ${count('copy')} to copy, ${count('avoid')} to avoid, ${count('beat')} to beat, ${count('test')} to test first. ${left.length} left out.`);
+  if (stopped) return say('It was stopped early, so not all of it is checked, and nothing went on the board.');
 
   const kinds = board.config.kinds?.split(' ');
   const kind = !kinds || kinds.includes('research') ? { kind: 'research' } : {}; // a team may have its own words for findings
-  const names = new Set([...board.findings.keys(), ...board.tasks.keys()]);
-  const entries = [];
-  for (const one of kept.slice(0, SAVED)) {
-    const base = `research-${slug(one.change) || 'finding'}`;
-    let name = base;
-    for (let n = 2; names.has(name); n += 1) name = `${base}-${n}`;
-    names.add(name);
-    entries.push({ type: 'finding', name, text: clean(`${one.what} So: ${one.change} (${one.unchecked ? 'not checked' : one.list}) ${one.url}`, LIMITS.text), state: !one.unchecked && one.verdict.holds === 'yes' && one.basis !== 'said' && one.list !== 'test' ? 'checked' : 'untested', ...kind });
-  }
+  const entries = kept.slice(0, SAVED).map((one) => ({ type: 'finding', name: `research-${slug(one.change) || 'finding'}`, text: clean(`${one.what} So: ${one.change} (${one.unchecked ? 'not checked' : one.list}) ${one.url}`, LIMITS.text), state: !one.unchecked && one.verdict.holds === 'yes' && one.basis !== 'said' && one.list !== 'test' ? 'checked' : 'untested', ...kind }));
   if (entries.length) put(entries);
   say(entries.length ? `${entries.length} of them ${entries.length === 1 ? 'is' : 'are'} on the board.` : 'Nothing held up, so nothing went on the board.');
   say(`Read it, take out what you don't want, and plan from it: ${tool} plan`);
