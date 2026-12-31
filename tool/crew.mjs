@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
 import { BoardError } from './git.mjs';
-import { place } from './github.mjs';
+import { place, TEAM } from './github.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, label, same, samePerson } from './rules.mjs';
 import { views } from './text.mjs';
@@ -236,8 +236,6 @@ ${why === 'goes on with' ? `1. Read it: ${tool} show ${task.id}
 Once the board has your answer, stop at once: no tidying up, and no summary, as nobody reads it. Don't take another task after this one, and don't wait for checks to finish on the pull request.
 ${RULES}${hint}`;
 }
-
-const TEAM = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
 /** Which run of a workflow a check belongs to. The same job can be there twice, for a push and for the pull request. */
 const runOf = (one) => /\/runs\/(\d+)/.exec(one.detailsUrl ?? '')?.[1] ?? '';
@@ -480,6 +478,14 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
     if (task.result) there.add(task.result.id); // this result: a later one has to get there by itself
   }
   const landed = (task) => !task?.result?.commit || there.has(task.result.id);
+  /** Its code is on main now. That may be what someone lacked who handed a task back, so they may be given it once more. */
+  const arrived = (task) => {
+    there.add(task.result.id);
+    for (const member of members) {
+      for (const id of member.gave ?? []) member.passed.delete(id);
+      member.gave = new Set();
+    }
+  };
   const branch = main.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, '');
   // A branch can have been merged before its last fix, or into another branch.
   const merged = (pr, result) => pr?.state === 'MERGED' && pr.headRefOid === result.commit && pr.baseRefName === branch;
@@ -499,7 +505,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
     views(board, log.now()).filter((task) => (task.state === 'open' || task.stale) && !spent(task, again) && allowed(board, task, scope)).forEach(walk);
     if (!wanted.size) return [];
     if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, main.split('/').slice(3).join('/')], { allow: true, ms: 120_000 });
-    for (const task of wanted) if (isIn(log, main, task.result.commit) || (watches && merged(pullRequest(place(log), task.result), task.result))) there.add(task.result.id);
+    for (const task of wanted) if (isIn(log, main, task.result.commit) || (watches && merged(pullRequest(place(log), task.result), task.result))) arrived(task);
     return [...wanted].filter((task) => !landed(task));
   };
   /** What all of that waits for in the end: tasks nothing else holds up. `moves` says that a merge alone would free one. */
@@ -758,7 +764,10 @@ They push branches and open pull requests. They are told never to merge.${merges
     }
     if (now?.state === 'open' && now.notes.some((note) => same(note.who, member.me) && note.at >= from - MINUTE)) {
       const needs = (now.after ?? []).filter((id) => !(task.after ?? []).includes(id));
-      if (!needs.length) member.passed.add(task.id); // it said why it can't; another may
+      if (!needs.length) { // it said why it can't; another may
+        member.passed.add(task.id);
+        (member.gave ??= new Set()).add(task.id);
+      }
       tell(`${member.name} handed back ${task.id}${needs.length ? `: it needs ${needs.join(' and ')} first` : ''} (${took})`);
       return { answered: true };
     }
@@ -965,7 +974,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       return true;
     }
     const isMerged = pullRequest(place(log), task.result)?.state === 'MERGED';
-    if (isMerged) there.add(task.result.id); // what comes after it can start
+    if (isMerged) arrived(task); // what comes after it can start
     tell(`${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number} (${task.id})`);
     put({ log, me: { ...person, agent: 'Crew' } }, { type: 'say', task: task.id, text: `${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number}: checked by ${label(task.check.who)}, and every check on it passed.` });
     look();

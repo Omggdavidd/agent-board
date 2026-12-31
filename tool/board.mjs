@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
-import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
+import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { holdsUp } from './forecast.mjs';
@@ -106,6 +106,8 @@ Adding
   plan                              how to turn a page, an issue or an idea into tasks for several agents at once
   plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
                                     all of them on the board
+  plan --issues 12,15-18 [--yes]    the same from open GitHub issues, one task for each. --issues all takes those that
+                                    the team wrote and nobody is assigned to
   add <task> [--title "…"]          for someone to pick up
        --done-when "…"              what someone else can check. --about "…" is what else its builder has to know
        --after web/base,api/orders  nobody is offered it until those are done
@@ -164,7 +166,7 @@ const COMMANDS = {
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
-  plan: { args: ['file?'], options: { yes: flag }, run: planWork },
+  plan: { args: ['file?'], options: { yes: flag, issues: text }, run: planWork },
   add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
@@ -674,15 +676,18 @@ function add(ctx, { task: id }, options) {
 }
 
 /** Tasks from a page: shown first, and on the board all at once when a person has said yes. */
-async function planWork(ctx, { file }, { yes }) {
-  if (!file) return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n')).trimEnd());
-  let page;
-  try {
-    page = file.includes('\n') ? file : readFileSync(file, 'utf8');
-  } catch (error) {
-    throw new Refused(`${clean(file, 200)} can't be read (${error.code ?? error.message}). To see how to write a plan: ${TOOL} plan`);
-  }
-  const read = readPlan(page);
+async function planWork(ctx, { file }, { yes, issues }) {
+  if (issues !== undefined && file) throw new Refused('Give a file or --issues, not both.');
+  if (!file && issues === undefined) return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n')).trimEnd());
+  const page = () => {
+    try {
+      return file.includes('\n') ? file : readFileSync(file, 'utf8');
+    } catch (error) {
+      throw new Refused(`${clean(file, 200)} can't be read (${error.code ?? error.message}). To see how to write a plan: ${TOOL} plan`);
+    }
+  };
+  const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues) };
+  if (notes.length) say(`${notes.join('\n')}\n`);
   let board = current(ctx);
   const parts = rounds(read, (id) => board.tasks.has(id));
   const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
@@ -693,7 +698,7 @@ async function planWork(ctx, { file }, { yes }) {
   const isUndone = (id) => board.tasks.has(id) && board.tasks.get(id).state !== 'done';
   if (there.length) say(`Already on the board, and left as they are there: ${there.map(({ task: id }) => id).join(', ')}\n`);
   if (read.left.length) say(`Headings that aren't a task's name, so not read as one: ${read.left.map((one) => quote(one)).join(', ')}\n`);
-  if (!count) return say('There is nothing new in it.');
+  if (!count) return say(file ? 'There is nothing new in it.' : 'There is no issue left to put on the board.');
   say(`${count} ${count === 1 ? 'task' : 'tasks'}. ${most === 1 ? 'They go one after the other' : `Up to ${most} agents can work at the same time`}.`);
   for (const [i, round] of parts.entries()) {
     // What is on the board already and isn't done holds these up too.

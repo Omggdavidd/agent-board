@@ -5,7 +5,7 @@ import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
-import { doubts, online, place, pushers, withLogins } from '../tool/github.mjs';
+import { doubts, issueTasks, online, place, pushers, withLogins } from '../tool/github.mjs';
 import { plain, render } from '../tool/online.mjs';
 import { bare, exec, git, gitAsync, repo, STAND_IN, moved } from './helpers.mjs';
 
@@ -314,5 +314,55 @@ describe('the online page', () => {
     const who = (person) => ({ person, agent: 'Claude' });
     const board = { events: [{ id: 'x', who: who('Alex') }], tasks: new Map([['a', { id: 'a', state: 'done', result: { who: who('Alex') }, check: { who: who('Sam') } }]]) };
     assert.deepEqual(doubts(withLogins(board, new Map())), []);
+  });
+});
+
+describe('GitHub issues as tasks', () => {
+  const log = (url = 'https://github.com/acme/app.git') => ({ remote: 'origin', config: () => url, rewrites: () => false });
+  const issue = (number, more = {}) => ({ number, title: `Bug ${number}`, body: 'It breaks', author_association: 'MEMBER', assignees: [], ...more });
+  const gh = (...pages) => (bin, args) => {
+    assert.equal(bin, 'gh');
+    assert.ok(args.some((one) => one.startsWith('repos/acme/app/issues?state=open')));
+    return { status: 0, stdout: JSON.stringify(pages), stderr: '' };
+  };
+  const all = gh([issue(1), issue(2, { pull_request: {} }), issue(3, { author_association: 'NONE' })], [issue(4, { assignees: [{ login: 'sam' }] }), issue(5, { body: null })]);
+
+  it('takes all that the team wrote and nobody is on, and says what it left out', () => {
+    const { tasks, notes } = issueTasks(log(), 'all', all);
+    assert.deepEqual(tasks.map(({ task }) => task), ['issue/1', 'issue/5']);
+    assert.match(tasks[0].text, /GitHub issue #1\. Write "Fixes #1"[^]*It breaks$/);
+    assert.match(notes.join('\n'), /outside the team wrote it: #3\.[^]*assigned to it: #4/);
+  });
+
+  it('takes the ones that are named, with a warning for an outsider\'s words, and says which are not there', () => {
+    const { tasks, notes } = issueTasks(log(), '#3-4, 2,9', all);
+    assert.deepEqual(tasks.map(({ task }) => task), ['issue/3', 'issue/4']);
+    assert.match(notes.join('\n'), /Not an open issue here: #2, #9[^]*read it first: #3$/);
+  });
+
+  it('keeps what the board has room for, and says where the rest is', () => {
+    const { tasks: [task] } = issueTasks(log(), '1', gh([issue(1, { title: 'x'.repeat(300), body: `<!-- hidden -->${'long '.repeat(900)}` })]));
+    assert.ok(task.title.length <= 140 && task.text.length <= 2000);
+    assert.doesNotMatch(task.text, /hidden/);
+    assert.match(task.text, /The rest of it: gh issue view 1 -R acme\/app$/);
+  });
+
+  it('says what is wrong when it can\'t', () => {
+    for (const said of ['x', '5-1', '1-999', ' , ']) assert.throws(() => issueTasks(log(), said, all), /--issues/);
+    assert.throws(() => issueTasks(log('https://gitlab.com/acme/app.git'), 'all', all), /somewhere else/);
+    assert.throws(() => issueTasks(log(), 'all', () => ({ error: { code: 'ENOENT' } })), /needs GitHub's own command/);
+    assert.throws(() => issueTasks(log(), 'all', () => ({ status: 1, stdout: '', stderr: 'not signed in' })), /not signed in/);
+  });
+
+  it('puts them on the board once a person agreed, and not twice', async () => {
+    const { clones: [clone], bin, env: { PATH } } = await onGitHub();
+    writeFileSync(path.join(bin, 'rows'), JSON.stringify([[issue(7, { title: 'Totals are wrong' }), issue(8)]]));
+    writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncat "${bin}/rows"\n`);
+    const env = { AGENT_BOARD_AS: 'me', PATH };
+    const shown = await exec(clone, ['plan', '--issues', 'all'], { env });
+    assert.match(shown.out, /2 tasks[^]*issue\/7: Totals are wrong[^]*Nothing is on the board yet/);
+    assert.match((await exec(clone, ['plan', '--issues', 'all', '--yes'], { env })).out, /All 2 are on the board/);
+    assert.match((await exec(clone, ['plan', '--issues', '7,8', '--yes'], { env })).out, /left as they are there: issue\/7, issue\/8[^]*no issue left/);
+    assert.match((await exec(clone, ['plan', 'x.md', '--issues', '7'], { env })).err, /not both/);
   });
 });

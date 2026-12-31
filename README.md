@@ -110,6 +110,12 @@ Say yes, and all of it is on the board. Then `crew` starts your agents, each on 
 node .agent-board/board.mjs crew --build claude,codex --check grok
 ```
 
+Is the work in your GitHub issues already? Then no plan is needed. This makes one task of each open issue that your team wrote and nobody is assigned to, and `--issues 12,15-18` takes only those:
+
+```bash
+node .agent-board/board.mjs plan --issues all
+```
+
 Working with someone? They start theirs too, both of you with `--team`, and the two crews share the one list. [How to plan, and what makes a good task](docs/details.md#a-plan).
 
 It shows what it will do and asks first. Then each agent gets one task, in a folder and on a branch of its own. What it finishes, another one checks, and two at once when it's big; what is sent back, a builder fixes. Work goes to whoever is done first, and when an agent stops halfway, another one takes over. On GitHub it also watches their pull requests, and sends the work back when a check fails, a reviewer asks for changes, or the branch starts to conflict. You approve and merge, or [let the crew merge](docs/details.md#who-merges) what another agent tested and GitHub's checks passed.

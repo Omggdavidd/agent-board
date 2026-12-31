@@ -65,6 +65,8 @@ It needs git 2.45. It can't see that two changes break each other when git can m
 
 Several agents are only faster than one if there is enough they can do at the same time. `plan` is for that. Without a file it tells an agent how to split work up. With one it reads the tasks in it, says what's wrong with them, shows them in the rounds they can be done in, and asks. Then all of them go on the board in one push, or none does. An agent can't press yes at a prompt: it shows you the list, and runs it again with `--yes` once you agree. That is what it's told to do. Nothing proves that it asked.
 
+**From GitHub issues,** `plan --issues all` makes one task of each open issue, called `issue/12`, with the issue's own words in it, and asks in the same way. An issue that someone outside your team wrote is left out, as your agents would do what it says, and so is one that somebody is assigned to. `--issues 12,15-18` takes the ones you name, whoever wrote them. Issues don't say which need the same files, so two pull requests may conflict, and then the crew sends the second one back. It needs GitHub's `gh` command, signed in.
+
 The page is Markdown, so you can write or change it yourself:
 
 ```markdown

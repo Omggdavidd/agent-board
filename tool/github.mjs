@@ -2,7 +2,7 @@
 // board is only what the writer typed. GitHub records the account behind every push to a branch, and that can't be
 // typed. It keeps no such record for other refs, so this needs a board that lives on a branch.
 import { spawnSync } from 'node:child_process';
-import { clean, label } from './rules.mjs';
+import { LIMITS, Refused, clean, label } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
 
 const AGAIN = 15_000; // after a try that failed or came back incomplete
@@ -162,3 +162,70 @@ export function doubts(board) {
 
 /** Two people's names on work and check, and one account behind both. */
 export const sameAccount = ({ result, check, state }) => state === 'done' && !!check?.who.login && check.who.login === result?.who.login && check.who.person.toLowerCase() !== result.who.person.toLowerCase();
+
+/** Who may tell this repository's agents what to do, as GitHub sees them. */
+export const TEAM = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+const LEFT = 200; // what the lines around an issue's own words take
+
+/** "3, 7-9" as numbers, or null for all of them. */
+function numbers(said) {
+  if (said.trim().toLowerCase() === 'all') return null;
+  const out = new Set();
+  for (const one of said.split(',').map((part) => part.trim()).filter(Boolean)) {
+    const [, from, to = from] = /^#?(\d{1,9})(?:\s*-\s*#?(\d{1,9}))?$/.exec(one) ?? [];
+    if (!from || +to < +from || +to - +from > 200) throw new Refused(`--issues takes numbers, such as 12,15-18, or all. This is neither: ${clean(one, 40)}`);
+    for (let n = +from; n <= +to; n += 1) out.add(n);
+  }
+  if (!out.size) throw new Refused('Say which issues: --issues 12,15-18, or --issues all.');
+  return out;
+}
+
+/**
+ * Open issues as tasks, in the shape readPlan gives, with what a person should know before they agree: { tasks, notes }.
+ * With "all", an issue by someone outside the team stays out, as its words would tell agents what to do, and so does
+ * one that somebody is assigned to. Naming its number takes it in.
+ */
+export function issueTasks(log, said, run = spawnSync) {
+  const wanted = numbers(said);
+  const at = place(log);
+  if (!at) throw new Refused('--issues reads them from GitHub, and this repository is somewhere else.');
+  const { status, stdout, stderr, error } = run('gh', ['api', '--paginate', '--slurp', '--hostname', 'github.com', `repos/${at.path}/issues?state=open&per_page=100&direction=asc`], { encoding: 'utf8', timeout: 60_000, maxBuffer: 1 << 28, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
+  if (error?.code === 'ENOENT') throw new Refused("That needs GitHub's own command, gh, signed in: https://cli.github.com");
+  let all;
+  try {
+    if (status) throw new Error();
+    all = JSON.parse(stdout).flat().filter((one) => !one.pull_request);
+  } catch {
+    throw new Refused(`GitHub didn't give its issues: ${clean((stderr || error?.message || 'no reason given').trim(), 300)}`);
+  }
+  const notes = [];
+  const list = (found) => found.map(({ number }) => `#${number}`).join(', ');
+  const outside = (one) => !TEAM.includes(one.author_association);
+  let found = all;
+  if (wanted) {
+    found = all.filter(({ number }) => wanted.has(number));
+    const gone = [...wanted].filter((n) => !found.some(({ number }) => number === n));
+    if (gone.length) notes.push(`Not an open issue here: ${gone.map((n) => `#${n}`).join(', ')}`);
+    const theirs = found.filter(outside);
+    if (theirs.length) notes.push(`Written by someone outside the team, and your agents would go by it, so read it first: ${list(theirs)}`);
+  } else {
+    const theirs = found.filter(outside);
+    const taken = found.filter((one) => !outside(one) && one.assignees?.length);
+    if (theirs.length) notes.push(`Left out, as someone outside the team wrote it: ${list(theirs)}. Read it, then name its number.`);
+    if (taken.length) notes.push(`Left out, as somebody is assigned to it: ${list(taken)}`);
+    found = found.filter((one) => !theirs.includes(one) && !taken.includes(one));
+  }
+  const tasks = found.map(({ number, title, body }) => {
+    const words = clean((body ?? '').replace(/<!--[^]*?-->/g, ''), Infinity, true);
+    const name = clean(title, LIMITS.title);
+    const cut = words.length > LIMITS.text - LEFT;
+    return {
+      task: `issue/${number}`,
+      title: name,
+      text: `GitHub issue #${number}. Write "Fixes #${number}" in the pull request.\n\n${clean(words, LIMITS.text - LEFT, true)}${cut ? `\nThe rest of it: gh issue view ${number} -R ${at.path}` : ''}`.trim(),
+      doneWhen: 'a test that failed before shows that what the issue asks for is so now, and the tests that were there still pass',
+      after: [],
+    };
+  });
+  return { tasks, notes };
+}

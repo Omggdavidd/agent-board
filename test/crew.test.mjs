@@ -879,6 +879,15 @@ async function onGitHub(modes) {
   return { bin: path.join(dir, 'bin'), clone, merges, env: { ...env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } };
 }
 
+it('who handed a task back gets it once more when other work has been merged', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const seen = path.join(bin, 'seen');
+  teach(path.dirname(bin), ["  board('claim', task);\n", `  board('claim', task);\n  if (task === 'web/one' && !existsSync(${JSON.stringify(seen)})) { writeFileSync(${JSON.stringify(seen)}, ''); board('release', task, '--tried', 'something is missing on main', '--next', 'go on'); process.exit(0); }\n`]);
+  assert.match((await exec(clone, ['settings', 'merge=crew'], { env })).out, /merge=crew/);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--merge', '--yes'], { env });
+  assert.match(ran.out, /handed back web\/one[^]*Merged pull request 2 \(web\/two\)[^]*Ann starts web\/one[^]*Ann finished web\/one/);
+});
+
 it('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
   const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
   const args = ['crew', '--build', 'ann', '--check', 'cleo', '--yes'];
