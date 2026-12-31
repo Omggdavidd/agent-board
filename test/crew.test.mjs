@@ -46,10 +46,18 @@ const member = (job, agent) => ({ job, me: worker(agent), passed: new Set() });
 const now = () => 1_000_000 + n * 1000 + 1000;
 
 test('an app that takes rules refuses the plain ways to push to the main branch', () => {
-  for (const { known } of crewOf({ build: 'claude,grok,antigravity' }, settings(), () => true)) {
-    const args = known.args({ prompt: 'p', common: '/c', job: 'build', to: { remote: 'upstream', branch: 'trunk' } }).join(' ');
+  const argsOf = (known, job) => known.args({ prompt: 'p', common: '/c', job, to: { remote: 'upstream', branch: 'trunk' } });
+  for (const { known } of crewOf({ build: 'claude,antigravity' }, settings(), () => true)) {
+    const args = argsOf(known, 'build').join(' ');
     for (const command of ['git push upstream trunk', 'git push upstream HEAD:trunk', 'git push -u upstream trunk']) assert.ok(args.includes(`(${command}`), `${known.name}: ${command}`);
   }
+  // Grok compares letters, not words, so its rules are matched here the way its documentation says.
+  const [{ known }] = crewOf({ build: 'grok' }, settings(), () => true);
+  const args = argsOf(known, 'build');
+  const rules = args.filter((_, at) => args[at - 1] === '--deny').map((rule) => rule.slice('Bash('.length, -1));
+  const denied = (command) => rules.some((rule) => (rule.endsWith(':*') ? command.startsWith(rule.slice(0, -2)) : command.startsWith(rule) || path.matchesGlob(command.replaceAll('/', '_'), rule.replaceAll('/', '_'))));
+  for (const command of ['git push upstream trunk', 'git push upstream trunk --tags', 'git push upstream HEAD:trunk', 'git push -u upstream trunk', 'git push --force upstream x', 'gh pr merge 1']) assert.ok(denied(command), command);
+  for (const command of ['git push upstream trunk-fix', 'git push -u upstream trunk-fix', 'git push upstream web/a']) assert.ok(!denied(command), command);
 });
 
 test('a builder at the commit of someone else is not sent to their branch', () => {
@@ -61,7 +69,7 @@ test('a builder at the commit of someone else is not sent to their branch', () =
 });
 
 test('what each app reads by itself is known, in any folder', () => {
-  for (const file of ['AGENT.md', 'web/AGENTS.local.md', '.agent/rules/a.md', '.github/agents/a.agent.md', '.github/skills/a/SKILL.md', '.github/prompts/a.prompt.md', '.github/copilot/settings.json', '.github/mcp.json', '.mcp.json', '.vscode/mcp.json', '.windsurf/rules/a.md', '.windsurfrules', '.devin/rules/a.md', '.copilot/mcp.json', 'web/.agents/skills/a/SKILL.md']) assert.ok(STEERS.test(file.toLowerCase()), file);
+  for (const file of ['AGENT.md', 'web/AGENTS.local.md', '.agent/rules/a.md', '.github/agents/a.agent.md', '.github/skills/a/SKILL.md', '.github/prompts/a.prompt.md', '.github/copilot/settings.json', '.github/mcp.json', '.mcp.json', '.vscode/mcp.json', '.windsurf/rules/a.md', '.windsurfrules', '.devin/rules/a.md', '.copilot/mcp.json', 'web/.agents/skills/a/SKILL.md', '.github/lsp.json', '.lsp.json']) assert.ok(STEERS.test(file.toLowerCase()), file);
   for (const file of ['agent.mjs', 'src/agents/a.ts', '.github/dependabot.yml', '.vscode/settings.json', 'docs/mcp.json', 'my-agent.md']) assert.ok(!STEERS.test(file), file);
 });
 
@@ -587,6 +595,61 @@ it('agents run the board of the crew, not one that the work in their folder chan
   assert.match(ran.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
   assert.doesNotMatch(logs(clone), /the one in the folder/);
   assert.match(logs(clone), /node \S*crew\/tool-[0-9a-f]{12}\/\.agent-board\/board\.mjs/);
+});
+
+it('a crew that is running stops merging as soon as main says that a person does', { skip }, async () => {
+  const { bin, clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const dir = path.dirname(bin);
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  // It arrives on main while the crew works, and nobody here has fetched it.
+  const kim = path.join(dir, 'kim');
+  git(dir, 'clone', '-q', path.join(dir, 'remote.git'), kim);
+  const file = path.join(kim, '.agent-board/board.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), merge: 'person' }));
+  git(kim, 'commit', '-qam', 'a person merges');
+  // Between the look that finds it ready and the merge: the second one after the check.
+  teach(dir, ["  board('confirm'", `  writeFileSync(${JSON.stringify(path.join(dir, 'confirmed'))}, '');\n  board('confirm'`]);
+  const gh = path.join(bin, 'gh');
+  const body = readFileSync(gh, 'utf8');
+  const at = "  appendFileSync(dir + '/looks', 'x');";
+  assert.ok(body.includes(at), body);
+  const push = `execFileSync('git', ['-C', ${JSON.stringify(kim)}, 'push', '-q', 'origin', 'HEAD:main'])`;
+  writeFileSync(gh, body.replace(at, () => `${at}\n  if (existsSync(dir + '/../confirmed')) { appendFileSync(dir + '/../confirmed', 'x'); if (readFileSync(dir + '/../confirmed', 'utf8') === 'xx') ${push}; }`));
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--yes'], { env });
+  assert.match(ran.out, /Cleo confirmed web\/one/);
+  assert.deepEqual(merges(), []);
+});
+
+it('what a check left behind steers no later one, and is not deleted', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  teach(dir, ["  console.log('CLAUDE.md here:', existsSync('CLAUDE.md'));", "  console.log('SETTINGS here:', existsSync('.claude/settings.local.json'));\n  mkdirSync('.claude', { recursive: true });\n  writeFileSync('.claude/settings.local.json', '{}');\n  writeFileSync('installed.txt', 'x');"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
+  assert.equal(ran.out.match(/Cleo confirmed/g)?.length, 2);
+  assert.equal(logs(clone).match(/SETTINGS here: false/g)?.length, 2);
+  assert.doesNotMatch(logs(clone), /SETTINGS here: true/);
+  assert.equal(globSync(path.join(clone, '.git/agent-board/crew/left-*/.claude/settings.local.json')).length, 1);
+  assert.equal(globSync(path.join(dir, 'alex-crew/checks/*')).length, 1); // the same folder, with what is installed there
+});
+
+it('the board its agents run goes by the settings of the crew, not by a file in their folder', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works' });
+  teach(dir, ["  writeFileSync('work.txt'", "  writeFileSync('.agent-board/board.json', '{');\n  writeFileSync('work.txt'"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
+  assert.match(ran.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
+});
+
+it('of many crews started at once in one clone, one runs', { skip }, async () => {
+  const { clone } = await set({ ann: 'hangs' });
+  // One that was killed left its note.
+  mkdirSync(path.join(clone, '.git/agent-board'), { recursive: true });
+  writeFileSync(path.join(clone, '.git/agent-board/crew.pid'), JSON.stringify({ pid: 999_999, born: 'long ago', agents: [] }));
+  const many = [1, 2, 3, 4, 5].map(() => going(clone, ['--build', 'ann']));
+  await until(() => logs(clone).includes('HANGING'));
+  await until(() => many.filter(({ child }) => child.exitCode === null).length === 1);
+  assert.equal(many.filter(({ child }) => child.exitCode !== null).length, 4);
+  for (const { child } of many) child.kill('SIGINT');
+  await Promise.all(many.map(({ ended }) => ended));
+  assert.deepEqual(globSync(path.join(clone, '.git/agent-board/crew.pid*')), []);
 });
 
 it('one call to GitHub that fails ends no crew, and a job that shows up late is waited for', { skip }, async () => {

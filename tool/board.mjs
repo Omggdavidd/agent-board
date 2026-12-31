@@ -199,7 +199,9 @@ function readConfig(log) {
   // A hook goes by what was committed, its settings too. They came out of the commit beside this file.
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'board.json');
   const own = path.join(root, FOLDER, 'board.json');
-  const from = !hooked && existsSync(own) ? own : existsSync(file) ? file : null;
+  // So does the copy a crew gives its agents: the work in their folder can change the file there.
+  const crews = /^tool-[0-9a-f]{12}$/.test(path.basename(path.dirname(path.dirname(file)))) && existsSync(file);
+  const from = !hooked && !crews && existsSync(own) ? own : existsSync(file) ? file : null;
   if (!from) return null;
   return readBoard(from, log);
 }

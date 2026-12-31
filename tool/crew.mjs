@@ -2,7 +2,7 @@
 // for it, and gets that one thing to do, so waiting costs nothing. Pull requests are watched here too, without an agent.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardError } from './git.mjs';
@@ -31,20 +31,25 @@ const MARKS = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT',
 const PLAIN = ['node', 'git', 'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'pwd', 'diff', 'test', 'mkdir', 'npm', 'pnpm', 'yarn', 'python3', 'pytest', 'make', 'go', 'cargo', 'gh pr view', 'gh pr diff', 'gh pr checks', 'gh issue view'];
 const NEVER = ['gh pr merge', 'git push --force', 'git push -f'];
 /** What an app refuses by rule, where it takes rules: someone who only checks has nothing to push. */
-const refused = (job, { remote = 'origin', branch = 'main' } = {}) => (job === 'check' ? [...NEVER, 'git push', 'git commit'] : [...NEVER, `git push ${remote} ${branch}`, `git push ${remote} HEAD:${branch}`, `git push -u ${remote} ${branch}`]);
+const refused = (job) => (job === 'check' ? [...NEVER, 'git push', 'git commit'] : NEVER);
+/** The plain ways to push to the main branch, for who may push a branch. */
+const toMain = (job, { remote = 'origin', branch = 'main' } = {}) => (job === 'check' ? [] : [`git push ${remote} ${branch}`, `git push ${remote} HEAD:${branch}`, `git push -u ${remote} ${branch}`]);
+
+/** Grok goes letter by letter, so a rule for main would refuse main-fix too. One with a wildcard has to fit the whole command. */
+const exactly = (command) => [`${command.slice(0, -1)}[${command.at(-1)}]`, `${command} *`];
 
 /**
  * How each app runs one job by itself. Each keeps its own safety: a mode in which the app decides what is safe, or a
  * list of commands. None is started with its permission checks off. The person can give another command line instead.
  */
 const APPS = {
-  claude: { name: 'Claude', bin: 'claude', args: ({ job, to }) => ['-p', '--permission-mode', 'auto', '--disallowedTools', ...refused(job, to).map((command) => `Bash(${command}:*)`)] },
+  claude: { name: 'Claude', bin: 'claude', args: ({ job, to }) => ['-p', '--permission-mode', 'auto', '--disallowedTools', ...[...refused(job), ...toMain(job, to)].map((command) => `Bash(${command}:*)`)] },
   codex: { name: 'Codex', bin: 'codex', args: ({ common }) => ['exec', '--approve-for-me', '--add-dir', common, '-'] },
-  grok: { name: 'Grok', bin: 'grok', args: ({ prompt, job, to }) => ['--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)'] : []), ...refused(job, to).flatMap((command) => ['--deny', `Bash(${command}:*)`]), '-p', prompt], given: true }, // its auto mode alone also refuses to push a branch
+  grok: { name: 'Grok', bin: 'grok', args: ({ prompt, job, to }) => ['--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)'] : []), ...[...refused(job).map((command) => `${command}:*`), ...toMain(job, to).flatMap(exactly)].flatMap((rule) => ['--deny', `Bash(${rule})`]), '-p', prompt], given: true }, // its auto mode alone also refuses to push a branch
   antigravity: {
     name: 'Antigravity',
     bin: 'agy',
-    args: ({ prompt, job, to }) => ['-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`), deny: refused(job, to).map((command) => `command(${command})`) } })],
+    args: ({ prompt, job, to }) => ['-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`), deny: [...refused(job), ...toMain(job, to)].map((command) => `command(${command})`) }, toolPermission: 'request-review' })],
     given: true,
     hint: `\nRun one plain command at a time: no pipes, no &&, no variables in front. Only commands that start with one of these are allowed, and any other ends your run: ${PLAIN.join(', ')}.`,
   },
@@ -281,19 +286,31 @@ function alone(log) {
   const file = path.join(log.local, 'crew.pid');
   mkdirSync(log.local, { recursive: true });
   const text = (agents) => JSON.stringify({ pid: process.pid, born: born(process.pid), agents: agents.map((pid) => ({ pid, born: born(pid) })) });
+  // Written beside it first, so nobody ever reads half of it.
+  const own = `${file}-${process.pid}`;
   for (let again = false; ; again = true) {
+    writeFileSync(own, text([]));
     try {
-      writeFileSync(file, text([]), { flag: 'wx' });
-      return { running: (agents) => writeFileSync(file, text(agents)), free: () => rmSync(file, { force: true }) };
+      linkSync(own, file); // refuses when there is one
+      rmSync(own, { force: true });
+      return {
+        running: (agents) => { writeFileSync(own, text(agents)); renameSync(own, file); },
+        free: () => rmSync(file, { force: true }),
+      };
     } catch (error) {
+      rmSync(own, { force: true });
       if (error.code !== 'EEXIST') throw error;
+      let was = '';
       let last;
-      try { last = JSON.parse(readFileSync(file, 'utf8')); } catch { last = null; }
+      try { last = JSON.parse(was = readFileSync(file, 'utf8')); } catch { last = null; }
       const lives = (one) => one?.pid > 0 && alive(one.pid) && born(one.pid) === one.born;
       if (again || lives(last)) throw new Refused(`A crew is already running here${last ? ` (process ${last.pid})` : ''}. Stop that one first, with Ctrl-C.`);
       const left = (last?.agents ?? []).filter(lives);
       if (left.length) throw new Refused(`The last crew was cut off, and ${left.length === 1 ? 'an agent of it is' : `${left.length} agents of it are`} still working. Wait for that to end, or stop it: kill ${left.map((one) => `-- -${one.pid}`).join(' ')}`);
-      rmSync(file, { force: true });
+      // Another crew may have taken it over since that look: only the one that was read goes away.
+      try { renameSync(file, own); } catch { continue; }
+      if (readFileSync(own, 'utf8') !== was) try { linkSync(own, file); } catch { /* there is a newer one already */ }
+      rmSync(own, { force: true });
     }
   }
 }
@@ -587,9 +604,11 @@ They push branches and open pull requests. They are told never to merge.${merges
     const has = (dir) => !!log.git(['ls-tree', '--full-tree', '--name-only', main, dir], { allow: true }).out.trim();
     let { go, waiting: later, why } = ready(pr, task, { main: branch, person, ours: crew.has(label(task.result.who)), seen: seen.has(task.result.id), workflows: has('.github/workflows'), now: log.now() });
     if (go) {
-      if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, branch], { allow: true, ms: 120_000 });
+      // By what main says now, also about who merges here. When that can't be fetched, a later look decides.
+      if (main.startsWith('refs/remotes/') && !log.git(['fetch', '--quiet', log.remote, branch], { allow: true, ms: 120_000 }).ok) [go, later] = [false, true];
+      else if (personMerges(log, main)) return false;
       // A change to its own checks, or to what agents are told, could make anything look ready.
-      if (steers(log, main, task.result.commit, { merging: true })) [go, why] = [false, 'It changes what steers agents or its own checks, or git can\'t tell.'];
+      else if (steers(log, main, task.result.commit, { merging: true })) [go, why] = [false, 'It changes what steers agents or its own checks, or git can\'t tell.'];
     }
     // A job that waits for another one isn't listed until that ended. So what's green has to be the same a minute later.
     const count = pr.statusCheckRollup?.length ?? 0;
@@ -810,7 +829,7 @@ export const STEERS = new RegExp(`(?:^|/)(?:${[
   ...['agent', 'agents', 'agents\\.override', 'agents\\.local', 'claude', 'claude\\.local', 'gemini', '\\.github/copilot-instructions'].map((file) => `${file}\\.md$`),
   // What git runs on a commit or a push.
   '\\.husky(?:/|$)', '\\.?lefthook(?:-local)?(?:/|\\.(?:ya?ml|toml|json)$)', '\\.pre-commit-config\\.ya?ml$',
-  '\\.(?:cursor|windsurf)rules$', '(?:\\.|\\.github/|\\.vscode/)mcp\\.json$', 'opencode\\.jsonc?$',
+  '\\.(?:cursor|windsurf)rules$', '(?:\\.|\\.github/|\\.vscode/)mcp\\.json$', '(?:\\.|\\.github/)lsp\\.json$', 'opencode\\.jsonc?$',
 ].join('|')})`);
 /** A path as a disk that doesn't tell Claude.md from CLAUDE.md sees it. */
 const plain = (file) => file.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').toLowerCase();
@@ -924,6 +943,26 @@ function forTask(log, dir, main, commit) {
   return { dir, begun: false };
 }
 
+/**
+ * A file that a check left behind can steer the next agent there, also one git doesn't list as new. Such files are moved
+ * to the crew's own folder, not deleted. Gives whether that worked.
+ */
+function swept(log, dir) {
+  const { ok, out } = log.git(['-C', dir, 'ls-files', '--others', '--exclude=node_modules', '-z'], { allow: true, ms: 120_000 });
+  if (!ok) return false;
+  const left = out.split('\0').filter((file) => file && STEERS.test(plain(file)));
+  const to = path.join(log.local, 'crew', `left-${path.basename(dir)}-${Date.now()}`);
+  try {
+    for (const file of left) {
+      mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
+      renameSync(path.join(dir, file), path.join(to, file));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A checker's folder is used again, with what is installed there. One where a check changed files stays as it is. */
 function atCommit(log, base, commit) {
   if (!fetched(log, commit)) throw new BoardError(`its commit isn't on ${log.remote} or on this computer.`);
@@ -933,7 +972,7 @@ function atCommit(log, base, commit) {
       addFolder(log, dir, commit);
       return { dir };
     }
-    if (!isOurs(log, realpathSync(dir)) || log.git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).out.trim()) continue;
+    if (!isOurs(log, realpathSync(dir)) || log.git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).out.trim() || !swept(log, dir)) continue;
     // Files a check left there can be in the way of the next commit.
     if (log.git(['-C', dir, 'switch', '--quiet', '--detach', commit], { allow: true, ms: 300_000 }).ok) return { dir };
   }
