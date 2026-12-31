@@ -89,7 +89,9 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
 
-**Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch. A builder that fixes such a result starts from the main branch too, on a new branch. The same goes for what git runs on a commit or a push, such as `.husky` or `lefthook.yml`.
+**Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch. A builder that fixes such a result starts from the main branch too, on a new branch. The same goes for what git runs on a commit or a push, such as `.husky` or `lefthook.yml`, but not for the scripts and packages those run in turn. It goes by the names that the apps' own documentation gives, so an app you add yourself may read files it doesn't know.
+
+**Which board they run.** The crew's own copy, kept in your clone's `.git` folder, so work that changes `.agent-board` changes nothing for the agent that does it.
 
 **What they may do.** Each app keeps its own safety, and none is started with its checks turned off:
 
@@ -101,7 +103,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 | Antigravity | A list of commands it may run. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
 | Copilot CLI | Its assisted approval |
 
-All are told never to merge, push to the main branch or force-push, also when [the crew may merge](#who-merges). That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
+All are told never to merge, push to the main branch or force-push, also when [the crew may merge](#who-merges). Claude Code, Grok and Antigravity also refuse the plain ways to push to it. That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
 
 The agents get your terminal's environment, so a key that is set there, such as `GH_TOKEN`, is theirs too: start the crew from a terminal without what they shouldn't have. They read what teammates wrote on the board about their task, also when the task is yours. That is meant as information and not as orders, which again is no lock.
 
@@ -125,7 +127,9 @@ The agents are still told never to merge. The crew program does it, with your `g
 
 For anything else it says once why the pull request waits for you. When GitHub refuses because another merge came first, it tries again, and any other refusal it tells you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
 
-What the board says about who checked what isn't proven, so this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
+**Never here.** `init --merge person` writes that into `.agent-board/board.json`. Once it's on your main branch, no crew merges and nobody can turn it on from the board: changing it takes a commit. `init --merge choose` goes back.
+
+What the board says about who allowed or checked what isn't proven: an agent that a crew started can't turn merging on, but one that hides that it is an agent can. That's why a crew that merges says first who allowed it. So this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 
 **When one stops halfway,** out of credits for example, it's started once more. The second time in a row it's out, its last words are shown, and its task goes to another. A dropped connection doesn't count.
 
@@ -212,7 +216,7 @@ Each time an agent writes on the board, the tokens it used since its last entry 
 | Setting | What it does | Unless you change it |
 | --- | --- | --- |
 | `check` | Who may confirm a result: `other-agent`, `other-person` or `off` | `other-agent` |
-| `merge` | Who merges: `person`, or `crew` for [a crew started with `--merge`](#who-merges) too. Only a person can set `crew` | `person` |
+| `merge` | Who merges: `person`, or `crew` for [a crew started with `--merge`](#who-merges) too. An agent app can't set `crew` | `person` |
 | `checkInMinutes` | When a worker who wrote nothing is reminded to | 30 |
 | `staleMinutes` | When a silent task can be taken over | 45 |
 | `hardAfterTries`, `hardAfterMinutes` | When a task is marked hard | 2 tries, 60 minutes |

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, steers, trouble } from '../tool/crew.mjs';
+import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
@@ -44,6 +44,26 @@ const worker = (agent, id = 'crew1', person = 'Alex') => ({ person, agent, worke
 const boardOf = (...entries) => Object.assign(replay(entries), { entries });
 const member = (job, agent) => ({ job, me: worker(agent), passed: new Set() });
 const now = () => 1_000_000 + n * 1000 + 1000;
+
+test('an app that takes rules refuses the plain ways to push to the main branch', () => {
+  for (const { known } of crewOf({ build: 'claude,grok,antigravity' }, settings(), () => true)) {
+    const args = known.args({ prompt: 'p', common: '/c', job: 'build', to: { remote: 'upstream', branch: 'trunk' } }).join(' ');
+    for (const command of ['git push upstream trunk', 'git push upstream HEAD:trunk', 'git push -u upstream trunk']) assert.ok(args.includes(`(${command}`), `${known.name}: ${command}`);
+  }
+});
+
+test('a builder at the commit of someone else is not sent to their branch', () => {
+  const task = { id: 'web/a', result: { commit: 'c'.repeat(40) } };
+  const told = (more) => orders({ job: 'build', task, why: 'fixes' }, { main: 'origin/main', begun: true, ...more });
+  assert.match(told({}), /push to the same branch as before/);
+  assert.doesNotMatch(told({ theirs: true }), /same branch as before/);
+  assert.match(told({ theirs: true }), /Their branch is not yours/);
+});
+
+test('what each app reads by itself is known, in any folder', () => {
+  for (const file of ['AGENT.md', 'web/AGENTS.local.md', '.agent/rules/a.md', '.github/agents/a.agent.md', '.github/skills/a/SKILL.md', '.github/prompts/a.prompt.md', '.github/copilot/settings.json', '.github/mcp.json', '.mcp.json', '.vscode/mcp.json', '.windsurf/rules/a.md', '.windsurfrules', '.devin/rules/a.md', '.copilot/mcp.json', 'web/.agents/skills/a/SKILL.md']) assert.ok(STEERS.test(file.toLowerCase()), file);
+  for (const file of ['agent.mjs', 'src/agents/a.ts', '.github/dependabot.yml', '.vscode/settings.json', 'docs/mcp.json', 'my-agent.md']) assert.ok(!STEERS.test(file), file);
+});
 
 test('a builder gets what its own person put there, and work that was sent back before new work', () => {
   const board = boardOf(entry({ person: 'Sam' }, 'add', 'web/sams'), entry(alex, 'add', 'web/new'), entry(alex, 'add', 'web/back'), entry(worker('Codex'), 'claim', 'web/back'), entry(worker('Codex'), 'done', 'web/back', { text: 'x', proof: 'y', commit: 'a'.repeat(40) }));
@@ -265,7 +285,7 @@ const AGENT = `
 import { execFileSync as run } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const orders = readFileSync(0, 'utf8');
-const board = (...args) => run('node', ['.agent-board/board.mjs', ...args], { stdio: 'inherit' });
+const board = (...args) => run('node', [/node (\\S+) show/.exec(orders)[1], ...args], { stdio: 'inherit' });
 const task = /show (\\S+)/.exec(orders)[1];
 const mode = process.argv[2];
 if (process.env.CLAUDECODE) throw new Error('thinks it is the one that started it');
@@ -514,17 +534,59 @@ it('a crew merges by itself only when a person on the team allowed that, and thi
   const args = ['crew', '--build', 'ann', '--check', 'cleo', '--yes'];
   assert.match((await exec(clone, [...args, '--merge'], { env })).err, /a person merges.*settings merge=crew/);
   assert.match((await exec(clone, ['settings', 'merge=crew'], { env: { ...env, AGENT_BOARD_AS: 'Codex' } })).err, /A person has to run settings to let a crew merge/);
+  // What a crew started stays an agent, whatever name it gives and however little its app says.
+  for (const extra of [['--as', 'me'], []]) assert.match((await exec(clone, ['settings', 'merge=crew', ...extra], { env: { ...env, AGENT_BOARD_CREW: '1' } })).err, /A person has to run settings to let a crew merge/);
   assert.match((await exec(clone, ['settings', 'merge=crew'], { env })).out, /merge=crew/);
   const without = await exec(clone, [...args, '--tasks', 'web/one'], { env });
   assert.match(without.out, /Cleo confirmed web\/one/);
   assert.deepEqual(merges(), []);
   const ran = await exec(clone, [...args, '--merge'], { env });
-  assert.match(ran.out, /This program merges, as alex-on-github/);
+  assert.match(ran.out, /This program merges, as alex-on-github[^]*"Alex" allowed that .* ago/);
   // The one from before was checked by a crew that is gone, so nobody here knows that check.
   assert.match(ran.out, /Pull request 1 waits for you to merge it \(web\/one\): Its check was not one this crew started/);
   assert.match(ran.out, /Merged pull request 2 \(web\/two\)/);
   assert.match(merges().join('\n'), /^pr merge 2 -R alex\/shop --merge --match-head-commit [0-9a-f]{40}$/);
   assert.match((await exec(clone, ['show', 'web/two'], { env })).out, /Merged pull request 2: checked by Alex\/Cleo#crew1/);
+});
+
+it('a repository that says a person merges is merged by no crew, whatever the board says', { skip }, async () => {
+  const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const args = ['crew', '--build', 'ann', '--check', 'cleo', '--yes', '--merge'];
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  assert.match((await exec(clone, ['init', '--merge', 'crew'], { env })).err, /--merge takes person or choose/);
+  assert.equal((await exec(clone, ['init', '--merge', 'person'], { env })).code, 0);
+  assert.match((await exec(clone, args, { env })).err, /This repository says that a person merges/);
+  assert.match((await exec(clone, ['settings', 'merge=crew'], { env })).err, /Changing that takes a commit/);
+  assert.match((await exec(clone, ['settings'], { env })).out, /merge=person, as \.agent-board\/board\.json says/);
+  // Still so when only the main branch says it: an agent can change the file in a checkout.
+  git(clone, 'add', '.');
+  git(clone, 'commit', '-qm', 'a person merges');
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const file = path.join(clone, '.agent-board/board.json');
+  const { merge: _, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify(rest));
+  assert.match((await exec(clone, args, { env })).err, /This repository says that a person merges/);
+  assert.deepEqual(merges(), []);
+  git(clone, 'checkout', '--', '.');
+  await exec(clone, ['init', '--rules', 'full'], { env }); // another update keeps it
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).merge, 'person');
+  await exec(clone, ['init', '--merge', 'choose'], { env });
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).merge, undefined);
+});
+
+it('a start command from git settings is shown to its end', { skip }, async () => {
+  const { clone } = await set({ ann: 'works' });
+  git(clone, 'config', 'agentboard.crew.ann', `true ${'x'.repeat(5000)}; echo THE END`);
+  assert.match((await exec(clone, ['crew', '--build', 'ann', '--dry-run'], { env })).out, /x; echo THE END/);
+});
+
+it('agents run the board of the crew, not one that the work in their folder changed', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works' });
+  teach(dir, ["  writeFileSync('work.txt'", "  writeFileSync('.agent-board/board.mjs', 'throw new Error(\\'the one in the folder\\')');\n  writeFileSync('work.txt'"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
+  assert.match(ran.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
+  assert.doesNotMatch(logs(clone), /the one in the folder/);
+  assert.match(logs(clone), /node \S*crew\/tool-[0-9a-f]{12}\/\.agent-board\/board\.mjs/);
 });
 
 it('one call to GitHub that fails ends no crew, and a job that shows up late is waited for', { skip }, async () => {

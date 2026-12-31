@@ -120,6 +120,8 @@ Setting up
        --dry-run                    only shows what it would do
        --rules short                adds a short note to AGENTS.md; --rules full goes back
        --tokens ask                 counts tokens only for people who turned that on; --tokens count goes back
+       --merge person               no crew merges here, whatever the settings say: that takes a commit to change.
+                                    --merge choose goes back
        --secrets acme_              refuses text with your own tokens in it: anything that starts like this and is long.
                                     Adds to the ones it knows; --secrets none forgets them
        --remote upstream            which remote the team shares; also moves an existing board there
@@ -179,8 +181,8 @@ const COMMANDS = {
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
   join: { args: [], options: { name: text }, run: join },
-  start: { args: [], options: { yes: flag, apps: text, rules: text, tokens: text, secrets: text, remote: text }, run: start },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, tokens: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
+  start: { args: [], options: { yes: flag, apps: text, rules: text, merge: text, tokens: text, secrets: text, remote: text }, run: start },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, merge: text, tokens: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -246,6 +248,7 @@ function open({ cwd = process.cwd(), timeout, deadline } = {}) {
   if (!config) throw new BoardError(NO_BOARD);
   const log = openLog({ ...at, ref: config.ref, remote: config.remote, timeout, deadline });
   log.asksFirst = config.tokens === 'ask';
+  log.personMerges = config.merge === 'person';
   return log;
 }
 
@@ -842,10 +845,11 @@ function settings(ctx, { change: wanted }) {
     if (!look && key !== 'skip' && !Object.hasOwn(DEFAULTS, key ?? '')) throw new Refused(`Settings are ${[...Object.keys(DEFAULTS), ...Object.keys(LOOKS)].join(', ')}. Change one with name=value.`);
     const value = key === 'kinds' ? [...new Set(typed.split(/[\s,]+/).filter(Boolean))].join(' ') : look ? clean(typed) : typed;
     if (look && value && !LOOKS[key](value)) throw new Refused({ name: 'A name takes up to 60 characters.', about: 'The line about it takes up to 140 characters.', color: 'A color is written as #2f6fed: a # and six digits or letters a to f.', kinds: `Kinds are words in small letters, such as decision, endpoint or schema. At most ${LIMITS.members}.` }[key]);
+    if (key === 'merge' && value === 'crew' && ctx.log.personMerges) throw new Refused(`This repository says that a person merges, in ${FOLDER}/board.json. Changing that takes a commit: ${TOOL} init --merge choose`);
     put(ctx, { type: 'settings', settings: { [key]: look || ['check', 'merge', 'skip'].includes(key) ? value : Number(value) } });
   }
   const { config } = current(ctx);
-  for (const key of Object.keys(DEFAULTS)) say(`${key}=${config[key]}`);
+  for (const key of Object.keys(DEFAULTS)) say(`${key}=${key === 'merge' && ctx.log.personMerges ? `person, as ${FOLDER}/board.json says` : config[key]}`);
   // Someone's own words, so in quotes: an agent reads these too.
   for (const key of Object.keys(LOOKS)) say(`${key}=${!config[key] ? '' : key === 'kinds' ? config.kinds.replaceAll(' ', ', ') : key === 'color' ? config.color : quote(config[key])}`);
 }
@@ -924,13 +928,15 @@ function prepare(options, command = 'init') {
   const rules = options.rules ?? existing?.rules;
   if (options.tokens !== undefined && !['ask', 'count'].includes(options.tokens)) throw new Refused('--tokens takes ask or count.');
   const tokenRule = options.tokens ?? existing?.tokens;
+  if (options.merge !== undefined && !['person', 'choose'].includes(options.merge)) throw new Refused('--merge takes person or choose.');
+  const mergeRule = options.merge ?? existing?.merge;
   const secrets = options.secrets === undefined ? existing?.secrets : options.secrets === 'none' ? [] : [...new Set([...(existing?.secrets ?? []), ...options.secrets.split(/[\s,]+/).filter(Boolean)])];
   if (secrets?.some((prefix) => !isPrefix(prefix))) throw new Refused('--secrets takes how your own tokens start, such as acme_ or acme-live-, separated by commas.');
   // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
   const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
   const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(tokenRule === 'ask' ? { tokens: tokenRule } : {}), ...(secrets?.length ? { secrets } : {}) };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(tokenRule === 'ask' ? { tokens: tokenRule } : {}), ...(mergeRule === 'person' ? { merge: mergeRule } : {}), ...(secrets?.length ? { secrets } : {}) };
   const changes = plan(probe.root, config);
   const log = openLog({ ref, remote });
   const me = whoami(log, options);

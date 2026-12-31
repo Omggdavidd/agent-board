@@ -47,16 +47,17 @@ export function whoami(log, { as, app, session, env = process.env, terminal = [p
     return named ?? { person, agent: app, worker: short(session), session: short(session) };
   }
   let found = APPS.filter((entry) => entry.on(env));
+  const program = !!(env.AI_AGENT || env.AGENT_BOARD_CREW); // what a crew starts is an agent, whatever name it gives
   if (found.length > 1) found = nearest(found);
   asked = found.length === 1 ? { app: found[0].app, id: found[0].session(env) ?? null } : null;
   // Someone who has this set in their shell starts their agents from it too, and those aren't them.
-  const chosen = as ?? (env.AGENT_BOARD_AS === 'me' && (found.length || env.AI_AGENT) ? undefined : env.AGENT_BOARD_AS);
+  const chosen = as ?? (env.AGENT_BOARD_AS === 'me' && (found.length || program) ? undefined : env.AGENT_BOARD_AS);
   // An app stays an app under --as me, even when it has no session id.
-  if (chosen) return { ...parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null), ...(found.length || env.AI_AGENT ? { agentApp: true } : {}) };
+  if (chosen) return { ...parse(chosen, person, found.length === 1 ? short(found[0].session(env)) : null), ...(found.length || program ? { agentApp: true } : {}) };
   if (found.length > 1) throw new BoardError(`More than one agent app is running this (${found.map((f) => f.app).join(', ')}). Say which with --as Claude.`);
   // Some apps say only that they are an agent. Taking one for the person would let it check work as if it were them.
   if (found.length === 0) {
-    if (env.AI_AGENT) return { person, agent: named(env.AI_AGENT), worker: null, session: null };
+    if (program) return { person, agent: named(env.AI_AGENT), worker: null, session: null };
     // With no terminal this is a program, and most likely an agent this list doesn't know. It has to say so before it writes.
     return { person, agent: null, worker: null, session: null, ...(terminal ? {} : { unknown: true }) };
   }
