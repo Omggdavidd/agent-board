@@ -268,16 +268,33 @@ export function about(id, title = '') {
   };
 }
 
-/** Findings that seem to be about this task and aren't on it already, best first: dead ends too, which save the most. */
+/**
+ * Findings that seem to be about this task and aren't on it already, best first: dead ends too, which save the most.
+ * A word that few findings hold says more than one that many do, and so does one in a short text (BM25).
+ */
 export function related(board, id, title = '', max = 3) {
   const fits = about(id, title);
+  const mine = stems(`${id} ${title}`);
+  const texts = new Map(); // finding => its words
+  const holds = new Map(); // word of this task => how many findings hold it
+  let long = 0;
+  for (const f of board.findings.values()) {
+    const words = stems(`${f.name} ${f.text}`);
+    texts.set(f, words);
+    long += words.size;
+    for (const word of mine) if (words.has(word)) holds.set(word, (holds.get(word) ?? 0) + 1);
+  }
+  const usual = long / texts.size;
   const found = [];
   let age = 0;
-  for (const f of board.findings.values()) {
+  for (const [f, words] of texts) {
     age += 1; // newest last
-    if (f.task === id) continue;
-    const score = fits(f);
-    if (score) found.push({ f, score: score + (f.state === 'checked' ? 0.5 : 0), age });
+    if (f.task === id || !fits(f)) continue;
+    let score = 0;
+    for (const [word, n] of holds) if (words.has(word)) score += Math.log(1 + (texts.size - n + 0.5) / (n + 0.5)) * (2.2 / (1 + 1.2 * (0.25 + (0.75 * words.size) / usual)));
+    if (areaOf(id) && f.task && areaOf(f.task) === areaOf(id)) score *= 1.25;
+    if (f.state === 'checked') score *= 1.1;
+    found.push({ f, score, age });
   }
   return found.sort((a, b) => b.score - a.score || b.age - a.age).slice(0, max).map(({ f }) => f);
 }

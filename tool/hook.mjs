@@ -64,7 +64,8 @@ export function hook(open, { app, checkouts = [], input = readInput() }) {
   const looked = log.recall('looked') ?? {};
   let fails = looked.fails ?? 0;
   const since = now - (looked.at ?? 0);
-  if (start || since < 0 || since > (QUIET[fails] ?? QUIET.at(-1))) {
+  // The crew that started this one asks every few seconds, for all of them.
+  if (!process.env.AGENT_BOARD_CREW && (start || since < 0 || since > (QUIET[fails] ?? QUIET.at(-1)))) {
     log.remember('looked', { at: now, fails }); // so another agent doesn't wait for the same thing meanwhile
     try {
       tip = log.fetch(NETWORK); // one trip, whether or not there is news

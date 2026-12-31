@@ -4,7 +4,7 @@ import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, read
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { copyOfTool, crewOf, merge, neverStarted, orders, personMerges, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { chosen } from '../tool/models.mjs';
 import { openLog } from '../tool/git.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
@@ -141,8 +141,24 @@ test('a builder at the commit of someone else is not sent to their branch', () =
   assert.match(told({}), /push to the same branch as before/);
   assert.doesNotMatch(told({ theirs: true }), /same branch as before/);
   assert.match(told({ theirs: true }), /Their branch is not yours/);
-  assert.match(told({}), /open one, or update the one there is/);
+  assert.match(told({}), /the one there is follows your branch/);
   for (const more of [{ theirs: true }, { apart: true }]) assert.match(told(more), /uses pull requests, open a new one\./);
+});
+
+test('a new task is read by taking it, and one that is held already by reading it', () => {
+  const told = (why) => orders({ job: 'build', task: { id: 'web/a' }, why }, { main: 'origin/main' });
+  for (const why of ['starts', 'fixes']) assert.doesNotMatch(told(why), / show /);
+  assert.match(told('goes on with'), / show web\/a\n2\. .* claim web\/a/);
+});
+
+test('work is left to who did that kind of job much quicker, but never a check to the app that made it', () => {
+  const [quick, slow] = [{ ...member('check', 'Codex'), took: { build: [60_000], check: [50_000, 70_000] } }, { ...member('check', 'Grok'), took: { build: [80_000], check: [400_000] } }];
+  const by = (name) => ({ job: 'check', result: { who: worker(name) } });
+  assert.equal(isQuicker(quick, slow, by('Claude')), true);
+  assert.equal(isQuicker(slow, quick, by('Claude')), false);
+  assert.equal(isQuicker(quick, slow, by('Codex')), false);
+  assert.equal(isQuicker(quick, slow, { job: 'build' }), false);
+  assert.equal(isQuicker(quick, member('check', 'Claude'), by('Grok')), false);
 });
 
 test('what each app reads by itself is known, in any folder', () => {
@@ -370,8 +386,8 @@ const AGENT = `
 import { execFileSync as run } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const orders = readFileSync(0, 'utf8');
-const board = (...args) => run('node', [/node (\\S+) show/.exec(orders)[1], ...args], { stdio: 'inherit' });
-const task = /show (\\S+)/.exec(orders)[1];
+const board = (...args) => run('node', [/node (\\S+) (?:show|claim)/.exec(orders)[1], ...args], { stdio: 'inherit' });
+const task = /(?:show|claim) (\\S+)/.exec(orders)[1];
 const mode = process.argv[2];
 if (process.env.CLAUDECODE) throw new Error('thinks it is the one that started it');
 if (mode === 'quits') { console.log('You are out of credits'); process.exit(3); }
@@ -394,7 +410,8 @@ else if (orders.startsWith('Check')) {
   run('git', ['commit', '-qm', 'work']);
   run('git', ['push', '-q', 'origin', 'HEAD']);
   board('done', task, 'did it', '--run', 'test -s work.txt');
-}`;
+}
+if (mode === 'lingers') await new Promise((resolve) => setTimeout(resolve, 60_000)); // an app that is long in saying goodbye`;
 
 async function set(modes) {
   const { dir, clones: [clone] } = await team();
@@ -423,6 +440,19 @@ it('a crew does what is on the board, has it checked by another, and stops', { s
   assert.equal(git(clone, 'status', '--porcelain'), '');
   assert.equal(git(clone, 'branch', '--show-current'), 'main');
   assert.ok(!existsSync(path.join(clone, '.git/agent-board/crew.pid')));
+});
+
+it('an answer counts once it is on the board, however long its app goes on after that', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'lingers' });
+  const from = Date.now();
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--yes'], { env });
+  assert.equal(ran.code, 0, ran.err);
+  assert.equal(ran.out.match(/Bob confirmed/g)?.length, 2);
+  assert.ok(Date.now() - from < 45_000);
+  const other = await set({ ann: 'lingers', bob: 'works' });
+  const more = await exec(other.clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
+  assert.match(more.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
+  assert.ok(Date.now() - from < 60_000);
 });
 
 it('one that keeps stopping is out, with its last words, and another does its task', { skip }, async () => {
@@ -675,7 +705,7 @@ it('a crew does not merge when main holds a board file that cannot be read', { s
 it('the copy of the board is put right again before each agent starts', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'works' });
   // The builder's last act is to change what the next one runs.
-  teach(dir, ["  board('done', task, 'did it', '--run', 'test -s work.txt');", "  board('done', task, 'did it', '--run', 'test -s work.txt');\n  writeFileSync(/node (\\S+) show/.exec(orders)[1], 'throw new Error(\\'changed by an agent\\')');"]);
+  teach(dir, ["  board('done', task, 'did it', '--run', 'test -s work.txt');", "  board('done', task, 'did it', '--run', 'test -s work.txt');\n  writeFileSync(/node (\\S+) claim/.exec(orders)[1], 'throw new Error(\\'changed by an agent\\')');"]);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
   assert.match(ran.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
   assert.doesNotMatch(logs(clone), /changed by an agent/);
@@ -712,7 +742,7 @@ async function arrives(change) {
   const at = "  appendFileSync(dir + '/looks', 'x');";
   assert.ok(body.includes(at), body);
   const push = `execFileSync('git', ['-C', ${JSON.stringify(kim)}, 'push', '-q', 'origin', 'HEAD:main'])`;
-  writeFileSync(gh, body.replace(at, () => `${at}\n  if (existsSync(dir + '/../confirmed')) { appendFileSync(dir + '/../confirmed', 'x'); if (readFileSync(dir + '/../confirmed', 'utf8') === 'xx') ${push}; }`));
+  writeFileSync(gh, body.replace(at, () => `${at}\n  if (existsSync(dir + '/../confirmed')) { appendFileSync(dir + '/../confirmed', 'x'); if (readFileSync(dir + '/../confirmed', 'utf8') === 'x') ${push}; }`));
   const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge'], env);
   let ended = false;
   it.ended.then(() => { ended = true; });
@@ -1042,6 +1072,18 @@ it('a merge has two looks a minute apart, and no other wait once the work is che
   for (const number of ['1', '2']) assert.ok(when('merge', number) - when('look', number) >= 3_800, JSON.stringify(times));
   assert.ok(when('merge', '1') - Number(readFileSync(path.join(bin, 'checked-web-one'), 'utf8')) < 3_800, JSON.stringify(times));
   assert.doesNotMatch(ran.out, /Waiting until/); // it does that itself
+});
+
+it('a builder that says done before its last push is left to push it', { skip }, async () => {
+  const { bin, clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  // Its pull request is there already, at an older commit.
+  const last = "  board('done', task, 'did it', '--run', 'test -s work.txt');";
+  teach(path.dirname(bin), [last, `  writeFileSync('work.txt', 'fixed');\n  run('git', ['commit', '-qam', 'fix']);\n${last}\n  await new Promise((resolve) => setTimeout(resolve, 2_500));\n  run('git', ['push', '-q', 'origin', 'HEAD']);`]);
+  const ran = await exec(clone, quick('web/one', '--merge'), { env });
+  assert.match(ran.out, /Merged pull request 1/);
+  assert.equal(git(path.join(path.dirname(bin), 'remote.git'), 'show', 'web/one:work.txt'), 'fixed');
+  assert.equal(merges().length, 1);
 });
 
 it('work without a pull request goes to another builder before anyone checks it', { skip }, async () => {

@@ -129,10 +129,10 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
   /** That the remote's newest entry was this one, just now. */
   const looked = (tip) => remember('read', { tip, at: Date.now(), from: `${remote} ${ref}` });
   /** The newest entry, when this clone read or wrote it a moment ago. */
-  function justRead() {
+  function justRead(most = JUST_READ) {
     const last = recall('read');
     const age = Date.now() - (last?.at ?? 0);
-    return last?.from === `${remote} ${ref}` && age >= 0 && age < JUST_READ && last.tip === known() ? last.tip : null;
+    return last?.from === `${remote} ${ref}` && age >= 0 && age < most && last.tip === known() ? last.tip : null;
   }
 
   // Only the first parents are the log. A merge commit could keep the old entries as ancestors and still hide them.
@@ -419,6 +419,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     order: (tip) => line(tip).toReversed(),
     append,
     known,
+    justRead,
     remoteTip,
     /** The last entry this clone had read before someone rewrote the shared log, if that has just been noticed. */
     rewritten: () => rewritten,

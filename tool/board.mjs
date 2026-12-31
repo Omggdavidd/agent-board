@@ -522,7 +522,8 @@ function claim(ctx, { task: id }, options) {
   const { sentBack } = taken;
   if (sentBack) say(`Sent back by ${quote(shown(sentBack.who))}, who ${runReport(sentBack)}. Fix all of this before you say done.${theirs(ctx)}\n${block(sentBack.why)}`);
   const wanted = had && label(had) === label(ctx.me) ? '' : asks(board, taken);
-  if (wanted) say(`What it asks for.${theirs(ctx)}\n${wanted}`);
+  const named = !options.title && !(had && label(had) === label(ctx.me)) && taken.title; // what they just typed themselves is no news
+  if (wanted || named) say(`What it asks for.${theirs(ctx)}\n${[named && quote(named), wanted].filter(Boolean).join('\n')}`);
   if (taken.outside) {
     const cover = areaFor(board, id);
     if (cover?.doesFrom) say(`Taken outside ${cover.doesFrom} (${cover.does.map((n) => `"${n}"`).join(', ')}).`);
@@ -770,7 +771,9 @@ function showStatus(ctx, _args, { json, mine, area: only }) {
 }
 
 function showTask(ctx, { task: id }) {
-  const { board } = withAccounts(ctx, current(ctx), ctx.me.agent || ctx.me.unknown ? 0 : 3_000);
+  // A crew read the board right before it started this one, and some apps' sandboxes have no network.
+  const recent = process.env.AGENT_BOARD_CREW ? ctx.log.justRead(60_000) : null;
+  const { board } = withAccounts(ctx, recent ? ctx.log.read(recent) : current(ctx), ctx.me.agent || ctx.me.unknown ? 0 : 3_000);
   const found = board.tasks.get(id);
   const known = board.findings.get(id);
   if (!found && !known) throw new Refused(`${clean(id, 80)} isn't on the board.`);

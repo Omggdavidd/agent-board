@@ -458,6 +458,14 @@ describe('hints', () => {
     assert.deepEqual(related(b.read(), 'x', ''), []);
   });
 
+  it('put a finding with the rare word before those that share only common ones', () => {
+    const b = board();
+    b.claim(alex, 'web/a', { title: 'Page load and session refresh' });
+    b.find('rare', { text: 'the refresh of a session fails after a day' });
+    for (const n of [1, 2, 3, 4, 5]) b.find(`common-${n}`, { text: 'the page has a slow load on phones' });
+    assert.equal(related(b.read(), 'web/a', 'Page load and session refresh')[0].name, 'rare');
+  });
+
   it('see a mistyped area, and leave alone what is most likely meant', () => {
     const b = board();
     for (const id of ['api/a', 'app1/a', 'ab/a', 'alone']) b.claim(alex, id);

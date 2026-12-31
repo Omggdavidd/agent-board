@@ -87,6 +87,8 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 `crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks, but none that [comes after](#a-plan) one whose code isn't on the main branch yet. A checker takes finished work, from another app first. When no checker is free, a builder with nothing to build checks too, never its own work. Each start of an agent is for one thing, so each begins with a clean memory.
 
+**Who gets the last piece.** When two agents are free for one task, and in this run one of them took much longer over that kind of job than the other, it goes to the quicker one. With enough work for both, both work. A check still goes to another app than the one that made the work first. An agent's run ends a few seconds after its answer is on the board, and for a builder also its pull request: some apps go on for ten more seconds to write a summary nobody reads.
+
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
 
 **Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch. A builder that fixes such a result starts from the main branch too, on a new branch, unless the task's folder is already on this computer: there it goes on. Files of that kind that a check left in a checker's folder are moved to `.git/agent-board/crew` before the next one starts there. The same goes for what git runs on a commit or a push, such as `.husky` or `lefthook.yml`, but not for the scripts and packages those run in turn. It goes by the names that the apps' own documentation gives, so an app you add yourself may read files it doesn't know.
@@ -99,7 +101,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 | --- | --- |
 | Claude Code | `auto` mode: the app decides what is safe. The usual commands for merging and force-pushing are refused |
 | Codex | Its sandbox, with its own review of what goes outside it |
-| Grok | `auto` mode, and it may push a branch. The usual commands for merging and force-pushing are refused |
+| Grok | `auto` mode, and it may claim its task, push a branch and open a pull request. The usual commands for merging and force-pushing are refused |
 | Antigravity | A list of commands it may run. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
 | Copilot CLI | Its assisted approval |
 
