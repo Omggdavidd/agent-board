@@ -677,16 +677,18 @@ describe('a big board', () => {
     assert.equal([...board.tasks.values()].filter((task) => task.state === 'done').length, 500);
     const slow = [];
     const time = (name, run, most = 25) => {
+      // GitHub's Windows machines are shared, and several times slower on a bad day.
+      const limit = most * (WINDOWS ? 6 : 1);
       let best = Infinity;
-      for (let i = 0; i < 5; i += 1) {
+      // A computer that is busy with something else is slow for a moment, and slow code is slow each time.
+      for (let i = 0; i < 5 || (best > limit && i < 60); i += 1) {
         const fresh = { ...board }; // nothing kept from the last time
         const start = performance.now();
         run(fresh);
         best = Math.min(best, performance.now() - start);
       }
       t.diagnostic(`${name}: ${best.toFixed(1)} ms`);
-      // GitHub's Windows machines are shared, and several times slower on a bad day.
-      if (best > most * (WINDOWS ? 6 : 1)) slow.push(`${name} took ${best.toFixed(1)} ms`);
+      if (best > limit) slow.push(`${name} took ${best.toFixed(1)} ms`);
     };
     time('links', links);
     time('people', people);

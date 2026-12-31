@@ -116,17 +116,20 @@ function allowed(board, task, { person, only, team }) {
   return starters(board, task.id).every((who) => samePerson(who, person)) && (!task.sentBack || samePerson(task.sentBack.who, person));
 }
 
+/** Whether a crew has tried this often enough. Naming it when a crew starts gives it as many tries again. */
+const spent = (task, again) => task.tries - (again?.get(task.id) ?? 0) >= TRIES;
+
 /**
  * The next thing for this one, or null: { job, task, result, why }. `taken` holds what others here are on, `crew` the
  * names of everyone here: a check that one of them began and left is nobody's.
  */
-export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true, strict = false }) {
+export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true, strict = false, again = null }) {
   const all = views(board, now).filter((task) => !taken.has(task.id) && allowed(board, task, { person, only, team }));
   const oldest = (list, at) => list.sort((a, b) => at(a) - at(b))[0];
   if (member.job === 'build') {
     const held = views(board, now).find((task) => task.state === 'claimed' && same(task.holder, member.me) && !taken.has(task.id) && !member.passed.has(task.id));
     if (held) return { job: 'build', task: held, why: 'goes on with' };
-    const free = all.filter((task) => task.free && !member.passed.has(task.id) && buildsHere(board, task.id, member.me) && task.tries < TRIES && (task.after ?? []).every((id) => landed(board.tasks.get(id))));
+    const free = all.filter((task) => task.free && !member.passed.has(task.id) && buildsHere(board, task.id, member.me) && !spent(task, again) && (task.after ?? []).every((id) => landed(board.tasks.get(id))));
     const back = free.filter((task) => task.sentBack);
     const task = oldest(back.filter((one) => same(one.result?.who, member.me)), (one) => one.sentBack.at) ?? oldest(back, (one) => one.sentBack.at) ?? oldest(free, (one) => one.addedAt);
     if (task) return { job: 'build', task, why: task.sentBack ? 'fixes' : 'starts' };
@@ -387,7 +390,8 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const crew = new Set(members.map((member) => label(member.me)));
   const isHeld = (task) => task.state === 'claimed' && crew.has(label(task.holder));
   const taken = new Set();
-  const scope = { person, only, team: !!options.team, crew, landed: (task) => landed(task), strict: preset === 'careful' };
+  const again = new Map([...(only ?? [])].map((id) => [id, board.tasks.get(id).tries]));
+  const scope = { again, person, only, team: !!options.team, crew, landed: (task) => landed(task), strict: preset === 'careful' };
   const others = only || options.team ? [] : views(board, log.now()).filter((task) => task.sentBack && task.free && samePerson(task.result?.who, person) && !samePerson(task.sentBack.who, person));
   const watches = place(log) && here('gh');
   // Done isn't enough for what comes after it: each task starts from the main branch, and the code has to be there.
@@ -414,7 +418,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
         else if (one.state === 'done' && !landed(one)) wanted.add(one);
       }
     };
-    views(board, log.now()).filter((task) => (task.state === 'open' || task.stale) && task.tries < TRIES && allowed(board, task, scope)).forEach(walk);
+    views(board, log.now()).filter((task) => (task.state === 'open' || task.stale) && !spent(task, again) && allowed(board, task, scope)).forEach(walk);
     if (!wanted.size) return [];
     if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, main.split('/').slice(3).join('/')], { allow: true, ms: 120_000 });
     for (const task of wanted) if (isIn(log, main, task.result.commit) || (watches && merged(pullRequest(place(log), task.result), task.result))) there.add(task.result.id);
@@ -440,7 +444,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
     return { holds: [...found].map((task) => all.get(task.id)), moves };
   };
   /** Work that comes later: after a task that isn't done, or whose code isn't on the main branch yet. */
-  const later = () => views(board, log.now()).filter((task) => task.tries < TRIES && !taken.has(task.id) && allowed(board, task, scope) && ((task.state === 'open' || task.stale) && (task.waits.length || !(task.after ?? []).every((id) => landed(board.tasks.get(id))))));
+  const later = () => views(board, log.now()).filter((task) => !spent(task, again) && !taken.has(task.id) && allowed(board, task, scope) && ((task.state === 'open' || task.stale) && (task.waits.length || !(task.after ?? []).every((id) => landed(board.tasks.get(id))))));
   const asked = (args, key) => {
     const { status, stdout } = gh([...args, '--jq', key]);
     return status === 0 ? clean(stdout, 60) : '';
@@ -457,7 +461,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   firsts();
   const afterwards = later().map((task) => task.id);
   const waiting = views(board, log.now()).filter((task) => isHeld(task) || allowed(board, task, scope));
-  const [toDo, toCheck] = [waiting.filter((task) => (task.free && task.tries < TRIES && !afterwards.includes(task.id)) || isHeld(task)), waiting.filter((task) => task.state === 'to-check' && task.result.commit)];
+  const [toDo, toCheck] = [waiting.filter((task) => (task.free && !spent(task, again) && !afterwards.includes(task.id)) || isHeld(task)), waiting.filter((task) => task.state === 'to-check' && task.result.commit)];
   // Building and checking take two for each task, and what is sent back takes two more.
   if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length)));
   say(`Your crew: ${members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`).join(', ')}.
@@ -468,6 +472,10 @@ They push branches and open pull requests. They are told never to merge.${merges
   for (const note of new Set(members.filter((one) => !one.own).map((one) => one.known.note).filter(Boolean))) say(note);
   // Set in this computer's git settings, which an agent may be able to write too: nobody should start one unseen, or half seen.
   for (const member of members.filter((one) => one.own)) say(`${member.name} is started with a command from your git settings: ${clean(member.own, Infinity)}`);
+  /** What a crew gave up on is a person's to decide: another go, other words, or leaving it. */
+  const worn = () => views(board, log.now()).filter((task) => task.state === 'open' && spent(task, again) && allowed(board, task, scope));
+  const gaveUp = (task) => `${task.id} needs you: ${task.tries} tries, and none that held. Why: ${TOOL} show ${task.id}  To give it another go, name it: ${TOOL} crew --tasks ${task.id}`;
+  for (const task of worn()) say(gaveUp(task));
   if (options['dry-run']) return;
   const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
   /** Whether nothing on GitHub holds this work. One that was merged or closed before it was made doesn't. */
@@ -652,7 +660,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     if (stopping || !missing()) return;
     const why = 'GitHub has no pull request for it. Find out why. If nothing speaks against it, push the branch and open one.';
     const others = members.some((one) => one !== member && one.job === 'build' && one.strikes < STRIKES && !one.passed.has(task.id));
-    if (merges && others && task.state === 'to-check' && task.tries < TRIES && !saidBefore(board, task, why)) {
+    if (merges && others && task.state === 'to-check' && !spent(task, again) && !saidBefore(board, task, why)) {
       member.passed.add(task.id);
       put({ log, me: { ...person, agent: 'Crew' } }, { type: 'reject', task: task.id, of: result.id, why, ran: [] });
       tell(`${task.id} goes back: there is no pull request for it.`);
@@ -709,7 +717,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       const { why, waiting: open, failed } = trouble(pr, task.result);
       checking ||= open;
       if (!why && merges && mergeIt(task, pr)) return; // the others are looked at once GitHub has worked out what this changed
-      if (!why || task.tries >= TRIES) continue;
+      if (!why || spent(task, again)) continue;
       const yours = failed && neverStarted(place(log), failed) ? 'GitHub did not start its checks. That is often a payment or a spending limit, in the billing settings of the account that owns the repository.' : saidBefore(board, task, why) ? `${why} The builder looked, and changed nothing.` : null;
       if (yours) {
         if (!told.has(id + yours)) tell(`Pull request ${pr.number} needs you (${id}): ${yours}`);
@@ -872,6 +880,11 @@ They push branches and open pull requests. They are told never to merge.${merges
             tell(`Looking after the pull requests keeps failing: ${JSON.stringify(clean(error.message, 300))}`);
           }
         }
+        const stuck = worn();
+        for (const task of stuck) if (!told.has(`${task.id} ${task.tries}`)) {
+          told.add(`${task.id} ${task.tries}`);
+          tell(gaveUp(task));
+        }
         const busy = members.some((member) => member.busy);
         const more = started < runs && members.some((member) => member.strikes < STRIKES && pick(board, member, log.now(), { ...scope, taken }));
         idle = busy || more ? 0 : idle + 1;
@@ -882,11 +895,11 @@ They push branches and open pull requests. They are told never to merge.${merges
           for (const id of since.keys()) if (!holds.some((one) => one.id === id)) since.delete(id);
           for (const one of holds) if (one.state !== 'done') {
             if (!since.has(one.id)) since.set(one.id, now);
-            if (!told.has(one.id)) tell(`Nothing to do here until ${one.id} is done: ${STATES[one.state]}.`);
+            if (!told.has(one.id) && !stuck.some((task) => task.id === one.id)) tell(`Nothing to do here until ${one.id} is done: ${STATES[one.state]}.`);
             told.add(one.id);
           }
           // Someone else may still do it, or merge it. What nobody has touched since it could be done, nobody is doing.
-          const goesOn = (one) => (one.state === 'claimed' && !one.stale) || one.checking.length > 0 || (one.state !== 'done' && now - Math.max(since.get(one.id), one.changedAt) < PATIENCE);
+          const goesOn = (one) => (one.state === 'claimed' && !one.stale) || one.checking.length > 0 || (one.state !== 'done' && !stuck.some((task) => task.id === one.id) && now - Math.max(since.get(one.id), one.changedAt) < PATIENCE);
           if (!moves && !holds.some(goesOn)) stop(holds.length ? `what is left waits for ${holds.map((one) => one.id).join(', ')}` : 'there is nothing left to do');
         }
       }

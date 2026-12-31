@@ -980,6 +980,28 @@ for (const [what, make] of [
   assert.match(logs(clone), /git diff .*\.\.\.[0-9a-f]{40}|CLAUDE\.md here: false/);
 });
 
+it('a crew says what it gave up on, stops when all else waits for that, and tries again once a person names it', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  await three(clone);
+  const never = path.join(dir, 'never');
+  writeFileSync(never, '');
+  teach(dir, ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id);\n  else board('confirm'`]);
+  const from = Date.now();
+  const ran = await exec(clone, quick('web/one,web/three'), { env });
+  assert.equal(ran.out.match(/Cleo sent back web\/one/g)?.length, 4, ran.out);
+  assert.match(ran.out, /web\/one needs you: 4 tries, and none that held\. Why: .* show web\/one  To give it another go, name it: .* crew --tasks web\/one/);
+  assert.match(ran.out, /Stopped: what is left waits for web\/one\./);
+  assert.doesNotMatch(ran.out, /nobody is on it/);
+  assert.ok(Date.now() - from < 60_000);
+  const unnamed = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--dry-run'], { env });
+  assert.match(unnamed.out, /web\/one needs you: 4 tries/);
+  assert.doesNotMatch(unnamed.out, /to build \([^)]*web\/one/);
+  rmSync(never);
+  const again = await exec(clone, quick('web/one'), { env });
+  assert.match(again.out, /Ann fixes web\/one[^]*Cleo confirmed web\/one/);
+  assert.doesNotMatch(again.out, /needs you/);
+});
+
 it('a crew gives up on what nobody does, also next to work that is already in, and counts from when it could be done', { skip }, async () => {
   const fast = { ...env, AGENT_BOARD_CREW_LOOK: '50' }; // half an hour is 6 seconds
   const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
