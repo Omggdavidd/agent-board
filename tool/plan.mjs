@@ -38,18 +38,28 @@ const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 /** One word with a slash in it: most likely meant as a task's name. */
 const meant = (heading) => /^\S+\/\S+$/.test(heading);
 
+const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+const bare = (said) => said.replace(/^(`|\*\*)(.*)\1$/, '$2');
+/** A task's name where it doesn't count. One # with a single word is a comment in many languages. */
+function hidden(line, where, left) {
+  const [, marks, said] = HEADING.exec(line) ?? [];
+  if (said && isTaskId(bare(said)) && (marks.length > 1 || bare(said).includes('/'))) left.push(`${bare(said)} (in ${where})`);
+}
+
 /** The page without its comments, line by line, with whether a line is inside a code block. What is code stays as it is. */
-function lines(page, wrong) {
+function lines(page, wrong, left) {
   const out = [];
   let fence = null;
   let comment = null;
   for (const line of page.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (fence?.quoted && !/^\s*>/.test(line)) fence = null; // a quote is over at the first line without its mark
     if (fence) {
       out.push({ line, code: true });
-      const end = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      const end = /^\s*(`{3,}|~{3,})\s*$/.exec(fence.quoted ? line.replace(/^\s*(?:>\s?)+/, '') : line)?.[1];
       if (end && end[0] === fence.mark[0] && end.length >= fence.mark.length) fence = null;
       continue;
     }
+    if (comment) hidden(line, 'a comment', left);
     let rest = line;
     let kept = '';
     while (rest) {
@@ -71,7 +81,7 @@ function lines(page, wrong) {
       }
     }
     const [, ticks, tildes] = FENCE.exec(kept) ?? [];
-    if (ticks ?? tildes) fence = { mark: ticks ?? tildes, line };
+    if (ticks ?? tildes) fence = { mark: ticks ?? tildes, line, quoted: />/.test(kept.slice(0, kept.indexOf(ticks ?? tildes))) };
     if (kept || !line) out.push({ line: kept, code: !!fence });
   }
   if (fence) wrong.push(`A code block never ends, so what follows would be lost in it. It starts with "${clean(fence.line, 60)}".`);
@@ -79,8 +89,6 @@ function lines(page, wrong) {
   return out;
 }
 
-const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
-const bare = (said) => said.replace(/^(`|\*\*)(.*)\1$/, '$2');
 /** The names in a line, whatever stands around them. */
 const namesIn = (line) => line.replace(new RegExp(MARKS), '').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
 
@@ -93,12 +101,12 @@ export function readPlan(page) {
   let part = 'about';
   let above = null; // the last heading that is no task's name
   let first = true;
-  const all = lines(page, wrong);
+  const all = lines(page, wrong, left);
   const known = new Set(all.map(({ line, code }) => (code ? null : HEADING.exec(line))).filter(Boolean).map(([, , said]) => bare(said)).filter(isTaskId));
-  const loose = []; // sentences that begin with "After" and a task's name
+  const loose = []; // lines that begin with "After" and what may be a task's name
   for (const { line, code } of all) {
     const [, marks, said] = HEADING.exec(line) ?? [];
-    if (said && code && bare(said).includes('/') && isTaskId(bare(said))) left.push(`${bare(said)} (in a code block)`);
+    if (code) hidden(line, 'a code block', left);
     // "### After" is a way to write that line too.
     const own = !code && now && said ? /^(done when|after)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
     if (said && !code && !own) {
@@ -126,7 +134,7 @@ export function readPlan(page) {
     }
     let [, name, rest = ''] = own ?? ((!code && PART.exec(line)) || []);
     const [, , what, more] = (!name && !code && BOLD.exec(line)) || [];
-    if (what && (/^done/i.test(what) || namesIn(more).every((one) => known.has(one)))) [name, rest] = [what, more];
+    if (what && (/^done/i.test(what) || namesIn(more).every((one) => known.has(one) || (one.includes('/') && isTaskId(one))))) [name, rest] = [what, more];
     if (!now) {
       if (name && /^done/i.test(name)) wrong.push(`"${clean(above ?? 'The start of the page', 60)}" says when it's done, but it isn't under a task's name, such as: ## web/orders-list`);
       continue;
@@ -138,8 +146,8 @@ export function readPlan(page) {
     }
     if (!code && RULE.test(line)) continue;
     if (!name && !code && part !== 'after') {
-      const [, one] = /^[^\p{L}]*after\s+[`*]*([a-z0-9/-]+)/iu.exec(line) ?? [];
-      if (known.has(one)) loose.push([now, one]);
+      const one = /^[^\p{L}\p{N}]*(?:\p{N}+[.)]\s+)?[^\p{L}\p{N}]*after(?![\p{L}\p{N}])[^\p{L}\p{N}]*([\p{L}\p{N}/._-]+)/iu.exec(line)?.[1].replace(/[._/-]+$/, '');
+      if (one && isTaskId(one)) loose.push({ task: now.task, one });
     }
     // The first line of words is the title. A heading or a table above it is not.
     if (part === 'about' && !name && !code && now.title === undefined && line.trim() && !said && !/^\s*\|/.test(line)) now.title = line.trim();
@@ -158,24 +166,25 @@ export function readPlan(page) {
     const real = names.length === 1 && /^(?:none|nothing)$/i.test(names[0]) ? [] : names;
     for (const one of real) if (!isTaskId(one)) bad(`has "${clean(one, 40)}" after "After:", which is no task's name.`);
     if (real.length > LIMITS.links) bad(`comes after ${real.length} tasks; the most is ${LIMITS.links}.`);
-    for (const [, one] of loose.filter(([its, one]) => its.task === task && one !== task && !real.includes(one))) bad(`has a line that begins with "After ${one}". If it can't start before that, write it as: After: ${one}. If it can, put it in other words.`);
     return { task, title, text: about.join('\n').trim(), doneWhen, after: [...new Set(real)] };
   });
   if (!tasks.length) wrong.push('There is no task in it. Each one starts with a heading that is its name, such as: ## web/orders-list');
-  return { tasks: out, left, wrong };
+  return { tasks: out, left, wrong, loose };
 }
 
 /**
  * The same tasks in the rounds they can be done in: everything in one round can run at the same time. `isThere` says
  * what is on the board already. Refuses a page that names what isn't anywhere, or that goes in a circle.
  */
-export function rounds({ tasks, wrong }, isThere) {
+export function rounds({ tasks, wrong, loose = [] }, isThere) {
   const ids = new Set(tasks.map(({ task }) => task));
   const said = [...wrong];
   for (const { task, after } of tasks) for (const one of after) {
     if (one === task) said.push(`${task} comes after itself.`);
     else if (isTaskId(one) && !ids.has(one) && !isThere(one)) said.push(`${task} comes after ${one}, which is not in the file or on the board.`);
   }
+  // A sentence, or a line that isn't quite an "After:". Nobody may think it counts when it doesn't.
+  for (const { task, one } of loose) if (one !== task && (ids.has(one) || isThere(one)) && !tasks.find((its) => its.task === task).after.includes(one)) said.push(`${task} has a line that begins with "After ${one}". If it can't start before that, write it as: After: ${one}. If it can, put it in other words.`);
   const out = [];
   let rest = tasks.filter(({ task }) => !isThere(task));
   if (rest.length > MOST_TASKS) said.push(`It has ${rest.length} new tasks; the most at once is ${MOST_TASKS}. Plan the first part now, and the rest once that stands.`);

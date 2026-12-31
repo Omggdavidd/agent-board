@@ -81,15 +81,25 @@ describe('a page of work', () => {
     assert.deepEqual(last('Done when: it lists\nAfter:\n- [ ] web/base\n- [x] api/b\n\n### Notes\nKeep it small'), ['it lists', ['web/base', 'api/b']]);
     // A sentence is not a list of tasks, and isn't dropped without a word either.
     assert.deepEqual(last('After the release, look again.\nDone when: it lists'), ['it lists', []]);
-    assert.match(readPlan(`${task('web/base')}## web/list\nList\nAfter web/base is in, wire it up.\nDone when: it lists\n`).wrong.join(), /web\/list has a line that begins with "After web\/base"/);
+    const there = (id) => id === 'api/on.board_1';
+    for (const line of ['After web/base is in, wire it up.', '**After** web/base is in, show it.', '**After** web/base (the frame)', '**After** - web/base first', 'After `web/base`, wire it up', '2. After web/base: wire it up', 'After api/on.board_1 is in, wire it up.']) assert.throws(() => rounds(readPlan(`${task('web/base')}## web/list\nList\n${line}\nDone when: it lists\n`), there), /web\/list has a line that begins with "After (?:web\/base|api\/on\.board_1)"/, line);
+    assert.deepEqual(rounds(readPlan(`${task('web/base')}## web/list\nList\nDone when: it lists\n**After** web/base, api/on.board_1\n`), there)[1][0].after, ['web/base', 'api/on.board_1']);
+    assert.equal(rounds(readPlan(`${task('web/base')}## web/list\nList\nAfter the release, and after src/app changes, look.\nDone when: it lists\n`), there).length, 1);
     assert.deepEqual(last('After web/base is in, wire it up.\nDone when: it lists\nAfter: web/base'), ['it lists', ['web/base']]);
   });
 
   it('keeps every task after a code block in a list, and finds a title below a heading', () => {
-    const steps = (name, mark) => `## ${name}\nDo ${name}\nDone when:\n${mark}\`\`\`sh\n   npm test\n   \`\`\`\n`;
+    const steps = (name, mark) => { const quote = mark.startsWith('>') ? '> ' : ''; return `## ${name}\nDo ${name}\nDone when:\n${mark}\`\`\`sh\n${quote}   npm test\n${quote}   \`\`\`\n`; };
     for (const mark of ['1. ', '- ', '* ', '> - ', '']) {
       const { tasks, left, wrong } = readPlan(steps('web/a', mark) + task('web/b') + steps('web/c', mark) + task('web/d'));
       assert.deepEqual([tasks.map((one) => one.task), left, wrong], [['web/a', 'web/b', 'web/c', 'web/d'], [], []], mark);
+    }
+    assert.deepEqual(readPlan(`${task('web/a')}\`\`\`\n# install\n${task('login')}\`\`\`\n`).left, ['login (in a code block)']);
+    assert.deepEqual(readPlan(`${task('web/a')}<!--\n${task('login')}-->\n`).left, ['login (in a comment)']);
+    // A quote ends its own block, with or without the closing marks.
+    for (const end of ['> ```\n', '']) for (const more of [`## login\nLog in\nDone when: this prints 1:\n\`\`\`js\nprint(1)\n\`\`\`\n`, '']) {
+      const { tasks, wrong } = readPlan(`${task('web/base')}## web/x\nShow x\nDone when: this answers:\n> \`\`\`\n> curl localhost:3000\n${end}After: web/base\n${more}`);
+      assert.deepEqual([tasks.map((one) => one.task), tasks[1].after, wrong], [['web/base', 'web/x', ...(more ? ['login'] : [])], ['web/base'], []]);
     }
     const { tasks: [one], wrong } = readPlan('## web/list\n\n### Goal\nShow orders\n### Files\n- a\nDone when: x\n');
     assert.deepEqual(wrong, []);

@@ -230,7 +230,10 @@ test('what steers agents is found wherever links, names and git settings hide it
     assert.equal(changes(skills, ({ write }) => write('more/b/SKILL.md', 'y')), true, 'a link inside that folder');
     assert.equal(changes(skills, plain), false);
     assert.equal(changes(({ link }) => link('.claude/skills/me', '../..'), plain), true, 'the repository is the skill');
-    assert.equal(changes(({ link }) => link('AGENTS.md', '/somewhere/AGENTS.md'), plain), true, 'a link that can lead anywhere');
+    assert.equal(changes(({ link }) => link('.claude/commands/mine.md', '/somewhere/mine.md'), plain), false, 'a link to a place on a computer');
+    const whole = ({ link, write, run }) => { link('AGENTS.md', path.join(run('rev-parse', '--show-toplevel'), 'docs/rules.md')); write('docs/rules.md', 'x'); };
+    assert.equal(changes(whole, ({ write }) => write('docs/rules.md', 'y')), true, 'a whole path into this folder');
+    assert.equal(changes(whole, plain), false);
     assert.equal(changes(({ link }) => { link('AGENTS.md', 'a.md'); link('a.md', 'b.md'); link('b.md', 'a.md'); }, plain), false, 'a circle ends');
     // A submodule is one entry, and the file is inside it.
     const module = (sha) => ({ run }) => run('update-index', '--add', '--cacheinfo', `160000,${sha.repeat(40)},shared`);
@@ -680,6 +683,26 @@ it('a crew that waits for another person gives them time once their task can be 
   assert.doesNotMatch(it.out, /Stopped/);
   person(dir, 'web/one');
   await it.says(/Nothing to do here until api\/two is done/);
+  const from = Date.now();
+  await it.ended;
+  assert.ok(Date.now() - from > 4_000, it.out);
+  assert.match(it.out, /Stopped: what is left waits for api\/two\./);
+});
+
+it('a crew gives that time again when the work before it was done anew', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  teach(dir, ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', (existsSync('work.txt') ? readFileSync('work.txt', 'utf8') : '') + 'more\\n')"]);
+  await exec(clone, ['add', 'api/two', '--title', 'Two', '--after', 'web/one'], { env });
+  await exec(clone, ['add', 'web/three', '--title', 'Three', '--after', 'api/two'], { env });
+  const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one,web/three'], { AGENT_BOARD_CREW_LOOK: '50' });
+  await it.says(/Waiting until web\/one is on the main branch/);
+  person(dir, 'web/one');
+  await it.says(/Nothing to do here until api\/two is done/);
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  const { tasks } = JSON.parse((await exec(clone, ['status', '--json'], { env })).out);
+  assert.equal((await exec(clone, ['reject', 'web/one', 'It is broken', '--result', tasks.find((task) => task.id === 'web/one').result.id.slice(0, 10)], { env })).code, 0);
+  await it.says(/Cleo confirmed web\/one[^]*Cleo confirmed web\/one/);
+  person(dir, 'web/one');
   const from = Date.now();
   await it.ended;
   assert.ok(Date.now() - from > 4_000, it.out);

@@ -700,6 +700,7 @@ They push branches and open pull requests. They are told never to merge.${merges
         const busy = members.some((member) => member.busy);
         const more = started < runs && members.some((member) => member.strikes < STRIKES && pick(board, member, log.now(), { ...scope, taken }));
         idle = busy || more ? 0 : idle + 1;
+        if (!idle || checking) since.clear(); // what this crew does now can free it anew
         if (idle > 1 && started >= runs) stop(`${runs} starts are used up`);
         else if (idle > 1 && !checking && !options.stay) {
           const [now, { holds, moves }] = [log.now(), holdups()];
@@ -770,6 +771,7 @@ const within = (places, file) => places.some((one) => one === '.' || file === on
 function linked(log, main, test) {
   const { out } = log.git(['ls-tree', '-r', '-z', '--full-tree', main], { allow: true });
   const links = new Map(out.split('\0').map((row) => /^120000 blob ([0-9a-f]+)\t([^]+)$/.exec(row)).filter(Boolean).map(([, blob, file]) => [plain(file), blob]));
+  const top = plain(log.git(['rev-parse', '--show-toplevel'], { allow: true }).out.trim());
   const places = new Set();
   const follow = (link) => {
     const at = [];
@@ -788,9 +790,12 @@ function linked(log, main, test) {
       places.add(here);
       if ((hops += 1) > 40) return;
       const target = plain(log.git(['cat-file', '-p', links.get(here)], { allow: true }).out);
-      if (!target || target.startsWith('/')) return places.add('.'); // it can lead anywhere
       at.pop();
-      parts = [...target.split('/'), ...parts];
+      if (target.startsWith('/')) {
+        if (!within([top], target)) return; // somewhere on a computer, where no pull request changes anything
+        at.length = 0;
+      }
+      parts = [...(target.startsWith('/') ? target.slice(top.length) : target).split('/'), ...parts];
     }
     places.add(at.join('/') || '.');
   };
