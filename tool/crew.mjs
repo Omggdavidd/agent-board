@@ -50,7 +50,8 @@ const APPS = {
   antigravity: {
     name: 'Antigravity',
     bin: 'agy',
-    args: ({ prompt, job, to, model = [] }) => [...model, '-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`), deny: [...refused(job), ...toMain(job, to)].map((command) => `command(${command})`) }, toolPermission: 'request-review' })],
+    // It may also read what the board kept of its own test runs: the board names that file, and asking for it ended a run.
+    args: ({ prompt, job, to, model = [], runs }) => [...model, '-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`).concat(runs ? `read_file(${runs})` : []), deny: [...refused(job), ...toMain(job, to)].map((command) => `command(${command})`) }, toolPermission: 'request-review' })],
     given: true,
     hint: `\nRun one plain command at a time: no pipes, no &&, no variables in front. Only commands that start with one of these are allowed, and any other ends your run: ${PLAIN.join(', ')}.`,
   },
@@ -585,7 +586,7 @@ They push branches and open pull requests. They are told never to merge.${merges
         setTimeout(() => kill(child, 'SIGTERM'), LOOK / 6).unref(); // its command may still be printing
       }, LOOK / 15);
       const shape = { cwd, env, detached: true, stdio: ['pipe', to, to] };
-      const child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}` }), shape);
+      const child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}`, runs: path.join(log.local, 'runs') }), shape);
       const late = setTimeout(() => { kill(child, 'SIGTERM'); setTimeout(() => kill(child, 'SIGKILL'), 5_000).unref(); }, Math.min(RUN, Math.max(MINUTE, end - Date.now())));
       const over = (code) => { clearTimeout(late); clearInterval(early); running.delete(member); noted(); resolve(code); };
       child.once('error', () => over(null));
@@ -1157,6 +1158,10 @@ function folders(log, folder, main, open) {
 }
 
 function lastWords(file) {
-  const lines = clean(readFileSync(file, 'utf8').slice(-4_000), 4_000, true).split('\n').map((line) => line.trim()).filter(Boolean);
-  return JSON.stringify(clean(lines.at(-1) ?? 'nothing at all', 300));
+  return JSON.stringify(clean(said(clean(readFileSync(file, 'utf8').slice(-4_000), 4_000, true)), 300));
+}
+/** The line that says why an app stopped: an error can end in lines with nothing but brackets, or a number. */
+export function said(text) {
+  const lines = text.split('\n').map((line) => line.trim()).filter((line) => /\p{L}{2}/u.test(line));
+  return lines.slice(-6).findLast((line) => /error|denied|refused|limit|credits?\b|quota|expired|sign in|log ?in/i.test(line)) ?? lines.at(-1) ?? 'nothing at all';
 }

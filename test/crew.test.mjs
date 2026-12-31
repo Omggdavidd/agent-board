@@ -4,7 +4,7 @@ import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, read
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { chosen } from '../tool/models.mjs';
 import { openLog } from '../tool/git.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
@@ -149,6 +149,20 @@ test('a new task is read by taking it, and one that is held already by reading i
   const told = (why) => orders({ job: 'build', task: { id: 'web/a' }, why }, { main: 'origin/main' });
   for (const why of ['starts', 'fixes']) assert.doesNotMatch(told(why), / show /);
   assert.match(told('goes on with'), / show web\/a\n2\. .* claim web\/a/);
+});
+
+test('Antigravity may read the output of its own test runs, and no other file outside its folder', () => {
+  const [{ known }] = crewOf({ check: 'antigravity', build: 'claude' }, settings(), () => true).filter((one) => one.app === 'antigravity');
+  const args = known.args({ prompt: 'p', common: '/c', job: 'check', runs: '/c/.git/agent-board/runs' });
+  const { permissions } = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.deepEqual(permissions.allow.filter((rule) => !rule.startsWith('command(')), ['read_file(/c/.git/agent-board/runs)']);
+});
+
+test('the last words of an app are the line that says why it stopped', () => {
+  assert.match(said('Now the tests.\nError: Internal error: {\n  "message": "API error (status 403 Forbidden): I can\'t help with that",\n  "http_status": 403\n}\n'), /^"message".*403 Forbidden/);
+  assert.equal(said('It works.\nYou are out of credits\n'), 'You are out of credits');
+  assert.equal(said('An error was fixed.\na\nbb\ncc\ndd\nee\nff\nAll done here.\n'), 'All done here.');
+  assert.equal(said('{\n}\n'), 'nothing at all');
 });
 
 test('work is left to who did that kind of job much quicker, but never a check to the app that made it', () => {

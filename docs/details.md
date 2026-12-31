@@ -102,7 +102,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 | Claude Code | `auto` mode: the app decides what is safe. The usual commands for merging and force-pushing are refused |
 | Codex | Its sandbox, with its own review of what goes outside it |
 | Grok | `auto` mode, and it may claim its task, push a branch and open a pull request. The usual commands for merging and force-pushing are refused |
-| Antigravity | A list of commands it may run. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
+| Antigravity | A list of commands it may run, and the output of its own test runs, which the board keeps in `.git/agent-board/runs`, to read. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
 | Copilot CLI | Its assisted approval |
 
 All are told never to merge, push to the main branch or force-push, also when [the crew may merge](#who-merges). Claude Code, Grok and Antigravity also refuse the plain ways to push to it. That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
