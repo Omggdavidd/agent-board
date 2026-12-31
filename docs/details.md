@@ -96,6 +96,10 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **Before it starts** it says how long this would take with the crew and with one agent by itself. That is a guess, from what tasks took here or else in our runs. When most of the work goes one after the other, or there is just one task, it says that one agent does as well.
 
+**How many build.** Unless you say so with `--build`, only as many build at the same time as the work has room for, by that same guess. The others check what is finished, and one of them takes over when a builder stops. It looks again as tasks come and go.
+
+**Who is left out.** Grok, unless you name it or there is nobody else to check. In our runs in late December 2026 it often stopped halfway: once its memory was full, xAI's service refused to go on. When it builds next to others, it gets no big task.
+
 An agent's run ends a few seconds after its answer is on the board, and for a builder also its pull request: some apps go on for ten more seconds to write a summary nobody reads.
 
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back, alone or after your own checker, is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
@@ -142,7 +146,7 @@ For anything else it says once why the pull request waits for you. When GitHub r
 
 What the board says about who allowed or checked what isn't proven: an agent that a crew started can't turn merging on, but one that hides that it is an agent can. That's why a crew that merges says first who allowed it. So this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 
-**When one stops halfway,** out of credits for example, its last words are shown and its task goes to another builder at once, who goes on in the same folder. It gets something else after a short rest, and the second time in a row it's out. When there is no other builder, it's started on the same task once more. A dropped connection doesn't count. A build that takes more than a quarter of an hour and three times as long as the others here goes to a quicker one too, once, when that one has nothing else to do.
+**When one stops halfway,** out of credits for example, its last words are shown and its task goes to another builder at once, who goes on in the same folder. It gets something else after a short rest, and the second time in a row it's out. When there is no other builder, it's started on the same task once more. A dropped connection doesn't count. When the company behind an app refuses to go on, that app isn't started on the same work again while someone else can do it. A build that takes more than ten minutes and two and a half times as long as the others here goes to another one too, once, when that one has nothing else to do. For a big task it's a quarter of an hour.
 
 **When you stop it,** its agents stop too, and what they had claimed stays theirs: start the crew again and they go on. If the crew itself is killed, its agents may still be running. The next start tells you which, and waits for you to stop them.
 
@@ -225,7 +229,7 @@ A claim shows up to three findings that share words with the task. That's a gues
 
 ## Notes for the next one
 
-`release` wants what was tried and what comes next. For more than a line, `form <task>` prints a page to fill in, with the branch, the changed and new files and what earlier tries said already there. Hand it in with `release <task> --form notes.md`, or `--form -` from standard input. One that isn't filled in is refused. Handing work back also says so when there are changes or new files nobody else can see yet.
+`release` wants what was tried and what comes next. With `--after <tasks>` it says that the work needs those first, and nobody is given it before they are done. For more than a line, `form <task>` prints a page to fill in, with the branch, the changed and new files and what earlier tries said already there. Hand it in with `release <task> --form notes.md`, or `--form -` from standard input. One that isn't filled in is refused. Handing work back also says so when there are changes or new files nobody else can see yet.
 
 ## Who did what
 

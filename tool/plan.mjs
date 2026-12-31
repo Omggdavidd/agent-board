@@ -26,8 +26,9 @@ export const howTo = (tool, areas = '') => `Turn the work into tasks that severa
      A big one goes to the quickest agent first, and two check it at the same time.
 3. Split it so that nobody waits and nobody collides:
    - One task is one branch and one pull request, for one agent, about ten minutes of its work.
-   - A big task that others come after holds them all up, so split it where its parts meet: write down in both what one
-     part gives the other, with names and shapes, and they can be built at the same time. The last one to land joins them.
+   - A big task that others come after holds them all up, so split it where its parts meet: write down in each what one
+     part gives the other, with names and shapes, and the parts can be built at the same time. What joins them is a task
+     of its own, and comes after all of them: started earlier, it can't be finished, and is handed back.
    - A last task that joins all the others, such as the commands of a tool or the menu of an app, waits for every one of
      them. Turn it round: a small frame that finds its parts by itself, and each task adds its own part in its own file.
      With the way they fit together written down in each task, even the frame can be built at the same time.

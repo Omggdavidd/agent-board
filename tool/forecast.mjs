@@ -6,7 +6,14 @@ export const USUAL = 8;
 /** How much there is in a task, next to most others. */
 export const weight = ({ size }) => ({ small: 0.5, big: 2 })[size] ?? 1;
 /** What a crew adds to each task before the next can start from it: a check, a fix for about every second one, a merge. */
-const AROUND = 5;
+const AROUND = 8;
+/**
+ * What one agent needs of that for tasks that belong together: it knows the rest already, and nothing is handed over. In
+ * our three timed runs of whole projects it took between a third and two thirds.
+ */
+const KNOWS = 0.5;
+/** From how much less time on more builders are worth having. A guess this rough can't tell a smaller gain from none. */
+const WORTH = 0.85;
 
 /** Which tasks each one holds up, at any distance: { id: Set }. */
 export function holdsUp(tasks) {
@@ -32,8 +39,10 @@ export const byWeight = (holds) => (a, b) => (b.size === 'big') - (a.size === 'b
  */
 export function forecast(tasks, builders, usual = USUAL) {
   const takes = (task) => usual * weight(task) * (task.part ?? 1);
-  const alone = tasks.reduce((sum, task) => sum + takes(task), 0);
-  const order = byWeight(holdsUp(tasks));
+  const holds = holdsUp(tasks);
+  const belongs = (task) => holds.get(task.id).size > 0 || (task.after ?? []).some((id) => holds.has(id));
+  const alone = tasks.reduce((sum, task) => sum + takes(task) * (belongs(task) ? KNOWS : 1), 0);
+  const order = byWeight(holds);
   const ids = new Set(tasks.map(({ id }) => id));
   const free = Array(Math.max(1, builders)).fill(0);
   const over = new Map(); // when the next can start from it, and what it waited for itself
@@ -53,4 +62,11 @@ export function forecast(tasks, builders, usual = USUAL) {
   const chain = [];
   for (let id = [...over].sort(([, a], [, b]) => b.at - a.at)[0]?.[0] ?? null; id; id = over.get(id).last) chain.unshift(id);
   return { alone: Math.round(alone), together: Math.round(Math.max(0, ...[...over.values()].map(({ at }) => at))), chain };
+}
+
+/** How many of these builders the work has room for: the fewest that are about as quick as all of them. */
+export function enough(tasks, builders, usual) {
+  const { together: all } = forecast(tasks, builders, usual);
+  for (let n = 1; n < builders; n += 1) if (forecast(tasks, n, usual).together * WORTH <= all) return n;
+  return builders;
 }

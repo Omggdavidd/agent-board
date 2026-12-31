@@ -164,6 +164,24 @@ describe('a task that comes after another', () => {
     assert.deepEqual(replay(log).tasks.get('y').after, ['web/base']);
   });
 
+  it('can be found out by whoever hands it back, and still never makes a circle', () => {
+    const b = set();
+    for (const id of ['web/shape', 'web/menu']) b.act(alex, 'add', id);
+    const back = { tried: 'looked', next: 'go on' };
+    b.act(sam, 'claim', 'web/menu');
+    b.refuse(/no task called web\/gone/, sam, 'release', 'web/menu', { ...back, after: ['web/gone'] });
+    b.refuse(/can't come after itself/, sam, 'release', 'web/menu', { ...back, after: ['web/menu'] });
+    b.act(sam, 'release', 'web/menu', { ...back, after: ['web/list', 'web/shape'] });
+    assert.deepEqual(b.read().tasks.get('web/menu').after, ['web/list', 'web/shape']);
+    b.refuse(/web\/menu comes after web\/list/, sam, 'claim', 'web/menu');
+    b.act(sam, 'claim', 'web/base');
+    b.refuse(/web\/menu already comes after web\/base/, sam, 'release', 'web/base', { ...back, after: ['web/menu'] });
+    // Two such entries can be written at the same time. Then the second one is left out.
+    const log = [...b.log, { id: 'x', raw: { v: 1, type: 'release', who: sam, at: b.now() + 1, task: 'web/base', ...back, after: ['web/menu', 'web/shape'] } }];
+    assert.deepEqual(replay(log).tasks.get('web/base').after, ['web/shape']);
+    assert.equal(replay(log).tasks.get('web/base').state, 'open');
+  });
+
   it('tells who builds on it when it is sent back later, and leaves their claim alone', () => {
     const b = set();
     for (const [who, ...rest] of [[alex, 'claim', 'web/base'], [alex, 'done', 'web/base', DONE], [sam, 'confirm', 'web/base', { checked: 'c' }], [sam, 'claim', 'web/list'], [{ person: 'Kim' }, 'reject', 'web/base', { why: 'broken' }]]) b.act(who, ...rest);

@@ -15,7 +15,7 @@ import { doubts, online, place, pushers, shareable, withLogins } from './github.
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { holdsUp } from './forecast.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
@@ -36,7 +36,7 @@ Working on something
                                     claim your own unchecked result to take it back, without a failed try
   note <task> "what you did"        keeps it yours. Add --tried "…" and --next "…" for whoever comes after you
   stuck <task> "what you need"      asks for help, and keeps it yours
-  release <task> --tried "…" --next "…"
+  release <task> --tried "…" --next "…" [--after <tasks>]   --after when it needs another task's code first
   form <task>                       a longer note to fill in, with what git and earlier tries know already.
                                     Then: note <task> --form <file>, or release <task> --form <file>
   done <task> "what changed" --run "npm test"
@@ -157,7 +157,7 @@ const COMMANDS = {
   claim: { args: ['task'], options: { title: text, take: flag, anyway: flag }, run: claim },
   note: { args: ['task', 'text?'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('note', { where: true }) },
   stuck: { args: ['task', 'text'], run: simple('stuck') },
-  release: { args: ['task'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('release', { where: true }) },
+  release: { args: ['task'], options: { used: text, tried: text, next: text, after: text, where: text, form: text }, run: simple('release', { where: true }) },
   done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
   form: { args: ['task'], run: form },
   check: { args: ['task'], options: { run: { type: 'string', multiple: true }, env: { type: 'string', multiple: true }, here: flag }, run: check },
@@ -326,10 +326,10 @@ function here(log) {
 
 function simple(type, { where = false } = {}) {
   return (ctx, args, options) => {
-    const { result, form: page, ...rest } = options;
+    const { result, form: page, after, ...rest } = options;
     if (result !== undefined && !/^[0-9a-f]{7,64}$/.test(result)) throw new Refused(`--result takes the id that this gives: show ${args.task}`);
     const said = { ...args, ...rest };
-    const entry = { type, ...(page === undefined ? {} : filled(page, { given: said, keep: type === 'release' ? ['tried', 'next'] : [] })), ...said, ...(result ? { of: result } : {}), task: task(args.task) };
+    const entry = { type, ...(page === undefined ? {} : filled(page, { given: said, keep: type === 'release' ? ['tried', 'next'] : [] })), ...said, ...(result ? { of: result } : {}), ...(after === undefined ? {} : { after: named(after, 'after') }), task: task(args.task) };
     if (type === 'note' && !entry.text) throw new Refused(page === undefined ? 'Say what happened: note <task> "<what you did and found>". For a long one, get a page to fill in: form <task>' : 'Fill in "What happened" too: every note needs it.');
     // Someone who names where the work is has looked for themselves, and is spared this one.
     const folder = type === 'release' && !rest.where ? inFolder(ctx.log) : null;
@@ -515,7 +515,7 @@ function alsoSaid(task, type) {
 const AFTER = {
   note: (id, board) => `Noted. ${id} stays yours; write again within ${board.config.staleMinutes} minutes.`,
   stuck: (id, board) => `The board shows ${id} needs help. It stays yours; write again within ${board.config.staleMinutes} minutes.`,
-  release: (id) => `${id} is open again, with your notes.`,
+  release: (id, board) => { const waits = waitsFor(board, board.tasks.get(id)); return `${id} is open again, with your notes${waits.length ? `, once ${waits.join(', ')} ${waits.length === 1 ? 'is' : 'are'} done` : ''}.`; },
   confirm: (id) => `${id} is done.`,
   reject: (id) => `${id} is open again, with your reason.`,
   say: (id) => `Written on ${id}.`,

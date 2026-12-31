@@ -267,7 +267,7 @@ export function change(event, { bare = false, board = null, me = null } = {}) {
     case 'note': return `${who} on ${task}: ${quote(event.text)}`;
     case 'stuck': return `${who} is stuck on ${task}: ${quote(event.text)}`;
     case 'say': return `${who} wrote on ${task}: ${quote(event.text, whole)}`;
-    case 'release': return `${who} handed back ${task}. Next: ${quote(event.next)}`;
+    case 'release': return `${who} handed back ${task}${event.after?.length ? `, to go on after ${bare ? event.after.slice(0, 8).join(', ') : few(event.after)}` : ''}. Next: ${quote(event.next)}`;
     case 'done': {
       const checks = board?.config?.check === 'off' ? [] : (areaFor(board, event.task)?.checks ?? []);
       return `${who} finished ${task}${checks.length ? ` (usually checked by ${quotedNames(checks, bare)})` : ''}: ${quote(event.text)}`;

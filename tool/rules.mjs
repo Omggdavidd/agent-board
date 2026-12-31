@@ -222,7 +222,7 @@ export function readEvent(raw) {
   if (finding) Object.assign(event, { name: raw.name, state: raw.state, ...(isKind(raw.kind) ? { kind: raw.kind } : {}) });
   // A bad list is left out and the entry still counts. Older copies don't know these lists, and every copy has to give a
   // task the same state.
-  for (const key of finding ? ['from', 'leads'] : raw.type === 'done' ? ['built'] : raw.type === 'add' ? ['after'] : []) {
+  for (const key of finding ? ['from', 'leads'] : raw.type === 'done' ? ['built'] : ['add', 'release'].includes(raw.type) ? ['after'] : []) {
     const links = readLinks(raw[key]);
     if (links) event[key] = links;
   }
@@ -331,6 +331,14 @@ function mayCheck(task, { who, of }, config, act, deciding) {
 }
 
 export const STATES = { open: 'nobody is on it', claimed: 'being worked on', 'to-check': 'waiting for a check', done: 'done' };
+/** Whether a task is this one, or comes after it at any distance. */
+function leadsTo(board, from, id, seen = new Set()) {
+  if (from === id) return true;
+  if (seen.has(from)) return false;
+  seen.add(from);
+  return (board.tasks.get(from)?.after ?? []).some((name) => leadsTo(board, name, id, seen));
+}
+
 /** The tasks this one comes after that aren't done yet. */
 export const waitsFor = (board, task) => (task.after ?? []).filter((name) => board.tasks.has(name) && board.tasks.get(name).state !== 'done');
 
@@ -440,12 +448,19 @@ const RULES = {
     need(event, 'text', 'Say something: say <task> "<message>".');
     task.talk.push({ who: event.who, at: event.at, text: event.text });
   },
-  release(task, event, config) {
+  release(task, event, config, _fresh, board) {
     mustHold(task, event.who, 'hand back');
+    for (const name of board.deciding ? event.after ?? [] : []) {
+      if (!board.tasks.has(name)) throw new Refused(name === task.id ? `${name} can't come after itself.` : `There is no task called ${name} on the board for ${task.id} to come after. Add that one first.`);
+      if (leadsTo(board, name, task.id)) throw new Refused(name === task.id ? `${name} can't come after itself.` : `${name} already comes after ${task.id}, so neither could ever start. Do this one without it, or say in --next what has to change.`);
+    }
     need(event, 'tried', 'Say what you tried and what happened, failures too: --tried "…". Write "nothing yet" if you never started.');
     need(event, 'next', 'Say what you would try next: --next "…".');
     task.notes.push(pick(event));
     letGo(task, event.at, config);
+    // Again only what makes no circle, as two of these can be written at the same time.
+    const more = (event.after ?? []).filter((name) => board.tasks.has(name) && !leadsTo(board, name, task.id));
+    if (more.length) task.after = [...new Set([...(task.after ?? []), ...more])];
     task.tries += 1;
     task.state = 'open';
   },
