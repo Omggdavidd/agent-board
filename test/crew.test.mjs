@@ -585,6 +585,42 @@ it('when the company behind an app refuses to go on, that one is not sent there 
   assert.equal(ran.out.match(/Ann (?:starts|goes on with) web\/one/g).length, 1, ran.out);
 });
 
+it('an app that kept its session is asked once to go on in it, before its work goes to another', { skip }, async () => {
+  const { dir, clone } = await set({ bob: 'works' });
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  // Refused halfway, like Grok. Taken up again it goes on with web/one, and is refused once more on web/two.
+  writeFileSync(path.join(bin, 'grok'), `#!${process.execPath}
+const { execFileSync: run } = require('node:child_process');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const after = (flag) => args[args.indexOf(flag) + 1];
+if (!args.includes('-p')) process.exit(0);
+const no = () => { console.log("Error: permission-denied: I'm sorry, I can't help with that request."); process.exit(1); };
+const file = (id) => ${JSON.stringify(dir)} + '/' + id;
+if (args.includes('-s')) {
+  writeFileSync(file(after('-s')), after('-p'));
+  const [, board, task] = /node (\\S+) claim (\\S+)/.exec(after('-p'));
+  run('node', [board, 'claim', task], { stdio: 'inherit' });
+  no();
+}
+const [, board, task] = /node (\\S+) claim (\\S+)/.exec(readFileSync(file(after('-r')), 'utf8'));
+if (task === 'web/two') no();
+run('git', ['switch', '-C', task]);
+writeFileSync('work.txt', 'x');
+run('git', ['add', '.']);
+run('git', ['commit', '-qm', 'work']);
+run('git', ['push', '-q', 'origin', 'HEAD']);
+run('node', [board, 'done', task, 'did it', '--run', 'test -s work.txt'], { stdio: 'inherit' });
+`);
+  chmodSync(path.join(bin, 'grok'), 0o755);
+  const ran = await exec(clone, ['crew', '--build', 'grok', '--check', 'bob', '--yes'], { env: { ...env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.match(ran.out, /Grok's own service refused to go on with web\/one\. The same session is taken up again, once\./);
+  assert.match(ran.out, /Grok finished web\/one/);
+  assert.equal(ran.out.match(/taken up again/g).length, ran.out.match(/Grok (?:starts|goes on with) web/g).length, ran.out);
+  assert.match(ran.out, /Grok's own service refused to go on, so web\/two is left/);
+});
+
 it('a task that every service refuses holds nothing else up, and a person hears of it', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
   teach(dir, ["if (mode === 'hangs')", "if (task === 'web/one' && !orders.startsWith('Check')) { console.log(\"I'm sorry, I can't help with that request.\"); process.exit(1); }\nif (mode === 'hangs')"]);

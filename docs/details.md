@@ -100,7 +100,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **How many build.** Everyone who builds gets a task as long as there is one that can start, and nobody is started without one. When there is a lot of separate work, such as a list of bugs, and you didn't say who builds, builders get a second session, up to one for every two cores your computer has. Several sessions don't use more of your subscriptions for each task, but they reach a limit sooner.
 
-**Who is left out.** Grok, unless you name it or there is nobody else to check. In our runs in late December 2026 it often stopped halfway: once its memory was full, xAI's service refused to go on. When it builds next to others, it gets something big only once they can't do it.
+**Who is left out.** Grok, unless you name it or there is nobody else to check. In our runs in late December 2026 it often stopped halfway: once its memory was full, xAI's service refused to go on. The crew now takes that session up again, once, which worked both times we tried it by hand. When it builds next to others, it gets something big only once they can't do it.
 
 An agent's run ends a few seconds after its answer is on the board, and for a builder also its pull request: some apps go on for ten more seconds to write a summary nobody reads.
 

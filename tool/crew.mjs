@@ -1,7 +1,7 @@
 // Several agents on one repository, started and kept going from here. An agent is only started when the board has work
 // for it, and gets that one thing to do, so waiting costs nothing. Pull requests are watched here too, without an agent.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
@@ -52,13 +52,13 @@ const exactly = (command) => [`[${command[0]}]${command.slice(1)}`, `${command} 
  * list of commands. None is started with its permission checks off. The person can give another command line instead.
  * `usual` is how many minutes a task, a check or a fix took in our own runs on 31 December 2026, until this computer has its own.
  * `named` means that it only joins when a person names it, and `small` that it gets no big task. That is Grok today: once
- * its memory is full and it has summed up, xAI's service refused its next request each time in late December 2026, which
- * ends the run. It also took more than twice as long as the others here.
+ * its memory is full and it has summed up, xAI's service often refuses its next request (late December 2026), which ends
+ * the run. `resumes` means that the same session can go on after that, which is tried once. It also took more than twice as long as the others here.
  */
 const APPS = {
   claude: { name: 'Claude', bin: 'claude', args: ({ job, to, model = [] }) => ['-p', ...model, '--permission-mode', 'auto', '--disallowedTools', ...[...refused(job), ...toMain(job, to)].map((command) => `Bash(${command}:*)`)], hint: '\nWrite files with your Write or Edit tool, not from a shell command: a long command can be refused.', usual: { build: 8, check: 2, fix: 8 }, helpers: true },
   codex: { name: 'Codex', bin: 'codex', args: ({ common, model = [] }) => ['exec', ...model, '--approve-for-me', '--add-dir', common, '-'], hint: `\nYour sandbox has no network and can't write this folder's git data. So ask at the first try to run these outside it: every board command except show, and git add, commit, switch and push, and gh. Put git add, commit and push in one command. Give a board command 30 seconds before you ask for its output.`, usual: { build: 5, check: 1, fix: 3 }, helpers: true },
-  grok: { name: 'Grok', bin: 'grok', args: ({ prompt, job, to, model = [], claim }) => [...model, '--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)', '--allow', 'Bash(gh pr create:*)', ...(claim ? ['--allow', `Bash(${claim}:*)`] : [])] : []), ...[...refused(job).map((command) => `${command}:*`), ...toMain(job, to).flatMap(exactly)].flatMap((rule) => ['--deny', `Bash(${rule})`]), '-p', prompt], given: true, usual: { build: 14, check: 20, fix: 11 }, named: true, small: true }, // its auto mode alone also refuses to push a branch, or to open a pull request for it
+  grok: { name: 'Grok', bin: 'grok', resumes: true, args: ({ prompt, job, to, model = [], claim, session, again }) => [...model, again ? '-r' : '-s', session, '--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)', '--allow', 'Bash(gh pr create:*)', ...(claim ? ['--allow', `Bash(${claim}:*)`] : [])] : []), ...[...refused(job).map((command) => `${command}:*`), ...toMain(job, to).flatMap(exactly)].flatMap((rule) => ['--deny', `Bash(${rule})`]), '-p', prompt], given: true, usual: { build: 14, check: 20, fix: 11 }, named: true, small: true }, // its auto mode alone also refuses to push a branch, or to open a pull request for it
   antigravity: {
     name: 'Antigravity',
     bin: 'agy',
@@ -338,6 +338,8 @@ export function ready(pr, task, { main, person, ours = true, seen = () => false,
 }
 
 /** What an app says when the company behind it won't answer a request. */
+/** To an app that kept its session when its service refused one request. The same session went on each time in our own tries. */
+const GO_ON = 'Your last request failed on the way, and nothing of yours is lost. Go on with the same task from where you were, under the same orders as before, to the end.';
 const REFUSAL = /\b(?:can(?:'|\u2019)t|cannot|can not) (?:help|assist) (?:you )?with (?:that|this) request|violat\w+ (?:our|the) usage polic/i;
 const PASSING = /was modified|try the merge again|try again|timed? ?out|timeout|connect|EOF|HTTP 5\d\d|no reason/i;
 const METHODS = { MERGE: '--merge', SQUASH: '--squash', REBASE: '--rebase' };
@@ -721,7 +723,9 @@ They push branches and open pull requests. They are told never to merge.${merges
       const pr = pullRequest(place(log), made);
       return pr?.state === 'OPEN' && !!made.commit && pr.headRefOid === made.commit;
     };
+    const session = randomUUID();
     const ended = await new Promise((resolve) => {
+      let child;
       // An app can take ten more seconds to say goodbye, and nothing goes on before it ended: what it left running could
       // change what the next one works with.
       const early = setInterval(() => {
@@ -735,16 +739,24 @@ They push branches and open pull requests. They are told never to merge.${merges
         setTimeout(() => stopOne(child), LOOK / 6).unref(); // its command may still be printing
       }, LOOK / 15);
       const shape = { cwd, env, detached: true, stdio: ['pipe', to, to] };
-      const child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}`, runs: path.join(log.local, 'runs') }), shape);
       const late = setTimeout(() => stopOne(child), Math.min(RUN, Math.max(MINUTE, end - Date.now())));
       const over = (code) => { clearTimeout(late); clearInterval(early); running.delete(member); noted(); resolve(code); };
-      child.once('error', () => over(null));
-      child.once('close', (code) => gone(child).then(() => over(code))); // and what it left running, which could still write here
-      running.set(member, child);
-      jobs.get(member).child = child;
-      if (child.pid) noted();
-      child.stdin.on('error', () => {});
-      child.stdin.end(!member.own && member.known.given ? '' : prompt);
+      const begin = (again) => {
+        const said = again ? GO_ON : prompt;
+        child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt: said, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}`, runs: path.join(log.local, 'runs'), session, again }), shape);
+        child.once('error', () => over(null));
+        child.once('close', (code) => gone(child).then(() => { // and what it left running, which could still write here
+          if (again || !member.known?.resumes || stopping || jobs.get(member).moved || !REFUSAL.test(lastWords(file))) return over(code);
+          tell(`${member.name}'s own service refused to go on with ${task.id}. The same session is taken up again, once.`);
+          begin(true);
+        }));
+        running.set(member, child);
+        jobs.get(member).child = child;
+        if (child.pid) noted();
+        child.stdin.on('error', () => {});
+        child.stdin.end(!member.own && member.known.given ? '' : said);
+      };
+      begin(false);
     });
     closeSync(to);
     if (!look()) return { answered: false, offline: true };
