@@ -36,7 +36,7 @@ const refused = (job) => (job === 'check' ? [...NEVER, 'git push', 'git commit']
 const toMain = (job, { remote = 'origin', branch = 'main' } = {}) => (job === 'check' ? [] : [`git push ${remote} ${branch}`, `git push ${remote} HEAD:${branch}`, `git push -u ${remote} ${branch}`]);
 
 /** Grok goes letter by letter, so a rule for main would refuse main-fix too. One with a wildcard has to fit the whole command. */
-const exactly = (command) => [`${command.slice(0, -1)}[${command.at(-1)}]`, `${command} *`];
+const exactly = (command) => [`[${command[0]}]${command.slice(1)}`, `${command} *`];
 
 /**
  * How each app runs one job by itself. Each keeps its own safety: a mode in which the app decides what is safe, or a
@@ -307,10 +307,17 @@ function alone(log) {
       if (again || lives(last)) throw new Refused(`A crew is already running here${last ? ` (process ${last.pid})` : ''}. Stop that one first, with Ctrl-C.`);
       const left = (last?.agents ?? []).filter(lives);
       if (left.length) throw new Refused(`The last crew was cut off, and ${left.length === 1 ? 'an agent of it is' : `${left.length} agents of it are`} still working. Wait for that to end, or stop it: kill ${left.map((one) => `-- -${one.pid}`).join(' ')}`);
-      // Another crew may have taken it over since that look: only the one that was read goes away.
-      try { renameSync(file, own); } catch { continue; }
-      if (readFileSync(own, 'utf8') !== was) try { linkSync(own, file); } catch { /* there is a newer one already */ }
-      rmSync(own, { force: true });
+      // One at a time takes away what a dead crew left, and only what it read: another may have begun since that look.
+      const turn = `${file}-turn`;
+      try { writeFileSync(turn, '', { flag: 'wx' }); } catch (late) {
+        if (late.code !== 'EEXIST') throw late;
+        throw new Refused(`Another crew is starting here right now. If none is, remove this file and try again: ${turn}`);
+      }
+      try {
+        if (existsSync(file) && readFileSync(file, 'utf8') === was) rmSync(file);
+      } finally {
+        rmSync(turn, { force: true });
+      }
     }
   }
 }
@@ -602,13 +609,15 @@ They push branches and open pull requests. They are told never to merge.${merges
       return false;
     }
     const has = (dir) => !!log.git(['ls-tree', '--full-tree', '--name-only', main, dir], { allow: true }).out.trim();
-    let { go, waiting: later, why } = ready(pr, task, { main: branch, person, ours: crew.has(label(task.result.who)), seen: seen.has(task.result.id), workflows: has('.github/workflows'), now: log.now() });
+    const judge = () => ready(pr, task, { main: branch, person, ours: crew.has(label(task.result.who)), seen: seen.has(task.result.id), workflows: has('.github/workflows'), now: log.now() });
+    let { go, waiting: later, why } = judge();
     if (go) {
       // By what main says now, also about who merges here. When that can't be fetched, a later look decides.
       if (main.startsWith('refs/remotes/') && !log.git(['fetch', '--quiet', log.remote, branch], { allow: true, ms: 120_000 }).ok) [go, later] = [false, true];
       else if (personMerges(log, main)) return false;
+      else ({ go, waiting: later, why } = judge()); // main can have got its first checks just now
       // A change to its own checks, or to what agents are told, could make anything look ready.
-      else if (steers(log, main, task.result.commit, { merging: true })) [go, why] = [false, 'It changes what steers agents or its own checks, or git can\'t tell.'];
+      if (go && steers(log, main, task.result.commit, { merging: true })) [go, why] = [false, 'It changes what steers agents or its own checks, or git can\'t tell.'];
     }
     // A job that waits for another one isn't listed until that ended. So what's green has to be the same a minute later.
     const count = pr.statusCheckRollup?.length ?? 0;
@@ -836,7 +845,7 @@ const plain = (file) => file.normalize('NFKC').replace(/\p{Default_Ignorable_Cod
 
 const within = (places, file) => places.some((one) => one === '.' || file === one || file.startsWith(`${one}/`));
 
-/** Every place on the main branch that a file which steers agents leads to through links: a change there is a change to it. */
+/** Every place that a file which steers agents leads to through links, on the main branch or in another commit: a change there is a change to it. */
 function linked(log, main, test) {
   const { out } = log.git(['ls-tree', '-r', '-z', '--full-tree', main], { allow: true });
   const links = new Map(out.split('\0').map((row) => /^120000 blob ([0-9a-f]+)\t([^]+)$/.exec(row)).filter(Boolean).map(([, blob, file]) => [plain(file), blob]));
@@ -947,10 +956,13 @@ function forTask(log, dir, main, commit) {
  * A file that a check left behind can steer the next agent there, also one git doesn't list as new. Such files are moved
  * to the crew's own folder, not deleted. Gives whether that worked.
  */
-function swept(log, dir) {
+function swept(log, dir, commit) {
   const { ok, out } = log.git(['-C', dir, 'ls-files', '--others', '--exclude=node_modules', '-z'], { allow: true, ms: 120_000 });
   if (!ok) return false;
-  const left = out.split('\0').filter((file) => file && STEERS.test(plain(file)));
+  const files = out.split('\0').filter(Boolean);
+  // AGENTS.md can be a link to a file with any name.
+  const places = files.length ? linked(log, commit, (file) => STEERS.test(file)) : [];
+  const left = files.filter((file) => STEERS.test(plain(file)) || within(places, plain(file)));
   const to = path.join(log.local, 'crew', `left-${path.basename(dir)}-${Date.now()}`);
   try {
     for (const file of left) {
@@ -972,7 +984,7 @@ function atCommit(log, base, commit) {
       addFolder(log, dir, commit);
       return { dir };
     }
-    if (!isOurs(log, realpathSync(dir)) || log.git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).out.trim() || !swept(log, dir)) continue;
+    if (!isOurs(log, realpathSync(dir)) || log.git(['-C', dir, 'status', '--porcelain', '--untracked-files=no']).out.trim() || !swept(log, dir, commit)) continue;
     // Files a check left there can be in the way of the next commit.
     if (log.git(['-C', dir, 'switch', '--quiet', '--detach', commit], { allow: true, ms: 300_000 }).ok) return { dir };
   }
