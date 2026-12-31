@@ -673,13 +673,15 @@ async function planWork(ctx, { file }, { yes }) {
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
   const most = Math.max(0, ...parts.map((round) => round.length));
+  const isUndone = (id) => board.tasks.has(id) && board.tasks.get(id).state !== 'done';
   if (there.length) say(`Already on the board, and left as they are there: ${there.map(({ task: id }) => id).join(', ')}\n`);
   if (read.left.length) say(`Headings that aren't a task's name, so not read as one: ${read.left.map((one) => quote(one)).join(', ')}\n`);
   if (!count) return say('There is nothing new in it.');
   say(`${count} ${count === 1 ? 'task' : 'tasks'}. ${most === 1 ? 'They go one after the other' : `Up to ${most} agents can work at the same time`}.`);
   for (const [i, round] of parts.entries()) {
-    say(`\n${i ? `Round ${i + 1}, after those` : 'Round 1, can start right away'}`);
-    for (const one of round) say(`  ${one.task}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.join(', ')}` : ''}`);
+    // What is on the board already and isn't done holds these up too.
+    say(`\n${i ? `Round ${i + 1}, after those` : round.some((one) => !one.after.some(isUndone)) ? 'Round 1, can start right away' : 'Round 1, once what they come after is done'}`);
+    for (const one of round) say(`  ${one.task}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.map((id) => (isUndone(id) ? `${id} (on the board, not done yet)` : id)).join(', ')}` : ''}`);
   }
   const near = parts.flat().flatMap(({ task: id, title }) => alike(board, id, title).filter((t) => !there.some((one) => one.task === t.id)).map((t) => `${id} looks close to "${t.id}", which is on the board.`));
   if (near.length) say(`\n${near.join('\n')}`);

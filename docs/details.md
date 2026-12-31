@@ -77,10 +77,11 @@ After: web/base, api/orders
 
 - **What makes a good task.** One branch and one pull request, about an hour of an agent's work or less, and files that no other task touches at the same time. What several need, such as the frame of an app or a schema, is a small task of its own that comes first.
 - **Done when** is what the one who checks it goes by. It should be something to run or to look at.
-- **After** names what it can't start without. Until that is done and checked, nobody is offered the task, and `claim` refuses it unless someone adds `--anyway`. A crew also waits until that code is on your main branch, because each task starts from there. It recognises a squash merge too. If the earlier task is sent back later, whoever works on the next one is told, and keeps it.
+- **After** names what it can't start without. Until that is done and checked, nobody is offered the task, and `claim` refuses it unless someone adds `--anyway`. A crew also waits until that code is on your main branch, because each task starts from there. It recognises a squash merge too, unless main changed the same lines since: then it says so, and you start it again with `--merged web/base`. That counts for the result there is now, not for a later one. When nobody is doing the task everything waits for, the crew names it, and stops half an hour after that task could first be done. If the earlier task is sent back later, whoever works on the next one is told, and keeps it.
+- **When something is off.** A heading that looks like a task but has no proper name, two "Done when" lines in one task, a sentence such as "After web/base is in, …" that isn't an `After:` line, or a code block that never ends: `plan` says so and writes nothing. A task's name inside a code block is an example, and is listed as one.
 - **Changing it.** Add tasks to the page and run it again: those already on the board are left as they are. A task on the board can't be changed or taken off, so say what's different with `say`, or finish it with a word on why it isn't needed.
 
-At most 60 tasks at a time. Someone with an older copy of the board sees the tasks and not what they come after, and their copy lets them claim one early. Everyone's copy agrees on who has it, as always.
+At most 60 new tasks at a time. Someone with an older copy of the board sees the tasks and not what they come after, and their copy lets them claim one early. Everyone's copy agrees on who has it, as always.
 
 ## A crew
 
@@ -117,10 +118,10 @@ The agents are still told never to merge. The crew program does it, with your `g
 - The pull request is at exactly the commit that was checked, goes into the main branch, and isn't a draft.
 - Every check on GitHub is over, and passed or was skipped, at two looks a minute apart. If the repository has workflows and none of them ran, it doesn't merge.
 - GitHub's own rules are met, such as an approval. It never goes past them.
-- Nobody on the team asked for changes, or left a review with only comments.
-- It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, and nothing in `.github`, where its own checks are.
+- Nobody's last review on the team asks for changes, or has only comments. An approval after that clears it, and asking them to look again doesn't.
+- It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, and nothing in `.github`, where its own checks are. Links count too, with everything they lead to on main, and so does a file that got such a name on main meanwhile. A file that `AGENTS.md` only mentions doesn't.
 
-For anything else it says once why the pull request waits for you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
+For anything else it says once why the pull request waits for you. When GitHub refuses because another merge came first, it tries again, and any other refusal it tells you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
 
 What the board says about who checked what isn't proven, so this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 

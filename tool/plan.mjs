@@ -30,8 +30,10 @@ export const howTo = (tool, areas = '') => `Turn the work into tasks that severa
    Show that list to the person you work for. Change the file until they say yes. Then: ${tool} plan plan.md --yes
 ${areas ? `\nWho works where, which goes by a task's first word:\n${areas}\n` : ''}`;
 
-const PART = /^\s*(?:[-*]\s+)?\**(done when|after)\**\s*:\**\s*(.*)$/i;
-const FENCE = /^\s*(?:(`{3,})(?!.*`)|(~{3,}))/; // with backticks further on, it's code inside a line
+const MARKS = String.raw`^\s*(?:(?:[-*+>]|\d+[.)])\s+|\[[ xX]\]\s+)*`; // a list, a quote, a box to tick
+const PART = new RegExp(String.raw`${MARKS}[*_]*(done when|after)[*_]*\s*[:\uff1a][*_]*\s*(.*)$`, 'i');
+const BOLD = new RegExp(String.raw`${MARKS}([*_]{1,3})(done when|after)\1\s*(.*)$`, 'i'); // without the colon
+const FENCE = new RegExp(String.raw`${MARKS}(?:(\`{3,})(?!.*\`)|(~{3,}))`); // with backticks further on, it's code inside a line
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 /** One word with a slash in it: most likely meant as a task's name. */
 const meant = (heading) => /^\S+\/\S+$/.test(heading);
@@ -77,6 +79,11 @@ function lines(page, wrong) {
   return out;
 }
 
+const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+const bare = (said) => said.replace(/^(`|\*\*)(.*)\1$/, '$2');
+/** The names in a line, whatever stands around them. */
+const namesIn = (line) => line.replace(new RegExp(MARKS), '').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
+
 /** The tasks on a page, and the headings that are none, or every reason why it can't be used, all at once. */
 export function readPlan(page) {
   const tasks = [];
@@ -86,10 +93,16 @@ export function readPlan(page) {
   let part = 'about';
   let above = null; // the last heading that is no task's name
   let first = true;
-  for (const { line, code } of lines(page, wrong)) {
-    const [, marks, said] = (!code && /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line)) || [];
-    if (said) {
-      const heading = said.replace(/^(`|\*\*)(.*)\1$/, '$2');
+  const all = lines(page, wrong);
+  const known = new Set(all.map(({ line, code }) => (code ? null : HEADING.exec(line))).filter(Boolean).map(([, , said]) => bare(said)).filter(isTaskId));
+  const loose = []; // sentences that begin with "After" and a task's name
+  for (const { line, code } of all) {
+    const [, marks, said] = HEADING.exec(line) ?? [];
+    if (said && code && bare(said).includes('/') && isTaskId(bare(said))) left.push(`${bare(said)} (in a code block)`);
+    // "### After" is a way to write that line too.
+    const own = !code && now && said ? /^(done when|after)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
+    if (said && !code && !own) {
+      const heading = bare(said);
       const title = first && marks === '#'; // a page called "shop" is no task
       first = false;
       if (isTaskId(heading) && (!title || heading.includes('/'))) {
@@ -100,7 +113,10 @@ export function readPlan(page) {
         continue;
       }
       if (!title && meant(heading)) wrong.push(`"${clean(heading, 60)}" is no task's name: those have small letters, digits, dashes and slashes.`);
-      if (now && marks.length > now.level) above = heading; // a part of the task's own text
+      if (now && marks.length > now.level) {
+        above = heading; // a part of the task's own text
+        if (part === 'after') part = 'about';
+      }
       else {
         if (!title) left.push(clean(heading, 60));
         now = null; // what follows is about something else
@@ -108,7 +124,9 @@ export function readPlan(page) {
         continue;
       }
     }
-    const [, name, rest] = (!code && PART.exec(line)) || [];
+    let [, name, rest = ''] = own ?? ((!code && PART.exec(line)) || []);
+    const [, , what, more] = (!name && !code && BOLD.exec(line)) || [];
+    if (what && (/^done/i.test(what) || namesIn(more).every((one) => known.has(one)))) [name, rest] = [what, more];
     if (!now) {
       if (name && /^done/i.test(name)) wrong.push(`"${clean(above ?? 'The start of the page', 60)}" says when it's done, but it isn't under a task's name, such as: ## web/orders-list`);
       continue;
@@ -119,27 +137,31 @@ export function readPlan(page) {
       now.had.add(part);
     }
     if (!code && RULE.test(line)) continue;
-    now[part].push(name ? rest : line);
+    if (!name && !code && part !== 'after') {
+      const [, one] = /^[^\p{L}]*after\s+[`*]*([a-z0-9/-]+)/iu.exec(line) ?? [];
+      if (known.has(one)) loose.push([now, one]);
+    }
+    // The first line of words is the title. A heading or a table above it is not.
+    if (part === 'about' && !name && !code && now.title === undefined && line.trim() && !said && !/^\s*\|/.test(line)) now.title = line.trim();
+    else now[part].push(name ? rest : line);
   }
   const ids = new Set();
-  const out = tasks.map(({ task, about, done, after }) => {
+  const out = tasks.map(({ task, title = '', about, done, after }) => {
     const bad = (what) => wrong.push(`${task} ${what}`);
     if (ids.has(task)) bad('is there twice.');
     ids.add(task);
-    const text = about.join('\n').trim();
-    const [title = '', ...more] = text.split('\n');
-    if (!title.trim()) bad('has no title: write one line under its name.');
-    else if (title.trim().length > LIMITS.title) bad(`has a title of ${title.trim().length} characters; the most is ${LIMITS.title}. Put the rest on the next line.`);
+    if (!title) bad('has no title: write one line under its name.');
+    else if (title.length > LIMITS.title) bad(`has a title of ${title.length} characters; the most is ${LIMITS.title}. Put the rest on the next line.`);
     const doneWhen = done.join('\n').trim();
     if (!doneWhen) bad('doesn\'t say when it\'s done: add a line "Done when: …" that someone else can check.');
-    const names = after.join(' ').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
+    const names = after.flatMap(namesIn).filter((one) => one !== 'and' || known.has(one));
     const real = names.length === 1 && /^(?:none|nothing)$/i.test(names[0]) ? [] : names;
     for (const one of real) if (!isTaskId(one)) bad(`has "${clean(one, 40)}" after "After:", which is no task's name.`);
     if (real.length > LIMITS.links) bad(`comes after ${real.length} tasks; the most is ${LIMITS.links}.`);
-    return { task, title: title.trim(), text: more.join('\n').trim(), doneWhen, after: [...new Set(real)] };
+    for (const [, one] of loose.filter(([its, one]) => its.task === task && one !== task && !real.includes(one))) bad(`has a line that begins with "After ${one}". If it can't start before that, write it as: After: ${one}. If it can, put it in other words.`);
+    return { task, title, text: about.join('\n').trim(), doneWhen, after: [...new Set(real)] };
   });
   if (!tasks.length) wrong.push('There is no task in it. Each one starts with a heading that is its name, such as: ## web/orders-list');
-  if (tasks.length > MOST_TASKS) wrong.push(`It has ${tasks.length} tasks; the most at once is ${MOST_TASKS}. Plan the first part now, and the rest once that stands.`);
   return { tasks: out, left, wrong };
 }
 
@@ -156,6 +178,7 @@ export function rounds({ tasks, wrong }, isThere) {
   }
   const out = [];
   let rest = tasks.filter(({ task }) => !isThere(task));
+  if (rest.length > MOST_TASKS) said.push(`It has ${rest.length} new tasks; the most at once is ${MOST_TASKS}. Plan the first part now, and the rest once that stands.`);
   const placed = new Set();
   while (rest.length && !said.length) {
     const ready = rest.filter(({ after }) => after.every((one) => placed.has(one) || isThere(one)));

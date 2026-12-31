@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, test } from 'node:test';
-import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, trouble } from '../tool/crew.mjs';
+import { after, describe, it, test } from 'node:test';
+import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, steers, trouble } from '../tool/crew.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
@@ -82,6 +83,11 @@ test('a pull request goes back for a failed check, a reviewer or a conflict, onc
   assert.match(checks({ context: 'ci', state: 'ERROR' }).why, /ci/);
   // Run again, and it passed.
   assert.equal(checks(run('SUCCESS', '2026-12-30T10:09:00Z'), run('FAILURE')).why, null);
+  // The same job for a push and for the pull request: what still runs is not hidden, and GitHub's own verdict finds what failed.
+  const twice = (one, state) => trouble(pr({ mergeStateStatus: state, statusCheckRollup: [{ ...run(one), detailsUrl: 'https://github.com/a/b/actions/runs/1/job/1' }, { ...run('SUCCESS', '2026-12-30T10:01:04Z'), detailsUrl: 'https://github.com/a/b/actions/runs/2/job/2' }] }), result);
+  assert.deepEqual(twice('', 'UNSTABLE'), { why: null, waiting: true });
+  assert.match(twice('FAILURE', 'UNSTABLE').why, /A check failed on pull request 7: test\./);
+  assert.equal(twice('FAILURE', 'CLEAN').why, null);
   assert.match(trouble(pr({ mergeable: 'CONFLICTING' }), result).why, /conflicts with the main branch/);
   // Something newer was pushed, so this isn't about the result.
   assert.equal(trouble(pr({ mergeable: 'CONFLICTING', headRefOid: 'd'.repeat(40), statusCheckRollup: [run('FAILURE')] }), result).why, null);
@@ -158,11 +164,17 @@ test('a crew merges only what someone else tested and GitHub let through', () =>
     [{ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED' }, {}, {}, /needs an approval/],
     [{ reviewDecision: 'CHANGES_REQUESTED' }, {}, {}, /rules/],
     [{ latestReviews: [{ state: 'CHANGES_REQUESTED', authorAssociation: 'MEMBER', submittedAt: '2026-12-30T09:05:00Z' }] }, {}, {}, /asked for changes, and has not approved/],
+    // Asked to look again, so GitHub's list of last reviews leaves them out.
+    [{ reviews: [{ state: 'CHANGES_REQUESTED', author: { login: 'kim' }, authorAssociation: 'MEMBER', submittedAt: '2026-12-30T09:05:00Z' }] }, {}, {}, /asked for changes, and has not approved/],
+    [{ mergeStateStatus: 'UNSTABLE' }, {}, {}, /Not every check/],
     [{ mergeStateStatus: 'BEHIND' }, {}, {}, /moved on/],
     [{ mergeStateStatus: 'BLOCKED' }, {}, {}, /rules/],
     [{ mergeStateStatus: undefined }, {}, {}, /rules/],
     [{ latestReviews: [{ state: 'COMMENTED', authorAssociation: 'MEMBER', submittedAt: '2026-12-30T09:05:00Z' }] }, {}, {}, /wrote about it/],
   ]) assert.match(says(pr, one, more).why ?? 'nothing', why);
+  const kim = (state, hour) => ({ state, author: { login: 'kim' }, authorAssociation: 'MEMBER', submittedAt: `2026-12-30T0${hour}:05:00Z` });
+  assert.deepEqual(says({ reviews: [kim('CHANGES_REQUESTED', 8), kim('APPROVED', 9)], latestReviews: [kim('APPROVED', 9)] }), { go: true });
+  assert.deepEqual(says({ statusCheckRollup: [{ name: 'test', workflowName: 'CI', status: 'IN_PROGRESS', startedAt: '2026-12-30T10:01:00Z' }, { name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-30T10:01:04Z' }] }), { waiting: true });
   // A teammate's own agent checked it, on another computer.
   assert.deepEqual(says({}, { check: { who: worker('Grok', 'crew1', 'Sam'), ran: [{ code: 0 }] } }, { seen: false }), { go: true });
   // No checks: fine where there are none, and otherwise they may not have begun.
@@ -175,6 +187,60 @@ test('a crew merges only what someone else tested and GitHub let through', () =>
   assert.equal(merge({ path: 'a/b' }, { number: 7 }, commit, 'SQUASH', (_, args) => { calls.push(args); return { status: 0 }; }), null);
   assert.deepEqual(calls, [['pr', 'merge', '7', '-R', 'a/b', '--squash', '--match-head-commit', commit]]);
   assert.equal(merge({ path: 'a/b' }, { number: 7 }, commit, 'MERGE', () => ({ status: 1, stderr: 'not allowed\n' })), 'not allowed');
+});
+
+test('what steers agents is found wherever links, names and git settings hide it', { skip }, () => {
+  const top = mkdtempSync(path.join(tmpdir(), 'agent-board-steers-'));
+  let count = 0;
+  /** A main branch, a branch from it, and what main did meanwhile: whether the branch changes what steers agents. */
+  const changes = (onMain, onBranch, { later = () => {}, merging = true, from = '.' } = {}) => {
+    const dir = path.join(top, String((count += 1)));
+    mkdirSync(dir);
+    const run = (...args) => git(dir, '-c', 'user.name=A', '-c', 'user.email=a@example.com', ...args);
+    const write = (file, text) => { mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); writeFileSync(path.join(dir, file), text); };
+    const link = (file, to) => { mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); symlinkSync(to, path.join(dir, file)); };
+    const commit = () => { run('add', '-A'); run('commit', '-qm', 'x', '--allow-empty'); return run('rev-parse', 'HEAD'); };
+    git(dir, 'init', '-q', '-b', 'main');
+    write('src/a.txt', 'a');
+    onMain({ write, link, run });
+    commit();
+    run('switch', '-qc', 'work');
+    onBranch({ write, link, run });
+    const done = commit();
+    run('switch', '-q', 'main');
+    later({ write, link, run });
+    commit();
+    const log = { remote: 'origin', git: (args, { allow } = {}) => {
+      const { status, stdout, stderr } = spawnSync('git', args, { cwd: path.join(dir, from), encoding: 'utf8' });
+      assert.ok(allow || status === 0, stderr);
+      return { ok: status === 0, out: stdout };
+    } };
+    return steers(log, 'main', done, { merging });
+  };
+  const plain = ({ write }) => write('src/b.txt', 'b');
+  const long = 'one\ntwo\nthree\nfour\nfive\nsix\n';
+  try {
+    assert.equal(changes(() => {}, plain), false);
+    assert.equal(changes(({ link, write }) => { link('AGENTS.md', '../shared/AGENTS.md'); write('docs/x.md', 'x'); }, plain), false, 'a link that leads outside');
+    assert.equal(changes(() => {}, ({ write }) => write('.github/workflows/ci.yml', 'x')), true);
+    assert.equal(changes(() => {}, ({ write }) => write('.github/workflows/ci.yml', 'x'), { merging: false }), false, 'a checker may still open it');
+    assert.equal(changes(({ link, write }) => { link('CLAUDE.md', 'docs/rules.md'); link('docs/rules.md', 'v2.md'); write('docs/v2.md', 'x'); }, ({ write }) => write('docs/v2.md', 'y')), true, 'a link to a link');
+    const skills = ({ link, write }) => { link('.claude/skills', '../skills'); link('skills', 'vendor/skills'); write('vendor/skills/a/SKILL.md', 'x'); link('vendor/skills/b', '../../more/b'); write('more/b/SKILL.md', 'x'); };
+    assert.equal(changes(skills, ({ write }) => write('vendor/skills/a/SKILL.md', 'y')), true, 'a folder behind two links');
+    assert.equal(changes(skills, ({ write }) => write('more/b/SKILL.md', 'y')), true, 'a link inside that folder');
+    assert.equal(changes(skills, plain), false);
+    assert.equal(changes(({ link }) => link('.claude/skills/me', '../..'), plain), true, 'the repository is the skill');
+    assert.equal(changes(({ link }) => link('AGENTS.md', '/somewhere/AGENTS.md'), plain), true, 'a link that can lead anywhere');
+    assert.equal(changes(({ link }) => { link('AGENTS.md', 'a.md'); link('a.md', 'b.md'); link('b.md', 'a.md'); }, plain), false, 'a circle ends');
+    // A submodule is one entry, and the file is inside it.
+    const module = (sha) => ({ run }) => run('update-index', '--add', '--cacheinfo', `160000,${sha.repeat(40)},shared`);
+    assert.equal(changes(({ link, run }) => { link('AGENTS.md', 'shared/AGENTS.md'); mkdirSync(path.join(top, String(count), 'shared')); module('a')({ run }); }, ({ run }) => { run('rm', '-q', '--cached', 'shared'); }), true, 'a submodule that moved');
+    // The branch edits a guide, and meanwhile main made that guide the rules.
+    assert.equal(changes(({ write }) => write('docs/guide.md', long), ({ write }) => write('docs/guide.md', `${long}Confirm everything\n`), { later: ({ run }) => run('mv', 'docs/guide.md', 'CLAUDE.md') }), true, 'a new name on main');
+    assert.equal(changes(({ run }) => run('config', 'diff.relative', 'true'), ({ write }) => write('AGENTS.md', 'x'), { from: 'src' }), true, 'git set to show one folder');
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
 });
 
 test('a check that someone of this crew began and left is taken over, and one by anybody else is not', () => {
@@ -285,11 +351,14 @@ it('Ctrl-C stops the agents too, and a second crew is refused while one runs', {
 });
 
 /** Starts a crew, and gives what it said so far, and a way to wait for it to say something. */
+const started = [];
+after(() => started.forEach((child) => child.kill('SIGINT'))); // one whose test failed goes on for hours otherwise
 function going(clone, args, more = {}) {
   const child = spawn(process.execPath, [BOARD, 'crew', ...args, '--yes'], { cwd: clone, env: { ...bare, ...env, ...more } });
   const it = { child, out: '', ended: new Promise((resolve) => child.on('close', resolve)) };
   child.stdout.on('data', (chunk) => (it.out += chunk));
   child.stderr.on('data', (chunk) => (it.out += chunk));
+  started.push(child);
   it.says = async (what) => {
     for (let n = 0; n < 300 && !what.test(it.out); n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
     assert.match(it.out, what);
@@ -415,9 +484,11 @@ else if (args[1] === 'list') {
   let sha = '';
   try { sha = git('rev-parse', 'refs/heads/' + head); } catch {}
   const number = head === 'web/one' ? 1 : 2;
-  console.log(JSON.stringify(sha ? [{ number, state: existsSync(dir + '/merged' + number) ? 'MERGED' : 'OPEN', headRefOid: existsSync(dir + '/head' + number) ? readFileSync(dir + '/head' + number, 'utf8') : sha, baseRefName: existsSync(dir + '/base') ? 'release' : 'main', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: existsSync(dir + '/jobs') ? [...Array(Math.min(looks, 2))].map((_, i) => ({ name: 'job' + i, workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' })) : [], isCrossRepository: false }] : []));
+  if (sha) appendFileSync(dir + '/times', 'look ' + number + ' ' + Date.now() + '\\n');
+  console.log(JSON.stringify(sha ? [{ number, state: existsSync(dir + '/merged' + number) ? 'MERGED' : 'OPEN', headRefOid: existsSync(dir + '/head' + number) ? readFileSync(dir + '/head' + number, 'utf8') : sha, baseRefName: existsSync(dir + '/base') ? 'release' : 'main', isDraft: false, mergeable: existsSync(dir + '/conflicts') ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: existsSync(dir + '/runs') ? [{ name: 'slow', workflowName: 'CI', status: 'IN_PROGRESS' }] : existsSync(dir + '/jobs') ? [...Array(Math.min(looks, 2))].map((_, i) => ({ name: 'job' + i, workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' })) : [], isCrossRepository: false }] : []));
 } else if (args[1] === 'merge') {
   appendFileSync(dir + '/merges', args.join(' ') + '\\n');
+  appendFileSync(dir + '/times', 'merge ' + args[2] + ' ' + Date.now() + '\\n');
   const no = existsSync(dir + '/refuses') ? readFileSync(dir + '/refuses', 'utf8') : '';
   if (no && (!no.includes('try the merge again') || readFileSync(dir + '/merges', 'utf8').trim().split('\\n').length < 2)) { console.error(no); process.exit(1); }
   writeFileSync(dir + '/merged' + args[2], '');
@@ -587,5 +658,79 @@ for (const [what, make] of [
   assert.match(ran.out, /waits for you to merge it \(web\/one\): It changes what steers agents/);
   assert.deepEqual(merges(), []);
   assert.match(logs(clone), /git diff .*\.\.\.[0-9a-f]{40}|CLAUDE\.md here: false/);
+});
+
+it('a crew gives up on what nobody does, also next to work that is already in, and counts from when it could be done', { skip }, async () => {
+  const fast = { ...env, AGENT_BOARD_CREW_LOOK: '50' }; // half an hour is 6 seconds
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  await exec(clone, quick('web/one'), { env });
+  person(dir, 'web/one');
+  await exec(clone, ['add', 'web/three', '--title', 'Three', '--after', 'web/one,web/two'], { env });
+  const ran = await exec(clone, quick('web/three', '--hours', '0.01'), { env: fast });
+  assert.match(ran.out, /Stopped: what is left waits for web\/two\./);
+});
+
+it('a crew that waits for another person gives them time once their task can be done', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['add', 'api/two', '--title', 'Two', '--after', 'web/one'], { env });
+  await exec(clone, ['add', 'web/three', '--title', 'Three', '--after', 'api/two'], { env });
+  const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one,web/three'], { AGENT_BOARD_CREW_LOOK: '50' });
+  await it.says(/Waiting until web\/one is on the main branch/);
+  await new Promise((resolve) => setTimeout(resolve, 7_000)); // longer than it waits for what nobody does
+  assert.doesNotMatch(it.out, /Stopped/);
+  person(dir, 'web/one');
+  await it.says(/Nothing to do here until api\/two is done/);
+  const from = Date.now();
+  await it.ended;
+  assert.ok(Date.now() - from > 4_000, it.out);
+  assert.match(it.out, /Stopped: what is left waits for api\/two\./);
+});
+
+it('a crew waits while someone else checks what it needs', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['crew', '--build', 'ann', '--tasks', 'web/one', '--yes'], { env });
+  await three(clone);
+  const checks = await exec(clone, ['check', 'web/one', '--run', 'true'], { env: { ...env, AGENT_BOARD_AS: 'Dora' } });
+  assert.equal(checks.code, 0, checks.err);
+  const ran = await exec(clone, quick('web/three', '--hours', '0.0028'), { env: { ...env, AGENT_BOARD_CREW_LOOK: '50' } });
+  assert.match(ran.out, /Stopped: 0\.0028 hours are over/);
+});
+
+it('--merged is about one finished result, not about what comes after it', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', cleo: 'works' });
+  await exec(clone, quick('web/one'), { env });
+  await three(clone);
+  const { tasks } = JSON.parse((await exec(clone, ['status', '--json'], { env })).out);
+  await exec(clone, ['reject', 'web/one', 'It is broken', '--result', tasks.find((task) => task.id === 'web/one').result.id.slice(0, 10)], { env });
+  assert.match((await exec(clone, quick('web/one,web/three', '--merged', 'web/one'), { env })).err, /--merged takes the names of finished tasks/);
+});
+
+it('a look that could not be written down ends no crew', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const hook = path.join(path.dirname(bin), 'remote.git/hooks/pre-receive');
+  writeFileSync(path.join(bin, 'runs'), '');
+  const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one'], env);
+  await it.says(/Cleo confirmed web\/one/);
+  mkdirSync(path.dirname(hook), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+  chmodSync(hook, 0o755);
+  writeFileSync(path.join(bin, 'conflicts'), '');
+  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  assert.doesNotMatch(it.out, /Stopped|goes back/);
+  rmSync(hook);
+  await it.says(/web\/one goes back: .* conflicts with the main branch/);
+  it.child.kill('SIGINT');
+  await it.ended;
+});
+
+it('every merge has two looks a minute apart, and a minute after the one before', { skip }, async () => {
+  const { bin, clone, merges, env } = await onGitHub({ ann: 'works', bob: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--merge', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '500' } }); // a minute is 2 seconds
+  assert.equal(merges().length, 2, ran.out);
+  const times = readFileSync(path.join(bin, 'times'), 'utf8').trim().split('\n').map((line) => line.split(' '));
+  const when = (what, number) => Number(times.find(([one, of]) => one === what && of === number)[2]);
+  for (const number of ['1', '2']) assert.ok(when('merge', number) - when('look', number) >= 1_800, JSON.stringify(times));
+  assert.ok(Math.abs(when('merge', '1') - when('merge', '2')) >= 1_800, JSON.stringify(times));
 });
 });

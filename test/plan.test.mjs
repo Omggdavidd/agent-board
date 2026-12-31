@@ -44,7 +44,7 @@ describe('a page of work', () => {
   it('is read as tasks, with what each asks for', () => {
     const { tasks, left, wrong } = readPlan(PAGE.replaceAll('\n', '\r\n'));
     assert.deepEqual(wrong, []);
-    assert.deepEqual(left, ['Goal']);
+    assert.deepEqual(left, ['Goal', 'not/a-task (in a code block)']);
     assert.deepEqual(tasks.map((one) => [one.task, one.title, one.after]), [['web/base', 'Set up the app', []], ['web/list', 'Show all orders', ['web/base', 'api/orders']], ['api/orders', 'Read orders', []]]);
     assert.match(tasks[0].text, /Leave api\/ alone\.\n```\n## not\/a-task/);
     assert.equal(tasks[0].doneWhen, 'npm test passes');
@@ -74,13 +74,37 @@ describe('a page of work', () => {
     assert.deepEqual(tasks, [{ task: 'a', title: 'Use `<!--` as it is', text: 'more  here\n```html\n<!-- kept -->\n```', doneWhen: 'it runs', after: [] }, { task: 'b', title: 'See `-->`', text: '', doneWhen: 'it runs', after: ['a'] }]);
   });
 
+  it('reads the ways people and agents write "Done when" and "After"', () => {
+    const last = (body) => { const { tasks, wrong } = readPlan(`${task('web/base')}${task('api/b')}## web/list\nList\n\n${body}\n`); assert.deepEqual(wrong, [], body); return [tasks[2].doneWhen, tasks[2].after]; };
+    for (const after of ['After: web/base', '### After\n- web/base', '### After:\n\n1. web/base', '#### After: web/base', '**After** web/base', '**After**\n- web/base', '_After:_ web/base', '**After:** `web/base`', '+ After: web/base', '- [ ] After: web/base', '1. After: web/base', '> After: web/base', 'After\uff1aweb/base', 'AFTER : web/base']) assert.deepEqual(last(`Done when: it lists\n\n${after}`), ['it lists', ['web/base']], after);
+    for (const done of ['### Done when\nit lists', '### Done when:\n\nit lists\n', '**Done when** it lists', '__Done when:__ it lists', '- [ ] Done when: it lists']) assert.deepEqual(last(`${done}\n\nAfter: web/base and api/b`), ['it lists', ['web/base', 'api/b']], done);
+    assert.deepEqual(last('Done when: it lists\nAfter:\n- [ ] web/base\n- [x] api/b\n\n### Notes\nKeep it small'), ['it lists', ['web/base', 'api/b']]);
+    // A sentence is not a list of tasks, and isn't dropped without a word either.
+    assert.deepEqual(last('After the release, look again.\nDone when: it lists'), ['it lists', []]);
+    assert.match(readPlan(`${task('web/base')}## web/list\nList\nAfter web/base is in, wire it up.\nDone when: it lists\n`).wrong.join(), /web\/list has a line that begins with "After web\/base"/);
+    assert.deepEqual(last('After web/base is in, wire it up.\nDone when: it lists\nAfter: web/base'), ['it lists', ['web/base']]);
+  });
+
+  it('keeps every task after a code block in a list, and finds a title below a heading', () => {
+    const steps = (name, mark) => `## ${name}\nDo ${name}\nDone when:\n${mark}\`\`\`sh\n   npm test\n   \`\`\`\n`;
+    for (const mark of ['1. ', '- ', '* ', '> - ', '']) {
+      const { tasks, left, wrong } = readPlan(steps('web/a', mark) + task('web/b') + steps('web/c', mark) + task('web/d'));
+      assert.deepEqual([tasks.map((one) => one.task), left, wrong], [['web/a', 'web/b', 'web/c', 'web/d'], [], []], mark);
+    }
+    const { tasks: [one], wrong } = readPlan('## web/list\n\n### Goal\nShow orders\n### Files\n- a\nDone when: x\n');
+    assert.deepEqual(wrong, []);
+    assert.deepEqual([one.title, one.text], ['Show orders', '### Goal\n### Files\n- a']);
+  });
+
   it('says all that is wrong with it at once', () => {
     const no = (page, ...patterns) => assert.throws(() => rounds(readPlan(page), none), (error) => error instanceof Refused && patterns.every((one) => one.test(error.message)) || assert.fail(error.message));
     no('Just words', /no task in it/);
     no(`## a\n\n## b\n${'x'.repeat(141)}\nDone when: y\nAfter: Not A, c\n${task('a')}`, /a has no title/, /a doesn't say when/, /a is there twice/, /b has a title of 141/, /"Not"/, /b comes after c, which is not/);
     no(task('a', 'a'), /a comes after itself/);
     no(task('d', 'a') + task('a', 'b') + task('b', 'c') + task('c', 'a'), /could ever start: a after b after c after a\./);
-    no(Array.from({ length: MOST_TASKS + 1 }, (_, i) => task(`t${i}`)).join(''), /has 61 tasks/);
+    no(Array.from({ length: MOST_TASKS + 1 }, (_, i) => task(`t${i}`)).join(''), /has 61 new tasks/);
+    const page = readPlan(Array.from({ length: MOST_TASKS + 1 }, (_, i) => task(`t${i}`)).join(''));
+    assert.deepEqual(rounds(page, (id) => id !== 't60').flat().map((one) => one.task), ['t60'], 'only what is new counts');
   });
 });
 
@@ -187,5 +211,8 @@ describe('plan', () => {
     assert.match((await exec(alex, ['plan', 'gone.md'])).err, /can't be read \(ENOENT\)/);
     assert.match((await exec(alex, ['add', 'c', '--title', 'C', '--done-when', 'it runs', '--after', 'gone'])).err, /no task called gone/);
     assert.match((await exec(alex, ['plan', '-', '--yes'], { input: task('a') + task('b', 'a') })).out, /They go one after the other[\s\S]*All 2 are/);
+    // What is on the board and isn't done holds a new one up.
+    assert.match((await exec(alex, ['plan', '-'], { input: task('c', 'b') })).out, /Round 1, once what they come after is done\n[\s\S]*after: b \(on the board, not done yet\)/);
+    assert.match((await exec(alex, ['plan', '-'], { input: task('c', 'b') + task('d') })).out, /Round 1, can start right away/);
   });
 });
