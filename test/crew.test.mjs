@@ -229,9 +229,10 @@ test('new work starts with what is big, and then with what most others wait for'
 
 test('one that often stops halfway gets no big task', () => {
   const board = boardOf(entry(alex, 'add', 'web/huge', { size: 'big' }), entry(alex, 'add', 'web/a'));
-  const grok = { ...member('build', 'Grok'), small: true };
-  assert.equal(pick(board, grok, now(), { person: alex }).task.id, 'web/a');
-  assert.equal(pick(board, grok, now(), { person: alex, taken: new Set(['web/a']) }), null);
+  const grok = member('build', 'Grok');
+  const tooBig = (one, task) => one === grok && task.size === 'big';
+  assert.equal(pick(board, grok, now(), { person: alex, tooBig }).task.id, 'web/a');
+  assert.equal(pick(board, grok, now(), { person: alex, tooBig, taken: new Set(['web/a']) }), null);
 });
 
 test('one that is busy counts too, when it would still be done much sooner', () => {
@@ -582,29 +583,20 @@ it('when the company behind an app refuses to go on, that one is not sent there 
   assert.equal(ran.out.match(/Ann (?:starts|goes on with) web\/one/g).length, 1, ran.out);
 });
 
+it('who was refused goes on after all when everyone else is out', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'quits', cleo: 'works' });
+  const once = path.join(dir, 'once');
+  teach(dir, ["if (mode === 'hangs')", `if (process.env.AGENT_BOARD_AS.startsWith('Ann') && !existsSync(${JSON.stringify(once)})) { writeFileSync(${JSON.stringify(once)}, ''); console.log("I'm sorry, I can't help with that request."); process.exit(1); }\nif (mode === 'hangs')`]);
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one', '--yes'], { env });
+  assert.match(ran.out, /left to the others[^]*Bob is out for now[^]*Ann finished web\/one[^]*Cleo confirmed web\/one/);
+});
+
 it('with --tasks, finished work outside them is left alone', { skip }, async () => {
   const { clone } = await set({ ann: 'works', bob: 'works' });
   await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/two', '--yes'], { env });
   assert.match(ran.out, /Bob confirmed web\/two/);
   assert.doesNotMatch(ran.out, /web\/one/);
-});
-
-it('only as many build at once as the work has room for, unless a person says who builds', { skip }, async () => {
-  const { clone } = await set({ claude: 'works', codex: 'works', grok: 'works', antigravity: 'works', copilot: 'works' });
-  const row = (name) => ['a', 'b', 'c'].map((id, n, all) => `## ${name}/${id}\nTask ${id}\nDone when: it runs\n${n ? `After: ${name}/${all[n - 1]}\n` : ''}`).join('');
-  await exec(clone, ['plan', '-', '--yes'], { input: row('row') + row('line'), env });
-  const tasks = ['--tasks', 'row/a,row/b,row/c,line/a,line/b,line/c'];
-  const look = async (...more) => (await exec(clone, ['crew', '--dry-run', ...tasks, ...more], { env })).out;
-  assert.doesNotMatch(await look(), /sessions/);
-  assert.match(await look(), /One of them builds at a time[^]*To choose yourself: --build claude,/);
-  assert.doesNotMatch(await look('--build', 'claude,codex', '--check', 'antigravity'), /at a time/);
-  // Two could start here at once. The second one only does when the first is no longer building.
-  const ran = going(clone, tasks);
-  await ran.says(/ starts (?:row|line)\/a[^]* starts (?:row|line)\/a/);
-  ran.child.kill('SIGINT');
-  await ran.ended;
-  assert.match(ran.out, / starts (?:row|line)\/a\n[^]* finished (?:row|line)\/a[^]* starts (?:row|line)\/a/);
 });
 
 it('with a lot of separate work a builder gets a second session, and both start', { skip: skip || availableParallelism() < 6 }, async () => {

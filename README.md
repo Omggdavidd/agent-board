@@ -107,7 +107,7 @@ Round 2, after those
 Say yes, and all of it is on the board. Then `crew` starts your agents, each on a different task:
 
 ```bash
-node .agent-board/board.mjs crew --build claude,codex --check grok
+node .agent-board/board.mjs crew --build claude,codex --check antigravity
 ```
 
 Is the work in your GitHub issues already? Then no plan is needed. This makes one task of each open issue that your team wrote and nobody is assigned to, and `--issues 12,15-18` takes only those:
