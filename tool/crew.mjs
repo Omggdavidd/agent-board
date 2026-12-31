@@ -209,12 +209,18 @@ Never merge a pull request, push to the main branch, force-push, or touch anothe
 const HELPERS = `
    This is a big task, so save time: let sub-agents of yours write parts of it at the same time. First decide which files there will be, and what each one exports, takes and gives, in a few exact lines. Then start 2 or 3 at once, each with those lines, the task's own words, and files that nobody else writes: the tests that compare with the real thing are one such part. They may not see this repository's rules, so name the files with them, such as AGENTS.md, and have each one read them before it writes. They work in this folder, and none of them uses git or the board. Don't look for their files in a loop that sleeps: your app tells you when they are done. Write the hardest part yourself meanwhile. Then put it together, run everything, and fix what doesn't fit.`;
 
+/** The task that takes what is still found in one after it was sent back twice. That one gets none of its own. */
+const restOf = (id) => (!id.endsWith('-rest') && isTaskId(`${id}-rest`) ? `${id}-rest` : null);
+
 /** Only names the board has checked go in here, never what someone typed: this is meant to be obeyed. */
 export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, pair = false, helpers = false, hint = '' }) {
   if (job === 'check') {
     // Work like "answers as SQLite does" has corners without end, and every round found two more.
-    const looked = (task.caught ?? []).some((who) => who.agent !== 'Crew'); // which sends work back unread, for what GitHub says
-    const again = looked ? `\nThis was sent back before, and what step 1 shows says why. Look first whether that is fixed now, and whether anything that worked is broken. Something new is a reason to reject when it loses or leaks data, breaks what the task names, or is something a person who uses this would run into. When all that is left is a rare corner, confirm, and name it in what you write, so it isn't lost.` : '';
+    const looked = (task.caught ?? []).filter((who) => who.agent !== 'Crew').length; // which sends work back unread, for what GitHub says
+    // Each round can find one more real fault without end, and all that waits for this waits with it.
+    const rest = restOf(task.id);
+    const enough = looked > 1 && rest ? ` It was sent back ${looked} times already, and other work may wait for it. So once what was sent back is fixed and nothing that worked is broken, confirm it, also when you found something new, unless that would lose or leak someone's data. What is new becomes a task of its own, before you confirm: ${tool} add ${rest} --title "<what is wrong, in a few words>" --about "<how to see it, and what is right>" --done-when "<the test that shows it is fixed>" --after ${task.id}\nIf that task is there already, add yours to it: ${tool} say ${rest} "<what else>"` : '';
+    const again = looked ? `\nThis was sent back before, and what step 1 shows says why. Look first whether that is fixed now, and whether anything that worked is broken. Something new is a reason to reject when it loses or leaks data, breaks what the task names, or is something a person who uses this would run into. When all that is left is a rare corner, confirm, and name it in what you write, so it isn't lost.${enough}` : '';
     return `Check one result on this repository's agent board, and then stop. Someone else made it, and says it works. Find out.
 
 1. Read it: ${tool} show ${task.id}
@@ -493,6 +499,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const landed = (task) => !task?.result?.commit || there.has(task.result.id);
   /** Its code is on main now. That may be what someone lacked who handed a task back: see chance(). */
   let arrivals = 0;
+  const rests = new Set(); // tasks for what a check still found
   const arrived = (task) => {
     if (!there.has(task.result.id)) arrivals += 1;
     there.add(task.result.id);
@@ -757,6 +764,13 @@ They push branches and open pull requests. They are told never to merge.${merges
       const moot = now?.result?.id !== result.id || now.state !== 'to-check';
       if (said) {
         timed();
+        const rest = board.tasks.get(restOf(task.id));
+        if (rest?.state === 'open' && !rests.has(rest.id)) {
+          rests.add(rest.id);
+          only?.add(rest.id);
+          if (options.runs === undefined) runs += 4;
+          tell(`What ${member.name} still found in ${task.id} is a task of its own now: ${rest.id}`);
+        }
         tell(`${member.name} ${said.type === 'reject' ? 'sent back' : 'confirmed'} ${task.id}${isFirst(now, member.me) ? '' : ' too'} (${took})`);
       } else if (moot) tell(`${member.name} stops checking ${task.id}: what it looked at no longer waits for a check (${took})`);
       if (now?.check && now.result.id === result.id && answers(now.check).some((one) => same(one.who, member.me))) {

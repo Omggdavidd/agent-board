@@ -171,6 +171,8 @@ test('a second check looks at what was sent back first, and a first one is told 
   const told = (...caught) => orders({ job: 'check', task: { id: 'web/a', tries: 1, caught }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main' });
   assert.match(told(worker('Codex')), /sent back before.*is fixed now.*breaks what the task names.*rare corner, confirm, and name it/);
   // Not after a try that was only given up, and not after GitHub's no: nobody has looked at the work then.
+  assert.doesNotMatch(told(worker('Codex')), /task of its own/);
+  assert.match(told(worker('Codex'), worker('Codex')), /sent back 2 times already[^]*add web\/a-rest --title[^]*--after web\/a\n/);
   assert.doesNotMatch(told(), /sent back before|rare corner/);
   assert.doesNotMatch(told({ person: 'Alex', agent: 'Crew' }), /sent back before|rare corner/);
 });
@@ -923,6 +925,18 @@ it('with --tasks, what one of them turns out to need is merged too, though it wa
   await exec(clone, ['check', 'web/two', '--run', 'git log -1'], { env: sam });
   assert.equal((await exec(clone, ['confirm', 'web/two', 'ran it', '--result', id], { env: sam })).err, '');
   assert.match((await crew('web/one', '--check', 'cleo', '--merge', '--hours', '0.01')).out, /needs web\/two first[^]*Merged pull request 2 \(web\/two\)[^]*Ann finished web\/one/);
+});
+
+it('what is still found in work that was sent back twice is a task of its own, and is done too', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  teach(path.dirname(bin), ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  const rest = /add (\\S+-rest)/.exec(orders)?.[1];
+  if (rest) board('add', rest, '--title', 'One more', '--done-when', 'it runs', '--after', task);
+  else if (task === 'web/one') { board('reject', task, 'Not yet ' + Date.now(), '--result', id); process.exit(0); }
+  board('confirm'`]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--hours', '0.02', '--yes'], { env });
+  assert.equal(ran.out.match(/Cleo sent back web\/one/g).length, 2);
+  assert.match(ran.out, /What Cleo still found in web\/one is a task of its own now: web\/one-rest[^]*Cleo confirmed web\/one[^]*Merged pull request 1[^]*Cleo confirmed web\/one-rest/);
 });
 
 it('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
