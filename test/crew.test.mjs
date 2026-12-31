@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { crewOf, neverStarted, orders, pick, pullRequest, saidBefore, trouble } from '../tool/crew.mjs';
+import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, trouble } from '../tool/crew.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
@@ -131,6 +131,49 @@ test('a check that no agent can fix does not go back to one', () => {
   assert.equal(saidBefore(newer, newer.tasks.get('web/a'), 'A check failed'), false);
 });
 
+test('a crew merges only what someone else tested and GitHub let through', () => {
+  const at = Date.parse('2026-12-30T10:00:00Z');
+  const commit = 'c'.repeat(40);
+  const task = (more = {}) => ({ state: 'done', result: { at, commit, who: worker('Codex') }, check: { who: worker('Grok'), ran: [{ command: 'node mine.mjs', code: 0 }] }, ...more });
+  const good = { number: 7, state: 'OPEN', headRefOid: commit, baseRefName: 'main', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  const says = (pr = {}, one = {}, more = {}) => ready({ ...good, ...pr }, task(one), { main: 'main', person: alex, seen: true, now: at + 1000, ...more });
+  assert.deepEqual(says(), { go: true });
+  assert.deepEqual(says({ mergeStateStatus: 'HAS_HOOKS', reviewDecision: 'APPROVED' }), { go: true });
+  // Nobody checked it yet, or it's over already.
+  assert.deepEqual(says({}, { state: 'to-check' }), {});
+  assert.deepEqual(says({ state: 'MERGED' }), {});
+  // Something still runs.
+  for (const pr of [{ statusCheckRollup: [...good.statusCheckRollup, { name: 'slow', status: 'IN_PROGRESS' }] }, { statusCheckRollup: [{ context: 'ci', state: 'PENDING' }] }, { mergeable: 'UNKNOWN' }, { mergeStateStatus: 'UNKNOWN' }]) assert.deepEqual(says(pr), { waiting: true });
+  // What a person has to look at.
+  for (const [pr, one, more, why] of [
+    [{}, { check: null }, {}, /Nobody else/],
+    [{}, { check: { who: worker('Codex'), ran: [{ code: 0 }] } }, {}, /Nobody else/],
+    [{}, {}, { seen: false }, /not one this crew started/],
+    [{}, { check: { who: worker('Grok'), ran: [] } }, {}, /ran no test/],
+    [{ headRefOid: 'd'.repeat(40) }, {}, {}, /nobody checked/],
+    [{ baseRefName: 'release' }, {}, {}, /another branch/],
+    [{ isDraft: true }, {}, {}, /draft/],
+    [{ statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'CANCELLED' }] }, {}, {}, /Not every check/],
+    [{ reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'BLOCKED' }, {}, {}, /needs an approval/],
+    [{ reviewDecision: 'CHANGES_REQUESTED' }, {}, {}, /rules/],
+    [{ mergeStateStatus: 'BEHIND' }, {}, {}, /moved on/],
+    [{ mergeStateStatus: 'BLOCKED' }, {}, {}, /rules/],
+    [{ mergeStateStatus: undefined }, {}, {}, /rules/],
+    [{ latestReviews: [{ state: 'COMMENTED', authorAssociation: 'MEMBER', submittedAt: '2026-12-30T10:05:00Z' }] }, {}, {}, /wrote about it/],
+  ]) assert.match(says(pr, one, more).why ?? 'nothing', why);
+  // A teammate's own agent checked it, on another computer.
+  assert.deepEqual(says({}, { check: { who: worker('Grok', 'crew1', 'Sam'), ran: [{ code: 0 }] } }, { seen: false }), { go: true });
+  // No checks: fine where there are none, and otherwise they may not have begun.
+  assert.deepEqual(says({ statusCheckRollup: [] }), { go: true });
+  assert.deepEqual(says({ statusCheckRollup: [] }, {}, { workflows: true }), { waiting: true });
+  assert.match(says({ statusCheckRollup: [] }, {}, { workflows: true, now: at + 3_600_000 }).why, /ran no checks/);
+  // Exactly that commit, the way the repository does it, and never past its rules.
+  const calls = [];
+  assert.equal(merge({ path: 'a/b' }, { number: 7 }, commit, 'SQUASH', (_, args) => { calls.push(args); return { status: 0 }; }), null);
+  assert.deepEqual(calls, [['pr', 'merge', '7', '-R', 'a/b', '--squash', '--match-head-commit', commit]]);
+  assert.equal(merge({ path: 'a/b' }, { number: 7 }, commit, 'MERGE', () => ({ status: 1, stderr: 'not allowed\n' })), 'not allowed');
+});
+
 test('a check that someone of this crew began and left is taken over, and one by anybody else is not', () => {
   const done = entry(worker('Codex'), 'done', 'web/a', { text: 'x', proof: 'y', commit: 'a'.repeat(40) });
   const board = boardOf(entry(alex, 'add', 'web/a'), entry(worker('Codex'), 'claim', 'web/a'), done, entry(worker('Grok'), 'check', 'web/a', { of: done.id }));
@@ -160,7 +203,8 @@ else if (orders.startsWith('Check')) {
   console.log('CLAUDE.md here:', existsSync('CLAUDE.md'));
   if (mode === 'messy') { writeFileSync('readme.txt', 'changed by a test'); }
   board('check', task, ...(orders.includes('--here') ? ['--here'] : []), '--run', mode === 'messy' ? 'true' : 'test -s work.txt');
-  board('confirm', task, 'ran it', '--result', id);
+  const where = /--where (\\S+)/.exec(orders)?.[1];
+  board('confirm', task, 'ran it', '--result', id, ...(where ? ['--where', where] : []));
 } else {
   board('claim', task);
   if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 5000));
@@ -173,7 +217,7 @@ else if (orders.startsWith('Check')) {
   board('done', task, 'did it', '--run', 'test -s work.txt');
 }`;
 
-async function ready(modes) {
+async function set(modes) {
   const { dir, clones: [clone] } = await team();
   const agent = path.join(dir, 'agent.mjs');
   writeFileSync(agent, AGENT);
@@ -185,7 +229,7 @@ async function ready(modes) {
 const env = { AGENT_BOARD_CREW_LOOK: '300', CLAUDECODE: '', AGENT_BOARD_AS: 'me' };
 
 test('a crew does what is on the board, has it checked by another, and stops', { skip }, async () => {
-  const { dir, clone } = await ready({ ann: 'works', bob: 'works' });
+  const { dir, clone } = await set({ ann: 'works', bob: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--yes'], { env });
   assert.equal(ran.code, 0, ran.err);
   assert.match(ran.out, /Ann finished web\/one/);
@@ -201,7 +245,7 @@ test('a crew does what is on the board, has it checked by another, and stops', {
 });
 
 test('one that keeps stopping is out, with its last words, and another does its task', { skip }, async () => {
-  const { clone } = await ready({ ann: 'quits', bob: 'works', cleo: 'works' });
+  const { clone } = await set({ ann: 'quits', bob: 'works', cleo: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--yes'], { env });
   assert.equal(ran.code, 0, ran.err);
   assert.match(ran.out, /Ann stopped without an answer .*exit code 3.*out of credits/);
@@ -209,7 +253,7 @@ test('one that keeps stopping is out, with its last words, and another does its 
 });
 
 test('it starts nothing without a yes, inside a crew, or for someone who turned the board off', { skip }, async () => {
-  const { clone } = await ready({ ann: 'works' });
+  const { clone } = await set({ ann: 'works' });
   const args = ['crew', '--build', 'ann'];
   assert.match((await exec(clone, args, { env })).out, /Nothing was started/);
   assert.match((await exec(clone, [...args, '--dry-run'], { env })).out, /2 to build \(web\/one, web\/two\)/);
@@ -221,7 +265,7 @@ test('it starts nothing without a yes, inside a crew, or for someone who turned 
 });
 
 test('Ctrl-C stops the agents too, and a second crew is refused while one runs', { skip }, async () => {
-  const { clone } = await ready({ ann: 'hangs' });
+  const { clone } = await set({ ann: 'hangs' });
   const child = spawn(process.execPath, [BOARD, 'crew', '--build', 'ann', '--yes'], { cwd: clone, env: { ...bare, ...env } });
   let out = '';
   await new Promise((resolve) => child.stdout.on('data', (chunk) => { out += chunk; if (/Ann starts/.test(out)) resolve(); }));
@@ -253,7 +297,7 @@ const until = async (what) => {
 };
 
 test('a crew that was stopped goes on where it was, and keeps the folder of what is not finished', { skip }, async () => {
-  const { dir, clone } = await ready({ ann: 'hangs', cleo: 'works' });
+  const { dir, clone } = await set({ ann: 'hangs', cleo: 'works' });
   const first = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one']);
   await until(() => logs(clone).includes('HANGING'));
   first.child.kill('SIGINT');
@@ -267,7 +311,7 @@ test('a crew that was stopped goes on where it was, and keeps the folder of what
 });
 
 test('after a crew was killed, a new one waits for the agents it left', { skip }, async () => {
-  const { clone } = await ready({ ann: 'hangs' });
+  const { clone } = await set({ ann: 'hangs' });
   const first = going(clone, ['--build', 'ann']);
   await until(() => logs(clone).includes('HANGING'));
   first.child.kill('SIGKILL');
@@ -284,7 +328,7 @@ test('after a crew was killed, a new one waits for the agents it left', { skip }
 });
 
 test('a dropped connection stops nobody', { skip }, async () => {
-  const { dir, clone } = await ready({ ann: 'works', cleo: 'works' });
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
   const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--stay']);
   await it.says(/Ann starts/);
   renameSync(path.join(dir, 'remote.git'), path.join(dir, 'away.git'));
@@ -297,7 +341,7 @@ test('a dropped connection stops nobody', { skip }, async () => {
 });
 
 test('one task that cannot be started costs nobody their place', { skip }, async () => {
-  const { dir, clone } = await ready({ ann: 'works', cleo: 'works' });
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
   const { createHash } = await import('node:crypto');
   mkdirSync(path.join(dir, 'alex-crew', `web-one-${createHash('sha256').update('web/one').digest('hex').slice(0, 4)}`), { recursive: true });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
@@ -307,7 +351,7 @@ test('one task that cannot be started costs nobody their place', { skip }, async
 });
 
 test('a check that changed files leaves the next one a clean folder', { skip }, async () => {
-  const { clone } = await ready({ ann: 'works', cleo: 'messy' });
+  const { clone } = await set({ ann: 'works', cleo: 'messy' });
   await exec(clone, ['add', 'web-one', '--title', 'Three']);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
   assert.equal(ran.out.match(/Cleo confirmed|Cleo stopped without/g)?.length >= 2, true, ran.out);
@@ -315,14 +359,76 @@ test('a check that changed files leaves the next one a clean folder', { skip }, 
 });
 
 test('a checker is not started inside a result that changes what steers agents', { skip }, async () => {
-  const { clone } = await ready({ ann: 'steers', cleo: 'works' });
+  const { clone } = await set({ ann: 'steers', cleo: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--yes'], { env });
   assert.match(ran.out, /Cleo confirmed web\/one/);
   assert.match(logs(clone), /CLAUDE\.md here: false/);
 });
 
+/** GitHub as far as a crew asks it: a pull request for each branch, which it really merges. */
+const GH = `#!${process.execPath}
+const { execFileSync } = require('node:child_process');
+const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const dir = __dirname;
+const git = (...a) => execFileSync('git', ['--git-dir', dir + '/../remote.git', ...a], { encoding: 'utf8' }).trim();
+const after = (flag) => args[args.indexOf(flag) + 1];
+if (args[0] === 'api') console.log('alex-on-github');
+else if (args[0] === 'repo') console.log('MERGE');
+else if (args[1] === 'list') {
+  const head = after('--head');
+  let sha = '';
+  try { sha = git('rev-parse', 'refs/heads/' + head); } catch {}
+  const number = head === 'web/one' ? 1 : 2;
+  console.log(JSON.stringify(sha ? [{ number, state: existsSync(dir + '/merged' + number) ? 'MERGED' : 'OPEN', headRefOid: sha, baseRefName: 'main', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: [], isCrossRepository: false }] : []));
+} else if (args[1] === 'merge') {
+  appendFileSync(dir + '/merges', args.join(' ') + '\\n');
+  writeFileSync(dir + '/merged' + args[2], '');
+} else process.exit(1);
+`;
+async function onGitHub(modes) {
+  const { dir, clone } = await set(modes);
+  mkdirSync(path.join(dir, 'bin'));
+  writeFileSync(path.join(dir, 'bin/gh'), GH);
+  chmodSync(path.join(dir, 'bin/gh'), 0o755);
+  git(clone, 'config', `url.${path.join(dir, 'remote.git')}.insteadOf`, 'https://github.com/alex/shop.git');
+  git(clone, 'config', 'remote.origin.url', 'https://github.com/alex/shop.git');
+  const merges = () => (existsSync(path.join(dir, 'bin/merges')) ? readFileSync(path.join(dir, 'bin/merges'), 'utf8').trim().split('\n') : []);
+  return { clone, merges, env: { ...env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } };
+}
+
+test('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
+  const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const args = ['crew', '--build', 'ann', '--check', 'cleo', '--yes'];
+  assert.match((await exec(clone, [...args, '--merge'], { env })).err, /a person merges.*settings merge=crew/);
+  assert.match((await exec(clone, ['settings', 'merge=crew'], { env: { ...env, AGENT_BOARD_AS: 'Codex' } })).err, /A person has to run settings to let a crew merge/);
+  assert.match((await exec(clone, ['settings', 'merge=crew'], { env })).out, /merge=crew/);
+  const without = await exec(clone, [...args, '--tasks', 'web/one'], { env });
+  assert.match(without.out, /Cleo confirmed web\/one/);
+  assert.deepEqual(merges(), []);
+  const ran = await exec(clone, [...args, '--merge'], { env });
+  assert.match(ran.out, /This program merges, as alex-on-github/);
+  // The one from before was checked by a crew that is gone, so nobody here knows that check.
+  assert.match(ran.out, /Pull request 1 waits for you to merge it \(web\/one\): Its check was not one this crew started/);
+  assert.match(ran.out, /Merged pull request 2 \(web\/two\)/);
+  assert.match(merges().join('\n'), /^pr merge 2 -R alex\/shop --merge --match-head-commit [0-9a-f]{40}$/);
+  assert.match((await exec(clone, ['show', 'web/two'], { env })).out, /Merged pull request 2: checked by Alex\/Cleo#crew1/);
+});
+
+test('what steers agents waits for a person, and its check counts for the right commit', { skip }, async () => {
+  const { clone, merges, env } = await onGitHub({ ann: 'steers', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--yes'], { env });
+  assert.match(ran.out, /waits for you to merge it \(web\/one\): It changes what steers agents/);
+  assert.deepEqual(merges(), []);
+  const done = git(clone, 'rev-parse', 'refs/remotes/origin/web/one');
+  assert.equal((await exec(clone, ['checked', done], { env })).code, 0);
+  const said = (await exec(clone, ['log', '--last', '20'], { env })).out;
+  assert.doesNotMatch(said, /another commit/i);
+});
+
 test('a long build keeps its claim, and a checker that quits is replaced by a builder', { skip }, async () => {
-  const { clone } = await ready({ ann: 'slow', bob: 'works', cleo: 'quits' });
+  const { clone } = await set({ ann: 'slow', bob: 'works', cleo: 'quits' });
   const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '30' } });
   assert.equal(ran.code, 0, ran.err);
   assert.match(ran.out, /Cleo is out for now/);

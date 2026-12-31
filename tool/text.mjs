@@ -276,9 +276,10 @@ export function change(event, { bare = false, board = null, me = null } = {}) {
 function changed(settings) {
   const [look] = Object.keys(settings).filter((key) => Object.hasOwn(LOOKS, key));
   if (look) return settings[look] ? `set the board's ${look} to ${quote(settings[look])}` : `cleared the board's ${look}`;
-  const { check, skip, ...rest } = settings;
+  const { check, skip, merge, ...rest } = settings;
   const said = Object.entries(rest).map(([key, value]) => `set ${key} to ${value}`);
   if (skip) said.unshift('set aside an entry by a newer version');
+  if (merge) said.unshift(merge === 'crew' ? 'let a crew merge' : 'left merging to people');
   if (check) said.unshift({ off: 'turned checking off for everyone', 'other-agent': 'set checking to: another agent or person', 'other-person': 'set checking to: another person' }[check]);
   return said.join(', ') || 'set up the board';
 }
@@ -288,7 +289,7 @@ const samePerson = (who, me) => !!who && who.person.toLowerCase() === me.person.
 
 /** How much a change matters to `me`: below 1 is about their own work. */
 function matters(board, me, event) {
-  if (isMe(event.lost?.who, me) || event.settings?.check) return -1;
+  if (isMe(event.lost?.who, me) || event.settings?.check || event.settings?.merge) return -1;
   const task = event.task && board.tasks.get(event.task);
   if (task && (isMe(task.holder, me) || isMe(task.result?.who, me) || (event.type === 'reject' && samePerson(task.result?.who, me)))) return 0;
   if (event.type === 'claim' && event.outside && inMyArea(board, event.task, me)) return 0;

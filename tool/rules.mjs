@@ -10,6 +10,8 @@ export const DEFAULTS = {
   staleMinutes: 45,
   hardAfterTries: 2,
   hardAfterMinutes: 60,
+  /** Who merges: "person", or "crew" when a crew started with --merge may do it too. */
+  merge: 'person',
 };
 
 export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20, links: 20, used: 20 };
@@ -96,14 +98,15 @@ export function readSettings(raw) {
   const keys = Object.keys(raw);
   // Older copies skip an entry with a setting they don't know. So these never share one with a setting that decides
   // something: every copy has to see that one.
-  if (keys.some((key) => Object.hasOwn(LOOKS, key)) && keys.length > 1) return null;
+  if (keys.some((key) => Object.hasOwn(LOOKS, key) || key === 'merge') && keys.length > 1) return null;
   for (const [key, value] of Object.entries(raw)) {
     if (Object.hasOwn(LOOKS, key)) {
       if (typeof value !== 'string' || clean(value) !== value || (value && !LOOKS[key](value))) return null;
       settings[key] = value;
     } else if (key === 'check' && ['other-agent', 'other-person', 'off'].includes(value)) settings.check = value;
+    else if (key === 'merge' && ['person', 'crew'].includes(value)) settings.merge = value;
     else if (key === 'skip' && typeof value === 'string' && ENTRY.test(value)) settings.skip = value;
-    else if (key !== 'check' && Object.hasOwn(DEFAULTS, key) && Number.isInteger(value) && value >= 1 && value <= 10_000) settings[key] = value;
+    else if (!['check', 'merge'].includes(key) && Object.hasOwn(DEFAULTS, key) && Number.isInteger(value) && value >= 1 && value <= 10_000) settings[key] = value;
     else return null;
   }
   return settings;
@@ -497,6 +500,9 @@ function apply(board, event) {
     const strength = { off: 0, 'other-agent': 1, 'other-person': 2 };
     if (isAgent(event.who) && strength[event.settings.check] < strength[board.config.check]) {
       throw new Refused('A person has to run settings to weaken the check. An agent app cannot do that.');
+    }
+    if (isAgent(event.who) && event.settings.merge === 'crew' && board.config.merge !== 'crew') {
+      throw new Refused('A person has to run settings to let a crew merge. An agent app cannot do that.');
     }
     const { skip: _, ...changed } = event.settings;
     board.config = { ...board.config, ...changed }; // from this entry on; what came before keeps its rules

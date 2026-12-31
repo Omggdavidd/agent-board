@@ -331,6 +331,19 @@ describe('settings', () => {
     }
   });
 
+  it('lets only a person allow a crew to merge, and anyone take that back', () => {
+    const b = board();
+    assert.equal(b.read().config.merge, 'person');
+    b.refuse(/person has to run settings/, 1, alex, 'settings', undefined, { settings: { merge: 'crew' } });
+    b.act(2, human, 'settings', undefined, { settings: { merge: 'crew' } });
+    assert.equal(b.read().config.merge, 'crew');
+    b.act(3, alex, 'settings', undefined, { settings: { merge: 'person' } });
+    assert.equal(b.read().config.merge, 'person');
+    // An older copy would skip both, and then not know about the check.
+    b.log.push({ id: 'two', raw: { v: 1, type: 'settings', who: human, at: T0 + 4 * MIN, settings: { merge: 'crew', check: 'off' } } });
+    assert.equal(b.read().config.merge, 'person');
+  });
+
   it('apply from their own entry on, and a malformed one changes nothing', () => {
     const b = board();
     b.act(0, alex, 'claim', 'a');

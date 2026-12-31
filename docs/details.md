@@ -79,9 +79,29 @@ It needs git 2.45. It can't see that two changes break each other when git can m
 | Antigravity | A list of commands it may run. That list lets it run `node`, which can do anything, so this is no wall. Its own `auto` mode wasn't offered on the account we tried |
 | Copilot CLI | Its assisted approval |
 
-All are told never to merge, push to the main branch or force-push. That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
+All are told never to merge, push to the main branch or force-push, also when [the crew may merge](#who-merges). That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
 
 **Pull requests.** On GitHub, with its `gh` command signed in, the crew looks once a minute at those its own agents opened in the last week, also after a restart. A fork's branch of the same name is ignored, and so is a review by someone outside the repository's team. One with a failed check, a review that asks for changes, or a conflict goes back on the board as rejected by "Crew". It passes on which check failed, never what a reviewer wrote: the builder reads that there. When GitHub didn't start the checks at all, over a payment for example, or the builder already looked and changed nothing, the crew tells you instead. After 4 tries it leaves the task to you.
+
+<a id="who-merges"></a>**Who merges.** A person, unless you choose otherwise. To let a crew do it, someone on the team allows it once, for everyone, and whoever starts a crew asks for it each time:
+
+```bash
+node .agent-board/board.mjs settings merge=crew
+node .agent-board/board.mjs crew --merge
+```
+
+The agents are still told never to merge. The crew program does it, with your `gh`, so under your name. It merges a pull request that its own agents made when all of this is so:
+
+- Another agent confirmed it after running a test of its own that passed. This crew started that agent, or it's someone else's.
+- The pull request is at exactly the commit that was checked, goes into the main branch, and isn't a draft.
+- Every check on GitHub is over, and passed or was skipped. If the repository has workflows and none ran, it doesn't merge.
+- GitHub's own rules are met, such as an approval. It never goes past them.
+- Nobody on the team asked for changes, or left a review comment since the work was finished.
+- It changes nothing that steers agents, such as `AGENTS.md` or `.claude`, and nothing in `.github`, where its own checks are.
+
+For anything else it says once why the pull request waits for you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
+
+What the board says about who checked what isn't proven, so this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 
 **When one stops halfway,** out of credits for example, it's started once more. The second time in a row it's out, its last words are shown, and its task goes to another. A dropped connection doesn't count.
 
@@ -168,6 +188,7 @@ Each time an agent writes on the board, the tokens it used since its last entry 
 | Setting | What it does | Unless you change it |
 | --- | --- | --- |
 | `check` | Who may confirm a result: `other-agent`, `other-person` or `off` | `other-agent` |
+| `merge` | Who merges: `person`, or `crew` for [a crew started with `--merge`](#who-merges) too. Only a person can set `crew` | `person` |
 | `checkInMinutes` | When a worker who wrote nothing is reminded to | 30 |
 | `staleMinutes` | When a silent task can be taken over | 45 |
 | `hardAfterTries`, `hardAfterMinutes` | When a task is marked hard | 2 tries, 60 minutes |

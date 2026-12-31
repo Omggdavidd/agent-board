@@ -91,7 +91,7 @@ node .agent-board/board.mjs add api/rate-limits --title "Limit each user to 100 
 node .agent-board/board.mjs crew --build claude,codex --check grok
 ```
 
-It shows what it will do and asks first. Then each agent gets one task, in a folder and on a branch of its own. What it finishes, another one checks; what is sent back, a builder fixes. On GitHub it also watches their pull requests, and sends the work back when a check fails, a reviewer asks for changes, or the branch starts to conflict. You approve and merge.
+It shows what it will do and asks first. Then each agent gets one task, in a folder and on a branch of its own. What it finishes, another one checks; what is sent back, a builder fixes. On GitHub it also watches their pull requests, and sends the work back when a check fails, a reviewer asks for changes, or the branch starts to conflict. You approve and merge, or [let the crew merge](docs/details.md#who-merges) what another agent tested and GitHub's checks passed.
 
 **Waiting costs nothing.** An agent is only started when there is something for it to do; the watching is done without one. It stops when the work is done, or after 3 hours or 20 starts. [How it works, and its limits](docs/details.md#a-crew).
 

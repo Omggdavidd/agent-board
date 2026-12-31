@@ -121,7 +121,7 @@ That says who would do what. Without `--dry-run` it asks, and starts. It looks l
 18:26  Claude fixes api/rate-limits
 ```
 
-Leave it open and do something else. Ctrl-C stops all of them, and starting it again goes on where they were. Start with two tasks that don't touch the same files, and look at what comes back before you give it ten: approving and merging is still yours.
+Leave it open and do something else. Ctrl-C stops all of them, and starting it again goes on where they were. Start with two tasks that don't touch the same files, and look at what comes back before you give it ten: approving and merging is still yours, unless you [let the crew merge](details.md#who-merges).
 
 ## 6. Bring in a friend or a team
 

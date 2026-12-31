@@ -90,6 +90,8 @@ Running several agents
                                     who does what; claude,claude is two of them. Builders also check when no checker is free
        --tasks web/a,web/b          only these. Otherwise what you added or made; --team takes everyone's
        --hours 3 --runs 20          when to stop at the latest; --stay waits for more work until then
+       --merge                      merges a pull request itself, once another agent's own test and every check on GitHub
+                                    passed. Without it a person does. A person has to allow it first: settings merge=crew
        --dry-run                    only shows what it would do
                                     another app, another account or other settings, on this computer only:
                                     git config agentboard.crew.<name> "<command that reads its task from standard input>"
@@ -121,6 +123,7 @@ Setting up
   invite                            a message to send a teammate, who gives it to their agent to get set up
   settings [name=value]             check=other-agent|other-person|off, staleMinutes, checkInMinutes, …
                                     only a person may weaken the check; agents may make it stricter
+                                    merge=crew lets a crew merge when it's started with --merge; merge=person takes it back
                                     for the page: "name=My shop", "about=…", "color=#2f6fed". For findings:
                                     "kinds=decision, endpoint" says which words --kind takes. "name=" clears one
   area [<name> --does "…" --checks "…"]
@@ -156,7 +159,7 @@ const COMMANDS = {
   checked: { args: ['commit?'], run: checked },
   status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
-  crew: { args: [], options: { build: text, check: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, 'dry-run': flag, yes: flag }, run: startCrew },
+  crew: { args: [], options: { build: text, check: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, merge: flag, 'dry-run': flag, yes: flag }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   unread: { args: [], run: unread },
@@ -786,7 +789,7 @@ function settings(ctx, { change: wanted }) {
     if (!look && key !== 'skip' && !Object.hasOwn(DEFAULTS, key ?? '')) throw new Refused(`Settings are ${[...Object.keys(DEFAULTS), ...Object.keys(LOOKS)].join(', ')}. Change one with name=value.`);
     const value = key === 'kinds' ? [...new Set(typed.split(/[\s,]+/).filter(Boolean))].join(' ') : look ? clean(typed) : typed;
     if (look && value && !LOOKS[key](value)) throw new Refused({ name: 'A name takes up to 60 characters.', about: 'The line about it takes up to 140 characters.', color: 'A color is written as #2f6fed: a # and six digits or letters a to f.', kinds: `Kinds are words in small letters, such as decision, endpoint or schema. At most ${LIMITS.members}.` }[key]);
-    put(ctx, { type: 'settings', settings: { [key]: look || key === 'check' || key === 'skip' ? value : Number(value) } });
+    put(ctx, { type: 'settings', settings: { [key]: look || ['check', 'merge', 'skip'].includes(key) ? value : Number(value) } });
   }
   const { config } = current(ctx);
   for (const key of Object.keys(DEFAULTS)) say(`${key}=${config[key]}`);
