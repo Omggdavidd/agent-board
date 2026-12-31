@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { render } from '../tool/online.mjs';
+import { forPage } from '../tool/page.mjs';
+import { next } from '../tool/next.mjs';
+import { MOST_TASKS, readPlan, rounds } from '../tool/plan.mjs';
+import { Refused, decide, replay } from '../tool/rules.mjs';
+import { brief, concerns, show, status } from '../tool/text.mjs';
+import { exec, git, team } from './helpers.mjs';
+
+const PAGE = `# A shop
+Why we build it, for people.
+
+## Goal
+Sell things. After: nothing is read here.
+
+## web/base
+Set up the app
+Next.js, in \`web/\`. Leave api/ alone.
+\`\`\`
+## not/a-task
+Done when: not this either
+\`\`\`
+Done when: npm test passes
+
+## \`web/list\`
+Show all orders
+**Done when:**
+- /orders lists them
+- newest first
+- After: web/base, \`api/orders\`.
+
+### api/orders ###
+Read orders
+Done when: GET /orders answers
+After: none
+`;
+const none = () => false;
+const task = (name, after = '') => `## ${name}\nDo ${name}\nDone when: it runs\nAfter: ${after || 'none'}\n`;
+
+describe('a page of work', () => {
+  it('is read as tasks, with what each asks for', () => {
+    const { tasks, left, wrong } = readPlan(PAGE.replaceAll('\n', '\r\n'));
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(left, ['Goal']);
+    assert.deepEqual(tasks.map((one) => [one.task, one.title, one.after]), [['web/base', 'Set up the app', []], ['web/list', 'Show all orders', ['web/base', 'api/orders']], ['api/orders', 'Read orders', []]]);
+    assert.match(tasks[0].text, /Leave api\/ alone\.\n```\n## not\/a-task/);
+    assert.equal(tasks[0].doneWhen, 'npm test passes');
+    assert.equal(tasks[1].doneWhen, '- /orders lists them\n- newest first');
+  });
+
+  it('is put in rounds of what can run at the same time', () => {
+    const order = (page, there = none) => rounds(readPlan(page), there).map((round) => round.map((one) => one.task));
+    assert.deepEqual(order(PAGE), [['web/base', 'api/orders'], ['web/list']]);
+    assert.deepEqual(order(PAGE, (id) => id === 'web/base'), [['api/orders'], ['web/list']], 'what is there already is not added again');
+    assert.deepEqual(order(task('a', 'old'), (id) => id === 'old'), [['a']]);
+  });
+
+  it('says all that is wrong with it at once', () => {
+    const no = (page, ...patterns) => assert.throws(() => rounds(readPlan(page), none), (error) => error instanceof Refused && patterns.every((one) => one.test(error.message)) || assert.fail(error.message));
+    no('Just words', /no task in it/);
+    no(`## a\n\n## b\n${'x'.repeat(141)}\nDone when: y\nAfter: Not A, c\n${task('a')}`, /a has no title/, /a doesn't say when/, /a is there twice/, /b has a title of 141/, /"Not"/, /b comes after c, which is not/);
+    no(task('a', 'a'), /a comes after itself/);
+    no(task('d', 'a') + task('a', 'b') + task('b', 'c') + task('c', 'a'), /could ever start: a after b after c after a\./);
+    no(Array.from({ length: MOST_TASKS + 1 }, (_, i) => task(`t${i}`)).join(''), /has 61 tasks/);
+  });
+});
+
+const T0 = Date.parse('2026-12-29T09:00:00Z');
+const alex = { person: 'Alex', agent: 'Claude' };
+const sam = { person: 'Sam', agent: 'Codex' };
+function board() {
+  const log = [];
+  let at = T0;
+  const read = () => replay(log);
+  const act = (who, type, id, given = {}) => log.push({ id: `e${log.length}00000000`, raw: decide(read(), { type, who, task: id, ...(['confirm', 'reject'].includes(type) ? { of: read().tasks.get(id).result.id } : {}), ...given }, (at += 60_000)) });
+  const refuse = (pattern, ...args) => assert.throws(() => act(...args), (error) => error instanceof Refused && pattern.test(error.message) || assert.fail(error.message));
+  return { log, act, read, refuse, now: () => at };
+}
+const DONE = { text: 'did', proof: 'p' };
+
+describe('a task that comes after another', () => {
+  const set = () => {
+    const b = board();
+    b.act(alex, 'add', 'web/base', { title: 'Base', doneWhen: 'npm test passes' });
+    b.act(alex, 'add', 'web/list', { title: 'List', text: 'Newest first', after: ['web/base'] });
+    return b;
+  };
+  const offers = (b, who) => next(b.read(), who, b.now()).map((one) => one.task.id);
+
+  it('is offered and given to nobody until that one is done, unless they insist', () => {
+    const b = set();
+    assert.deepEqual(offers(b, sam), ['web/base']);
+    b.refuse(/web\/list comes after web\/base \(nobody is on it\)/, sam, 'claim', 'web/list');
+    b.act(alex, 'claim', 'web/base');
+    b.act(alex, 'done', 'web/base', DONE);
+    b.refuse(/waiting for a check/, sam, 'claim', 'web/list');
+    b.act(sam, 'confirm', 'web/base', { checked: 'ran it' });
+    assert.deepEqual(offers(b, sam), ['web/list']);
+    b.act(sam, 'claim', 'web/list');
+    const c = set();
+    c.act(sam, 'claim', 'web/list', { anyway: true });
+    assert.equal(c.read().tasks.get('web/list').holder.person, 'Sam');
+  });
+
+  it('can only come after what is there, so nothing can wait in a circle', () => {
+    const b = set();
+    b.refuse(/no task called web\/gone/, alex, 'add', 'x', { after: ['web/gone'] });
+    b.refuse(/can't come after itself/, alex, 'add', 'x', { after: ['x'] });
+    // Written past the rules, by hand: it's left out rather than waited for.
+    const log = [...b.log, { id: 'x', raw: { v: 1, type: 'add', who: alex, at: b.now() + 1, task: 'y', after: ['z', 'y', 'web/base'] } }, { id: 'z', raw: { v: 1, type: 'add', who: alex, at: b.now() + 2, task: 'z', after: ['y'] } }];
+    assert.deepEqual(replay(log).tasks.get('y').after, ['web/base']);
+  });
+
+  it('tells who builds on it when it is sent back later, and leaves their claim alone', () => {
+    const b = set();
+    for (const [who, ...rest] of [[alex, 'claim', 'web/base'], [alex, 'done', 'web/base', DONE], [sam, 'confirm', 'web/base', { checked: 'c' }], [sam, 'claim', 'web/list'], [{ person: 'Kim' }, 'reject', 'web/base', { why: 'broken' }]]) b.act(who, ...rest);
+    assert.equal(b.read().tasks.get('web/list').state, 'claimed');
+    assert.equal(concerns(b.read(), sam, b.read().events.at(-1)), true);
+    b.act(sam, 'note', 'web/list', { text: 'still on it' });
+    b.act(sam, 'done', 'web/list', DONE);
+  });
+
+  it('says so everywhere it is shown', () => {
+    const b = set();
+    const [now, read] = [b.now(), b.read()];
+    assert.match(status(read, now), /Open \(1\)[\s\S]*web\/base[\s\S]*Not yet, because they come after another task \(1\)[\s\S]*comes after "web\/base"/);
+    assert.match(status(read, now, { mine: sam }), /1 that comes after a task that isn't done/);
+    assert.match(show(read, read.tasks.get('web/list'), now), /about it[\s\S]*Newest first[\s\S]*Comes after: "web\/base" \(nobody is on it\)/);
+    assert.match(show(read, read.tasks.get('web/base'), now), /done when[\s\S]*npm test passes/);
+    assert.match(brief(read, sam, now), /1 more can start once/);
+    assert.match(render(read, now), /\*\*web\\\/list\*\* List<br>Comes after web\\\/base\./);
+    const open = forPage(read, null, null, { repo: 'r', now, online: null }).groups.open;
+    assert.deepEqual(open.map((t) => [t.id, t.waits]), [['web/base', []], ['web/list', ['web/base']]]);
+  });
+});
+
+describe('plan', () => {
+  it('shows the list, writes nothing without a yes, and then writes all of it at once', async () => {
+    const { clones: [alex, sam] } = await team();
+    const how = await exec(alex, ['plan']);
+    assert.match(how.out, /Turn the work into tasks/);
+    writeFileSync(path.join(alex, 'plan.md'), PAGE);
+    const shown = await exec(alex, ['plan', 'plan.md'], { env: { AGENT_BOARD_AS: 'Claude' } });
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /3 tasks\. Up to 2 agents can work at the same time/);
+    assert.match(shown.out, /not read as one: "Goal"/);
+    assert.match(shown.out, /Nothing is on the board yet/);
+    const count = () => Number(git(alex, 'ls-remote', 'origin').split('\n').length && git(path.join(alex, '../remote.git'), 'for-each-ref', '--format=%(refname)').split('\n').filter((ref) => /board/.test(ref)).map((ref) => git(path.join(alex, '../remote.git'), 'rev-list', '--count', ref))[0]);
+    const before = count();
+    const yes = await exec(alex, ['plan', 'plan.md', '--yes'], { env: { AGENT_BOARD_AS: 'Claude' } });
+    assert.match(yes.out, /All 3 are on the board/);
+    assert.equal(count(), before + 3);
+    const { out } = await exec(sam, ['status']);
+    assert.match(out, /Open \(2\)/);
+    assert.match((await exec(sam, ['claim', 'web/list'])).err, /comes after web\/base \(nobody is on it\), api\/orders/);
+    assert.match((await exec(sam, ['claim', 'web/base'])).out, /What it asks for[\s\S]*Leave api\/ alone[\s\S]*npm test passes/);
+    assert.match((await exec(alex, ['plan', 'plan.md', '--yes'])).out, /Already on the board[^\n]*web\/base, web\/list, api\/orders[\s\S]*nothing new/);
+  });
+
+  it('writes none of it when one part is refused', async () => {
+    const { clones: [alex] } = await team();
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    writeFileSync(path.join(alex, 'plan.md'), `${task('a')}${task('b').replace('it runs', token)}`);
+    const { code, err } = await exec(alex, ['plan', 'plan.md', '--yes']);
+    assert.notEqual(code, 0);
+    assert.match(err, /keeps everything for good/);
+    assert.match((await exec(alex, ['status'])).out, /nothing/i);
+    assert.match((await exec(alex, ['plan', 'gone.md'])).err, /can't be read \(ENOENT\)/);
+    assert.match((await exec(alex, ['add', 'c', '--title', 'C', '--done-when', 'it runs', '--after', 'gone'])).err, /no task called gone/);
+    assert.match((await exec(alex, ['plan', '-', '--yes'], { input: task('a') + task('b', 'a') })).out, /They go one after the other[\s\S]*All 2 are/);
+  });
+});

@@ -113,7 +113,7 @@ export function readSettings(raw) {
 }
 
 const TYPES = new Set(['settings', 'area', 'add', 'claim', 'note', 'stuck', 'say', 'release', 'done', 'check', 'confirm', 'reject', 'finding']);
-const FIELDS = ['title', 'text', 'tried', 'next', 'proof', 'checked', 'why', 'where'];
+const FIELDS = ['title', 'doneWhen', 'text', 'tried', 'next', 'proof', 'checked', 'why', 'where'];
 
 /** Area member lists (--does / --checks), checked on read-back and deduplicated without regard to case. */
 export function readMembers(raw) {
@@ -213,7 +213,7 @@ export function readEvent(raw) {
   if (finding) Object.assign(event, { name: raw.name, state: raw.state, ...(isKind(raw.kind) ? { kind: raw.kind } : {}) });
   // A bad list is left out and the entry still counts. Older copies don't know these lists, and every copy has to give a
   // task the same state.
-  for (const key of finding ? ['from', 'leads'] : raw.type === 'done' ? ['built'] : []) {
+  for (const key of finding ? ['from', 'leads'] : raw.type === 'done' ? ['built'] : raw.type === 'add' ? ['after'] : []) {
     const links = readLinks(raw[key]);
     if (links) event[key] = links;
   }
@@ -320,6 +320,10 @@ function mayCheck(task, { who, of }, config, act, deciding) {
   }
 }
 
+export const STATES = { open: 'nobody is on it', claimed: 'being worked on', 'to-check': 'waiting for a check', done: 'done' };
+/** The tasks this one comes after that aren't done yet. */
+export const waitsFor = (board, task) => (task.after ?? []).filter((name) => board.tasks.has(name) && board.tasks.get(name).state !== 'done');
+
 /** Whether this worker's answer would count, for picking what to check. The rule itself is the one above. */
 export function canCheck({ config }, task, who) {
   try {
@@ -338,9 +342,17 @@ function notTakenBack(task, { of }) {
 
 /** Each rule changes the task or throws `Refused`. `at` is the entry's own time, so every reader decides the same. */
 const RULES = {
-  add(task, event, _config, fresh) {
+  add(task, event, _config, fresh, board) {
     if (!fresh) throw new Refused(`${task.id} is already on the board.`);
     task.title = event.title ?? '';
+    if (event.text) task.about = event.text;
+    if (event.doneWhen) task.doneWhen = event.doneWhen;
+    if (!event.after?.length) return;
+    for (const name of board.deciding ? event.after : []) {
+      if (!board.tasks.has(name)) throw new Refused(name === task.id ? `${name} can't come after itself.` : `There is no task called ${name} on the board for ${task.id} to come after. Add that one first.`);
+    }
+    // Only what was there before it, so tasks can never wait for each other in a circle.
+    task.after = event.after.filter((name) => name !== task.id && board.tasks.has(name));
   },
   claim(task, { who, at, title, take, anyway }, config, _fresh, board) {
     if (task.state === 'done') throw new Refused(`${task.id} is done ("${shown(task.result.who)}"). Pick another task.`);
@@ -377,6 +389,11 @@ const RULES = {
     if (board.deciding && outside && !returning && !takingBack && !anyway) {
       const owners = area.does.map((n) => `"${n}"`).join(', ');
       throw new Refused(`${task.id} is in ${area.doesFrom} (${owners}). Pick another task, or add --anyway.`);
+    }
+    // Refused only before it's written too, and for the same reason.
+    const waits = waitsFor(board, task);
+    if (board.deciding && waits.length && !returning && !takingBack && !anyway) {
+      throw new Refused(`${task.id} comes after ${waits.map((name) => `${name} (${STATES[board.tasks.get(name).state]})`).join(', ')}. Pick another task: next. Or add --anyway, if it doesn't need that.`);
     }
     if (title && !task.title) task.title = title;
     if (!task.holder) Object.assign(task, { holder: who, since: at, stuck: null });
@@ -616,7 +633,7 @@ export function decide(board, raw, now) {
     ...(task ? { task } : {}),
     ...(name ? { name, state } : {}),
     ...(event.kind ? { kind: event.kind } : {}),
-    ...Object.fromEntries(['from', 'leads', 'built'].filter((key) => event[key]).map((key) => [key, event[key]])),
+    ...Object.fromEntries(['from', 'leads', 'built', 'after'].filter((key) => event[key]).map((key) => [key, event[key]])),
     ...(settings ? { settings } : {}),
     ...(type === 'area' ? { area: event.area, ...(event.clear ? { clear: true } : {}), ...(event.does !== undefined ? { does: event.does } : {}), ...(event.checks !== undefined ? { checks: event.checks } : {}) } : {}),
     ...(event.take ? { take: true } : {}),
@@ -650,12 +667,13 @@ export function checkReport(task) {
 export const REPORTED = "Runs are what each computer reported. The board can't prove them.";
 const trim = (who) => Object.fromEntries(Object.entries(who).filter(([, value]) => value));
 
-/** A task with everything that depends on the time of reading. */
-export function view(task, now, config) {
+/** A task with everything that depends on the time of reading, and with the board also on what else is there. */
+export function view(task, now, config, board = null) {
   const stale = isStale(task, now, config);
   const until = task.holder ? Math.min(now, staleAt(task, config)) : 0;
   const worked = task.worked + (task.holder ? Math.max(0, until - task.since) : 0);
   const open = task.state !== 'done';
+  const waits = board && (task.state === 'open' || stale) ? waitsFor(board, task) : [];
   return {
     ...task,
     checking: (task.checking ?? []).filter((one) => task.state === 'to-check' && one.of === task.result?.id && now <= one.at + config.staleMinutes * MINUTE),
@@ -664,7 +682,8 @@ export function view(task, now, config) {
     due: task.state === 'claimed' && !stale && now - task.seen > config.checkInMinutes * MINUTE,
     worked,
     hard: open && task.state !== 'to-check' && (task.tries >= config.hardAfterTries || worked >= config.hardAfterMinutes * MINUTE),
-    free: task.state === 'open' || stale,
+    free: (task.state === 'open' || stale) && !waits.length,
+    waits,
   };
 }
 

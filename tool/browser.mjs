@@ -116,6 +116,7 @@ function hint(t) {
   if (t.check) return t.check.ran?.length ? `Ran ${runs(t.check)}` : t.check.checked;
   if (t.checking?.length) return `Being checked by ${t.checking.map((one) => one.who.full).join(', ')}`;
   if (t.state === 'to-check' && t.checks?.length) return `Usually checked by ${t.checks.join(', ')}.`;
+  if (t.waits?.length) return `Comes after ${t.waits.slice(0, 3).join(', ')}${t.waits.length > 3 ? ` and ${t.waits.length - 3} more` : ''}.`;
   if (t.state !== 'open') return '';
   const tried = t.notes.filter((n) => n.tried).at(-1);
   return tried && tried.at >= (t.sentBack?.at ?? 0) ? tried.tried : (t.sentBack?.why ?? '');
@@ -148,6 +149,8 @@ function build(t) {
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
   if (!more.childNodes.length) more.append(el('p', 'text soft', 'Nobody has worked on it yet.'));
+  if (t.doneWhen) more.prepend(fact('Done when', t.doneWhen));
+  if (t.about) more.prepend(fact('', t.about));
   if (t.tokens) more.append(fact('Tokens', t.tokens));
   if (t.project) more.append(el('p', '', link(t.key, `See all of ${t.project}`)));
   return el('details', '', keyed(el('summary', '', task, el('span', 'chain', ...chain(t)), icon('open')), `task ${idOf(t)}`), more);
@@ -184,7 +187,7 @@ function doubts(b) {
 
 const GROUPS = { trouble: 'Needs someone', check: 'Waiting for a check', working: 'Being worked on', open: 'Open', done: 'Done' };
 /** What each heading means, for someone who sees it for the first time. */
-const MEANS = { trouble: 'Stuck, or not heard from in a while', check: 'Finished, but nobody else has tried it yet', working: 'Someone is on it', open: 'Free for anyone to take' };
+const MEANS = { trouble: 'Stuck, or not heard from in a while', check: 'Finished, but nobody else has tried it yet', working: 'Someone is on it', open: 'Nobody is on it yet' };
 const SAID = { trouble: 'need someone', check: 'to check', working: 'being worked on', open: 'open', done: 'done' };
 const STATE = { untested: 'not checked yet', checked: 'checked', dead: 'dead end' };
 const SHOWN = 100;

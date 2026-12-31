@@ -575,13 +575,13 @@ function entry({ pick, chance }, board, at) {
   const by = known?.holder && chance(0.8) ? known.holder : who;
   const of = chance(0.9) ? known?.result?.id : pick([undefined, 'zz', 3, 'e0']);
   const base = { v: 1, at, who };
-  const extra = chance(0.3) ? { [pick(['from', 'leads', 'built', 'kind', 'author', 'caught'])]: chance(0.5) ? list() : pick(['schema', 'Not One', alex, 'x'.repeat(30)]) } : {};
+  const extra = chance(0.3) ? { [pick(['from', 'leads', 'built', 'kind', 'author', 'caught', 'after', 'doneWhen'])]: chance(0.5) ? list() : pick(['schema', 'Not One', alex, 'x'.repeat(30)]) } : {};
   const type = !known ? pick(['claim', 'claim', 'add', 'finding', 'note']) : { open: pick(['claim', 'claim', 'claim', 'say', 'finding', 'reject']), claimed: pick(['done', 'done', 'note', 'stuck', 'release', 'claim', 'finding']), 'to-check': pick(['confirm', 'confirm', 'reject', 'check', 'claim', 'finding']), done: pick(['reject', 'say', 'finding', 'claim']) }[known.state];
   if (chance(0.04)) return { ...base, type: 'settings', settings: pick([{ check: 'off' }, { check: 'other-person' }, { check: 'other-agent' }, { staleMinutes: 5 }, { nope: 1 }]) };
   if (chance(0.04)) return { ...base, type: 'area', area: pick(['api', 'all']), ...pick([{ does: ['Sam'] }, { checks: ['Codex'] }, { clear: true }, { does: ['x/y/z'] }]) };
   if (chance(0.03)) return pick([null, 3, [], { ...base, type: 'later' }, { ...base, v: 3, type: 'done', task }, { ...base, type, task, who: null }, { ...base, type, task, at: -1 }]);
   const given = {
-    add: { title: 'new title' }, claim: { ...(chance(0.3) ? { take: true } : {}), ...(chance(0.3) ? { anyway: true } : {}) }, note: { text: 'n', ...(chance(0.5) ? { tried: 't' } : {}) }, stuck: { text: 's' }, say: { text: 'hi' },
+    add: { title: 'new title', text: pick([undefined, 'about it']), doneWhen: pick([undefined, 7, 'it runs']), after: list() }, claim: { ...(chance(0.3) ? { take: true } : {}), ...(chance(0.3) ? { anyway: true } : {}) }, note: { text: 'n', ...(chance(0.5) ? { tried: 't' } : {}) }, stuck: { text: 's' }, say: { text: 'hi' },
     release: { tried: chance(0.9) ? 't' : '', next: 'n' }, check: { of }, confirm: { of, checked: 'c', ran: chance(0.5) ? [{ command: 'x', code: pick([0, 0, 1]) }] : [] }, reject: { of, why: 'w' },
     done: { text: 'd', proof: chance(0.9) ? 'p' : '', built: list(), tried: pick([undefined, 't']), next: pick([undefined, 7, 'n']) },
     finding: { name: pick(FOUND), text: chance(0.95) ? 'cookie session' : '', state: pick(['dead', 'untested', 'checked', 'checked', 'odd']), from: list(), leads: list(), kind: pick(['schema', 'X', undefined, null, 5]) },
@@ -590,7 +590,7 @@ function entry({ pick, chance }, board, at) {
   return { ...base, type, who: mine ? by : who, ...(type === 'finding' ? (chance(0.5) ? { task } : {}) : { task }), ...given, ...extra };
 }
 
-const NEW = ['merge', 'kind', 'from', 'leads', 'built', 'author', 'caught'];
+const NEW = ['merge', 'doneWhen', 'after', 'about', 'waits', 'kind', 'from', 'leads', 'built', 'author', 'caught'];
 /** Everything about a board that an older copy knows too. */
 const old = (value) => JSON.stringify({ tasks: [...value.tasks], findings: [...value.findings].map(([name, f]) => [name, { ...f, firstAt: undefined }]), areas: [...value.areas], config: value.config, last: value.last, newer: value.newer, events: value.events }, (key, v) => (NEW.includes(key) ? undefined : v));
 

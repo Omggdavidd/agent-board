@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
-import { LIMITS, LOOKS, REPORTED, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { LIMITS, LOOKS, REPORTED, STATES, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** A path as it can be typed. Windows has shells that know only double quotes, so there it's those for any plain name. */
 export const typedPath = (from, windows = path.sep !== '/') =>
@@ -28,7 +28,7 @@ const typed = (who) => quote(shown(who)) + (who.login ? ` (@${who.login})` : '')
 /** The same for text that may run over several lines, such as test output: whole, with a mark before each line. */
 export const block = (text, title = '') => `${title && `    ${title}\n`}${clean(text, 4000, true).replace(/^/gm, '    | ')}`;
 
-export const views = (board, now) => [...board.tasks.values()].map((task) => view(task, now, board.config));
+export const views = (board, now) => [...board.tasks.values()].map((task) => view(task, now, board.config, board));
 
 const UNCHECKED = 'Checking is off: nobody has to check finished work on this board.';
 
@@ -52,7 +52,7 @@ const byOrder = (all) => {
     trouble: by((t) => trouble(t) === 'stuck' || trouble(t) === 'quiet'),
     check: by((t) => t.state === 'to-check'),
     working: by((t) => t.state === 'claimed' && !t.stale && !t.stuck),
-    open: by((t) => t.state === 'open'),
+    open: by((t) => t.state === 'open').sort((a, b) => !!a.waits.length - !!b.waits.length),
     done: by((t) => t.state === 'done').reverse(),
   };
 };
@@ -72,23 +72,24 @@ const inMyArea = (board, task, me) => {
 /** What `me` holds or got back, what they can check, and what they can start: the same work `next` picks from. */
 export function mineViews(board, me, now) {
   return views(board, now).filter(
-    (t) => holds(t.holder, me) || (t.state === 'to-check' && canCheck(board, t, me) && checksHere(board, t, me)) || ((t.state === 'open' || t.stale) && (buildsHere(board, t, me) || (t.sentBack && samePerson(t.result?.who, me)))),
+    (t) => holds(t.holder, me) || (t.state === 'to-check' && canCheck(board, t, me) && checksHere(board, t, me)) || ((t.state === 'open' || t.stale) && ((!t.waits.length && buildsHere(board, t, me)) || (t.sentBack && samePerson(t.result?.who, me)))),
   );
 }
 
 /** Work that waits but isn't offered to `me`, so nobody takes a quiet list for an empty board. */
 export function leftToOthers(board, me, now, area = null) {
   const all = views(board, now).filter((t) => inArea(t.id, area));
-  const builds = all.filter((t) => (t.state === 'open' || t.stale) && !buildsHere(board, t, me)).length;
+  const later = all.filter((t) => t.waits.length).length;
+  const builds = all.filter((t) => t.free && !buildsHere(board, t, me)).length;
   const checks = all.filter((t) => t.state === 'to-check' && canCheck(board, t, me) && !checksHere(board, t, me)).length;
-  const said = [builds && `${builds} open in other people's areas`, checks && `${checks} waiting for ${checks === 1 ? 'its' : 'their'} usual checker`].filter(Boolean);
+  const said = [later && `${later} that ${later === 1 ? 'comes' : 'come'} after a task that isn't done`, builds && `${builds} open in other people's areas`, checks && `${checks} waiting for ${checks === 1 ? 'its' : 'their'} usual checker`].filter(Boolean);
   return said.length ? `Not listed: ${said.join(', ')}. All of it: ${TOOL} status` : '';
 }
 
 export function line(task, now, board = null) {
   const name = quote(task.id) + (task.title ? `  ${quote(task.title, 90)}` : '');
   const area = areaFor(board, task);
-  const marks = [];
+  const marks = task.waits?.length ? [`comes after ${few(task.waits)}`] : [];
   if (task.stuck && !task.stale) marks.push(`${typed(task.holder)} is stuck: ${quote(task.stuck.text, 120)}`);
   else if (task.stale) marks.push(`${typed(task.holder)} went quiet ${ago(now - task.seen)} ago; ${takers(board, task)} can take it${task.notes.at(-1)?.need ? `. It asked for: ${quote(task.notes.at(-1).need, 120)}` : ''}`);
   else if (task.state === 'claimed') marks.push(`${typed(task.holder)}, ${ago(now - task.since)}, last heard ${ago(now - task.seen)} ago`);
@@ -122,7 +123,8 @@ export function status(board, now, { doneShown = 5, mine = null, area = null } =
   add('Needs someone', g.trouble);
   add('Waiting for a check', g.check);
   add('Being worked on', g.working);
-  add('Open', g.open);
+  add('Open', g.open.filter((t) => !t.waits.length));
+  add('Not yet, because they come after another task', g.open.filter((t) => t.waits.length));
   if (mine) {
     const any = g.trouble.length || g.check.length || g.working.length || g.open.length;
     if (!any) parts.push('Nothing for you right now.');
@@ -156,10 +158,20 @@ export function tokensText(board, task, name) {
   return [...all.slice(0, MOST_TOKENS).map((one) => `${name(one.who)} ${took(one)}`), ...(all.length > MOST_TOKENS ? [`and ${all.length - MOST_TOKENS} more`] : [])].join('; ');
 }
 
+/** What a task comes after, how that stands, and where its work is. */
+const afterText = (board, task) => task.after.map((name) => {
+  const other = board.tasks.get(name);
+  return `${quote(name)} (${STATES[other.state]}${other.state === 'done' && other.result.commit ? `, commit ${other.result.commit.slice(0, 10)}` : ''})`;
+}).join(', ');
+
+/** What a task asks for, for the one who takes it. */
+export const asks = (board, task) => [task.about && block(task.about, 'about it'), task.doneWhen && block(task.doneWhen, 'done when'), task.after?.length && `  Comes after: ${afterText(board, task)}`].filter(Boolean).join('\n');
+
 /** Everything known about one task: what the next one to pick it up should read first. */
 export function show(board, task, now) {
-  const t = view(task, now, board.config);
+  const t = view(task, now, board.config, board);
   const out = [line(t, now, board)];
+  if (asks(board, t)) out.push(asks(board, t));
   const area = areaFor(board, t);
   if (area && (t.state !== 'to-check' || !area.checks.length)) out.push(`  Area ${areaText(area)}`);
   for (const n of notesOf(board, t)) {
@@ -248,7 +260,7 @@ export function change(event, { bare = false, board = null, me = null } = {}) {
   const who = by(event.who);
   const task = id(event.task ?? '');
   switch (event.type) {
-    case 'add': return `${who} added ${task}${event.title ? `: ${quote(event.title, 90)}` : ''}`;
+    case 'add': return `${who} added ${task}${event.title ? `: ${quote(event.title, 90)}` : ''}${event.after?.length ? `, after ${bare ? event.after.slice(0, 8).join(', ') : few(event.after)}` : ''}`;
     case 'claim': return event.tookBack ? `${who} took back the result for ${task} and is working on it again` : `${who} is on ${task}${event.lost ? `, taken over from ${by(event.lost.who)}` : ''}${event.outside ? `, outside ${id(event.outside)}` : ''}`;
     case 'note': return `${who} on ${task}: ${quote(event.text)}`;
     case 'stuck': return `${who} is stuck on ${task}: ${quote(event.text)}`;
@@ -299,6 +311,8 @@ function matters(board, me, event) {
 /** Whether to wake someone up for it: their own work, a result they are named to check, a finding where they work, or a dead end under something of theirs. */
 export function concerns(board, me, event) {
   if (matters(board, me, event) < 1) return true;
+  // They build on it, so they should know before they are done themselves.
+  if (event.type === 'reject' && [...board.tasks.values()].some((t) => isMe(t.holder, me) && t.after?.includes(event.task))) return true;
   if (event.type === 'done') return Boolean(areaFor(board, event.task)?.checks.length && checksHere(board, event.task, me));
   if (event.type !== 'finding') return false;
   if (event.state === 'dead') {
@@ -349,7 +363,9 @@ export function brief(board, me, now, note = '') {
   add('Needs someone', others(g.trouble));
   add('Being worked on by others', others(g.working), 8);
   // The ones this worker can take come first: a long list is cut off.
-  add('Open', [...g.open.filter((t) => buildsHere(board, t, me)), ...g.open.filter((t) => !buildsHere(board, t, me))], 8);
+  const start = g.open.filter((t) => !t.waits.length);
+  add('Open', [...start.filter((t) => buildsHere(board, t, me)), ...start.filter((t) => !buildsHere(board, t, me))], 8);
+  if (start.length < g.open.length) lines.push(`${g.open.length - start.length} more can start once the tasks they come after are done.`);
   const areas = sortedAreas(board);
   if (areas.length) lines.push(`Areas: ${areas.map((a) => areaText(a)).join(' | ')}`);
   const found = [...board.findings.values()].reverse();

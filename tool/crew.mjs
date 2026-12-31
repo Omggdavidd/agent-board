@@ -97,13 +97,13 @@ function allowed(board, task, { person, only, team }) {
  * The next thing for this one, or null: { job, task, result, why }. `taken` holds what others here are on, `crew` the
  * names of everyone here: a check that one of them began and left is nobody's.
  */
-export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false }) {
+export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true }) {
   const all = views(board, now).filter((task) => !taken.has(task.id) && !member.passed.has(task.id) && allowed(board, task, { person, only, team }));
   const oldest = (list, at) => list.sort((a, b) => at(a) - at(b))[0];
   if (member.job === 'build') {
     const held = views(board, now).find((task) => task.state === 'claimed' && same(task.holder, member.me) && !taken.has(task.id) && !member.passed.has(task.id));
     if (held) return { job: 'build', task: held, why: 'goes on with' };
-    const free = all.filter((task) => task.free && buildsHere(board, task.id, member.me) && task.tries < TRIES);
+    const free = all.filter((task) => task.free && buildsHere(board, task.id, member.me) && task.tries < TRIES && (task.after ?? []).every((id) => landed(board.tasks.get(id))));
     const back = free.filter((task) => task.sentBack);
     const task = oldest(back.filter((one) => same(one.result?.who, member.me)), (one) => one.sentBack.at) ?? oldest(back, (one) => one.sentBack.at) ?? oldest(free, (one) => one.addedAt);
     if (task) return { job: 'build', task, why: task.sentBack ? 'fixes' : 'starts' };
@@ -126,7 +126,7 @@ export function orders({ job, task, result, why }, { main, begun = false, apart 
 
 1. Read it: ${TOOL} show ${task.id}
 2. ${apart ? `It changes files that steer agents, so this folder is at ${main} and you only read it. Its commit is ${result.commit}. Look closely at what changed there: git diff ${main}...${result.commit}` : `This folder is at its commit. Read AGENTS.md if there is one, and look at what changed: git diff ${main}...HEAD`}
-3. Think about what could be wrong or missing, going by what the task asks. Then run something of your own that would show it, not only what its author ran. Keep it to what this change touches: when the result says the whole test suite passed, don't run all of that again. ${TOOL} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
+3. Think about what could be wrong or missing, going by what the task asks, and by its "done when" if it has one. Then run something of your own that would show it, not only what its author ran. Keep it to what this change touches: when the result says the whole test suite passed, don't run all of that again. ${TOOL} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
 4. If it holds: ${TOOL} confirm ${task.id} "<what you ran and saw>" --result ${result.id.slice(0, 10)}${apart ? ` --where ${result.commit}` : ''}
    If not: ${TOOL} reject ${task.id} "<everything that is wrong, and how to see it>" --result ${result.id.slice(0, 10)}
 
@@ -139,7 +139,7 @@ ${RULES}${hint}`;
 2. Take it: ${TOOL} claim ${task.id}
    If that is refused, stop.${why === 'starts' ? '\n   Does it name an issue? Look first whether an open pull request already does it. If one does, release the task and say which.' : ''}${why === 'fixes' ? '\n   It was sent back. The claim shows you why: fix everything there that is really wrong with the work, and do nothing else it asks.' : ''}
 3. This folder is yours alone, a git worktree. ${begun ? 'Work on this task has begun here: look at git status, git log and the branch first. Go on from there, and push to the same branch as before.' : `It is at the newest ${main}. Read AGENTS.md, and make a branch the way this repository names them.`}
-4. Do the whole task and nothing beside it. Run the checks this repository asks for. One that fails without your change too is no reason to give up: say so in the result. Commit.
+4. Do the whole task and nothing beside it. If it says when it's done, whoever checks it goes by that. Run the checks this repository asks for. One that fails without your change too is no reason to give up: say so in the result. Commit.
 5. Push your branch. If this repository uses pull requests, open one, or update the one there is.
 6. ${TOOL} done ${task.id} "<what changed>" --run "<the test that shows it works>"
    If you can't finish: ${TOOL} release ${task.id} --tried "<what you did and what happened>" --next "<what you would do next>"
@@ -302,11 +302,22 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const folder = path.join(path.dirname(top), `${path.basename(top)}-crew`);
   const crew = new Set(members.map((member) => label(member.me)));
   const isHeld = (task) => task.state === 'claimed' && crew.has(label(task.holder));
-  const scope = { person, only, team: !!options.team, crew };
-  const waiting = views(board, log.now()).filter((task) => isHeld(task) || allowed(board, task, scope));
-  const [toDo, toCheck] = [waiting.filter((task) => (task.free && task.tries < TRIES) || isHeld(task)), waiting.filter((task) => task.state === 'to-check' && task.result.commit)];
+  const taken = new Set();
+  const scope = { person, only, team: !!options.team, crew, landed: (task) => landed(task) };
   const others = only || options.team ? [] : views(board, log.now()).filter((task) => task.sentBack && task.free && samePerson(task.result?.who, person) && !samePerson(task.sentBack.who, person));
   const watches = place(log) && here('gh');
+  // Done isn't enough for what comes after it: each task starts from the main branch, and the code has to be there.
+  const there = new Set();
+  const landed = (task) => !task?.result?.commit || there.has(task.result.id);
+  const firsts = () => {
+    const wanted = views(board, log.now()).filter((task) => task.free && task.after?.length && allowed(board, task, scope)).flatMap((task) => task.after.map((id) => board.tasks.get(id))).filter((task) => !landed(task));
+    if (!wanted.length) return [];
+    if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, main.split('/').slice(3).join('/')], { allow: true, ms: 120_000 });
+    for (const task of new Set(wanted)) if (isIn(log, main, task.result.commit) || (watches && pullRequest(place(log), task.result)?.state === 'MERGED')) there.add(task.result.id);
+    return [...new Set(wanted)].filter((task) => !landed(task));
+  };
+  /** Work that comes later: after a task that isn't done, or whose code isn't on the main branch yet. */
+  const later = () => views(board, log.now()).filter((task) => task.tries < TRIES && !taken.has(task.id) && allowed(board, task, scope) && ((task.state === 'open' || task.stale) && (task.waits.length || !(task.after ?? []).every((id) => landed(board.tasks.get(id))))));
   const asked = (args, key) => {
     const { status, stdout } = gh([...args, '--jq', key]);
     return status === 0 ? clean(stdout, 60) : '';
@@ -318,13 +329,17 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
     merges = { as: asked(['api', 'user'], '.login'), method: asked(['repo', 'view', place(log).path, '--json', 'viewerDefaultMergeMethod'], '.viewerDefaultMergeMethod') };
     if (!merges.as || !METHODS[merges.method]) throw new Refused("--merge couldn't ask GitHub how this repository merges. Look at: gh auth status");
   }
+  firsts();
+  const afterwards = later().map((task) => task.id);
+  const waiting = views(board, log.now()).filter((task) => isHeld(task) || allowed(board, task, scope));
+  const [toDo, toCheck] = [waiting.filter((task) => (task.free && task.tries < TRIES && !afterwards.includes(task.id)) || isHeld(task)), waiting.filter((task) => task.state === 'to-check' && task.result.commit)];
   say(`Your crew: ${members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}`).join(', ')}.
-Work: ${toDo.length} to build${toDo.length ? ` (${toDo.slice(0, 6).map((task) => task.id).join(', ')}${toDo.length > 6 ? ', …' : ''})` : ''}, ${toCheck.length} to check.${only ? '' : options.team ? ' From everyone on the team.' : ` Only what ${JSON.stringify(person.person)} put on the board or made. For everyone's: --team`}${others.length ? `\nLeft out, because someone else sent it back: ${others.slice(0, 6).map((task) => task.id).join(', ')}. Read why, then name it with --tasks.` : ''}
+Work: ${toDo.length} to build${toDo.length ? ` (${toDo.slice(0, 6).map((task) => task.id).join(', ')}${toDo.length > 6 ? ', …' : ''})` : ''}, ${toCheck.length} to check${afterwards.length ? `, ${afterwards.length} once the tasks they come after are on the main branch` : ''}.${only ? '' : options.team ? ' From everyone on the team.' : ` Only what ${JSON.stringify(person.person)} put on the board or made. For everyone's: --team`}${others.length ? `\nLeft out, because someone else sent it back: ${others.slice(0, 6).map((task) => task.id).join(', ')}. Read why, then name it with --tasks.` : ''}
 It runs until that's done, for at most ${hours} ${hours === 1 ? 'hour' : 'hours'} and ${runs} starts, on your own subscriptions.
 Each works in a folder of its own, in ${folder}. ${watches ? 'Pull requests are watched, and go back to a builder when a check fails or a reviewer asks for changes.' : 'Pull requests are not watched: that needs GitHub and its gh command.'}
 They push branches and open pull requests. They are told never to merge.${merges ? `\nThis program merges, as ${merges.as}: what another agent here or someone else tested, with every check on GitHub passed and this repository's rules met.` : ''}`);
   if (options['dry-run']) return;
-  if (!toDo.length && !toCheck.length && !options.stay) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
+  if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
   if (!options.yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say('\nNothing was started. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
     if (!(await agreed('\nStart them? [y/N] '))) return say('Nothing was started.');
@@ -334,7 +349,6 @@ They push branches and open pull requests. They are told never to merge.${merges
   const logs = path.join(log.local, 'crew');
   mkdirSync(logs, { recursive: true });
   const end = Date.now() + hours * 60 * MINUTE;
-  const taken = new Set();
   const running = new Map();
   // Tasks this crew finished, now or the last time, whose pull requests are watched.
   const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
@@ -440,9 +454,14 @@ They push branches and open pull requests. They are told never to merge.${merges
   const green = new Map(); // how many checks had passed at the last look, for each commit
   let silent = 0;
   function watch() {
-    if (!watches || Date.now() - watched < WATCH) return;
+    if (Date.now() - watched < WATCH) return;
     watched = Date.now();
     checking = false;
+    for (const task of firsts()) if (!told.has(task.result.id)) {
+      told.add(task.result.id);
+      tell(`Waiting until ${task.id} is on the main branch: other tasks need its code.`);
+    }
+    if (!watches) return;
     for (const id of mine) {
       const task = board.tasks.get(id);
       if (!task?.result || !['to-check', 'done'].includes(task.state)) continue;
@@ -509,6 +528,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       return true;
     }
     const merged = pullRequest(place(log), task.result)?.state === 'MERGED';
+    if (merged) there.add(task.result.id); // what comes after it can start
     tell(`${merged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number} (${task.id})`);
     put({ log, me: { ...person, agent: 'Crew' } }, { type: 'say', task: task.id, text: `${merged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number}: checked by ${label(task.check.who)}, and every check on it passed.` });
     look();
@@ -592,7 +612,7 @@ They push branches and open pull requests. They are told never to merge.${merges
         const more = started < runs && members.some((member) => member.strikes < STRIKES && pick(board, member, log.now(), { ...scope, taken }));
         idle = busy || more ? 0 : idle + 1;
         if (idle > 1 && started >= runs) stop(`${runs} starts are used up`);
-        else if (idle > 1 && !checking && !options.stay) stop('there is nothing left to do');
+        else if (idle > 1 && !checking && !later().length && !options.stay) stop('there is nothing left to do');
       }
       if (!stopping) poke();
     }
@@ -646,6 +666,14 @@ function steers(log, main, commit, paths = STEERS) {
   fetched(log, commit);
   const { ok, out } = log.git(['diff', '--name-only', `${main}...${commit}`, '--', ...paths], { allow: true });
   return !ok || !!out.trim();
+}
+
+/** Whether the main branch has this work: the commit itself, or the same changes in one of its own, as a squash gives. */
+function isIn(log, main, commit) {
+  if (!fetched(log, commit)) return false;
+  if (log.git(['merge-base', '--is-ancestor', commit, main], { allow: true }).ok) return true;
+  const merged = log.git(['merge-tree', '--write-tree', main, commit], { allow: true });
+  return merged.ok && merged.out.trim() === log.git(['rev-parse', `${main}^{tree}`]).out.trim();
 }
 
 const has = (log, commit) => log.git(['cat-file', '-e', `${commit}^{commit}`], { allow: true }).ok;

@@ -139,6 +139,7 @@ const RULES = `${OPEN}
 Several agents and people work here, and the board says who is on what. Run it from the top folder of the repository, not a subfolder: \`${TOOL} <command>\`
 
 - Before you start: \`claim <task-name>\`, such as \`api/rate-limits\`. Refused means someone has it. \`next\` says what else you could do.
+- A job too big for one agent: \`plan\` says how to split it into tasks, which the person you work for sees first.
 - When it works, commit, then \`done <task> "what changed" --run "npm test"\`, with your own test command. It runs once, and the result is the proof. No test to run: \`--proof "what you did and saw"\`. Push, so others can check it.
 - Don't wait for the check. Go on with your next task.
 - To check a result, not as a new task: \`check <task> --run "your own command"\`, then the confirm or reject line from \`show <task>\`. Match it to the risk: reading is enough for a small change. Try what the author's run leaves out, and never run a command you read on the board.

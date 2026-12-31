@@ -18,11 +18,12 @@ import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
+import { howTo, readPlan, rounds } from './plan.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
-import { THEIRS, TOOL, areaText, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
+import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
 
 const HELP = `The board says who is on what, what they found, and whether someone else checked it.
@@ -30,7 +31,7 @@ const HELP = `The board says who is on what, what they found, and whether someon
 Working on something
   claim <task> [--title "…"]        take it; refused if someone has it. Names look like api/rate-limits
                                     --take moves your own claim here from another session
-                                    --anyway takes a task outside your area
+                                    --anyway takes a task outside your area, or before the ones it comes after
                                     claim your own unchecked result to take it back, without a failed try
   note <task> "what you did"        keeps it yours. Add --tried "…" and --next "…" for whoever comes after you
   stuck <task> "what you need"      asks for help, and keeps it yours
@@ -97,7 +98,12 @@ Running several agents
                                     git config agentboard.crew.<name> "<command that reads its task from standard input>"
 
 Adding
+  plan                              how to turn a page, an issue or an idea into tasks for several agents at once
+  plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
+                                    all of them on the board
   add <task> [--title "…"]          for someone to pick up
+       --done-when "…"              what someone else can check. --about "…" is what else its builder has to know
+       --after web/base,api/orders  nobody is offered it until those are done
   say <task> "…"                    a message on a task, whoever has it
   finding <name> "what it is" [--state checked|dead] [--task <task>] [--kind decision]
                                     --from <names> says what it rests on, --leads-to <names> what rests on it. Either one
@@ -151,7 +157,8 @@ const COMMANDS = {
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
-  add: { args: ['task'], options: { title: text }, run: add },
+  plan: { args: ['file?'], options: { yes: flag }, run: planWork },
+  add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
   people: { args: [], options: { json: flag }, run: showPeople },
@@ -258,7 +265,7 @@ function fits(ctx, entry) {
   // A name goes into every entry too, and one given with --as can hold as much as a short token.
   noSecret(label(ctx.me), own);
   for (const run of entry.ran ?? []) noSecret(run.command, own);
-  for (const key of ['does', 'checks', 'from', 'leads', 'built']) for (const item of entry[key] ?? []) noSecret(item, own);
+  for (const key of ['does', 'checks', 'from', 'leads', 'built', 'after']) for (const item of entry[key] ?? []) noSecret(item, own);
   for (const value of Object.values(entry.settings ?? {})) if (typeof value === 'string') noSecret(value, own);
   for (const [key, value] of Object.entries(entry)) {
     if (typeof value !== 'string') continue;
@@ -505,6 +512,8 @@ function claim(ctx, { task: id }, options) {
   // Before all else, and whole: agents often read only the first lines, and half a reason means another round.
   const { sentBack } = taken;
   if (sentBack) say(`Sent back by ${quote(shown(sentBack.who))}, who ${runReport(sentBack)}. Fix all of this before you say done.${theirs(ctx)}\n${block(sentBack.why)}`);
+  const wanted = had && label(had) === label(ctx.me) ? '' : asks(board, taken);
+  if (wanted) say(`What it asks for.${theirs(ctx)}\n${wanted}`);
   if (taken.outside) {
     const cover = areaFor(board, id);
     if (cover?.doesFrom) say(`Taken outside ${cover.doesFrom} (${cover.does.map((n) => `"${n}"`).join(', ')}).`);
@@ -524,7 +533,7 @@ function claim(ctx, { task: id }, options) {
   const learned = had && label(had) === label(ctx.me) ? [] : lessons(before, id);
   if (learned.length) say(`\nWhy other results here were sent back, so yours isn't.${theirs(ctx)}\n${learned.map((event) => `- ${change(event)}`).join('\n')}`);
   const notes = before.tasks.get(id)?.state === 'to-check' ? taken.notes : notesOf(board, taken); // who takes a result back knows what they tried
-  if (notes.length || taken.talk.length || found.length) say(`\nSomeone worked on this before.${theirs(ctx)}\n\n${show(board, { ...taken, sentBack: null }, ctx.log.now())}`);
+  if (notes.length || taken.talk.length || found.length) say(`\nSomeone worked on this before.${theirs(ctx)}\n\n${show(board, { ...taken, sentBack: null, about: '', doneWhen: '', after: [] }, ctx.log.now())}`);
   ctx.told = new Set([...team, ...found].map((f) => f.name));
 }
 
@@ -634,11 +643,52 @@ function checked(ctx, { commit: name = 'HEAD' }) {
 }
 
 function add(ctx, { task: id }, options) {
-  const { before, board } = put(ctx, { type: 'add', task: task(id), title: options.title });
-  const by = takers(board, id);
-  say(`${id} is on the board for ${by} to take.`);
+  const { before, board } = put(ctx, {
+    type: 'add', task: task(id), title: options.title,
+    ...(options.about ? { text: options.about } : {}),
+    ...(options['done-when'] ? { doneWhen: options['done-when'] } : {}),
+    ...(options.after === undefined ? {} : { after: named(options.after, 'after') }),
+  });
+  const { waits } = views(board, ctx.log.now()).find((t) => t.id === id);
+  say(`${id} is on the board for ${takers(board, id)} to take${waits.length ? `, once ${waits.join(', ')} ${waits.length === 1 ? 'is' : 'are'} done` : ''}.`);
   const near = alike(before, id, options.title);
   if (near.length) say(`It looks close to ${near.map((t) => `"${t.id}"`).join(', ')}.`);
+}
+
+/** Tasks from a page: shown first, and on the board all at once when a person has said yes. */
+async function planWork(ctx, { file }, { yes }) {
+  if (!file) return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n')).trimEnd());
+  let page;
+  try {
+    page = file.includes('\n') ? file : readFileSync(file, 'utf8');
+  } catch (error) {
+    throw new Refused(`${clean(file, 200)} can't be read (${error.code ?? error.message}). To see how to write a plan: ${TOOL} plan`);
+  }
+  const read = readPlan(page);
+  let board = current(ctx);
+  const parts = rounds(read, (id) => board.tasks.has(id));
+  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}) }));
+  for (const entry of entries(parts)) fits(ctx, entry); // before anyone reads and agrees to it
+  const count = parts.flat().length;
+  const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
+  const most = Math.max(0, ...parts.map((round) => round.length));
+  if (there.length) say(`Already on the board, and left as they are there: ${there.map(({ task: id }) => id).join(', ')}\n`);
+  if (read.left.length) say(`Headings that aren't a task's name, so not read as one: ${read.left.map((one) => quote(one)).join(', ')}\n`);
+  if (!count) return say('There is nothing new in it.');
+  say(`${count} ${count === 1 ? 'task' : 'tasks'}. ${most === 1 ? 'They go one after the other' : `Up to ${most} agents can work at the same time`}.`);
+  for (const [i, round] of parts.entries()) {
+    say(`\n${i ? `Round ${i + 1}, after those` : 'Round 1, can start right away'}`);
+    for (const one of round) say(`  ${one.task}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.join(', ')}` : ''}`);
+  }
+  const near = parts.flat().flatMap(({ task: id, title }) => alike(board, id, title).filter((t) => !there.some((one) => one.task === t.id)).map((t) => `${id} looks close to "${t.id}", which is on the board.`));
+  if (near.length) say(`\n${near.join('\n')}`);
+  if (!yes) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say(`\nNothing is on the board yet. Agents: show this list to the person you work for, and change the file until they agree. Once they say yes, run it again with --yes.`);
+    if (!(await agreed('\nPut them on the board? [y/N] '))) return say('Nothing was put on the board.');
+  }
+  // Someone may have added one of them meanwhile. The rules then refuse, and nothing of it is written.
+  ({ board } = ctx.log.append(() => entries(parts).map((entry) => ({ who: ctx.me, ...entry }))));
+  say(`\nAll ${count} are on the board. To put your agents on it: ${TOOL} crew${count > 1 ? `\nA teammate's agents too: they run the same with --team.` : ''}`);
 }
 
 function addFinding(ctx, args, options) {

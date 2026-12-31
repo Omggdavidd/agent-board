@@ -180,7 +180,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
   }
 
   /**
-   * Adds one entry. `make(board)` returns it, or throws `Refused`; it runs again on the newest log each time someone
+   * Adds one entry, or a list of them. `make(board)` returns it, or throws `Refused`; it runs again on the newest log each time someone
    * else got in first, so a claim that lost the race is refused by the same rule as a late one.
    *
    * The first try goes by what this clone read a moment ago, which saves a trip to the remote. That's as safe as asking
@@ -197,13 +197,26 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
       if (!tip && !(create && (fresh || !deleted))) throw new BoardError(missing());
       const board = read(tip);
       let entry;
+      let commit = tip;
+      let { all } = latest;
+      const chain = [];
       try {
-        entry = decide(board, make(board), now());
+        // Several at once go up in one push, so either all of them are on the board or none is.
+        const asked = [make(board)].flat();
+        let on = board;
+        for (const [i, one] of asked.entries()) {
+          const last = i === asked.length - 1;
+          entry = decide(on, one, now());
+          const made = write(commit, entry, all, last);
+          commit = made.commit;
+          chain.unshift(commit);
+          all = [...all, { id: commit, raw: JSON.parse(made.json) }];
+          if (!last) on = { ...replay(all), tip: commit };
+        }
       } catch (error) {
         if (guess && error instanceof Refused) continue;
         throw error;
       }
-      const { commit, json: written } = write(tip, entry, latest.all);
       const pushed = push(commit, tip ?? '');
       if (pushed.ok && !wentHome(pushed)) {
         const there = fetch();
@@ -213,9 +226,9 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
       if (pushed.ok) {
         run(['update-ref', CACHE, commit], { allow: true });
         looked(commit);
-        // This entry is the only new one, so there is no need to read the others again.
-        lines.set(commit, [commit, ...(tip ? line(tip) : [])]);
-        latest = { tip: commit, all: [...latest.all, { id: commit, raw: JSON.parse(written) }] };
+        // These entries are the only new ones, so there is no need to read the others again.
+        lines.set(commit, [...chain, ...(tip ? line(tip) : [])]);
+        latest = { tip: commit, all };
         return { entry, board: read(commit), before: board };
       }
       // Look at the log, not only at git's words: the connection can drop after the entry got in, and the words for a
@@ -308,12 +321,12 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
       : `There is no board on ${remote === '.' ? 'this computer' : remote} yet. Run: init${remote === '.' ? '' : `. If ${remote} is your own fork, name the shared repository's remote first: git config agentboard.remote <name>`}`;
 
   const keep = (text) => run(['hash-object', '-w', '--stdin'], { input: text }).out.trim();
-  function write(parent, entry, before) {
+  function write(parent, entry, before, last = true) {
     // The one file every entry has. On a branch, Vercel would build a preview for each entry: it ignores [skip ci], but
     // it reads this from the commit itself. Every entry has it, so a board that moves to a branch isn't built either.
     // It's the same each time, so git almost always has it. Then only its name is needed.
     const files = [`100644 blob ${parent ? nameOf(QUIET, parent) : keep(QUIET)}\tvercel.json`];
-    if (ref.startsWith('refs/heads/')) {
+    if (last && ref.startsWith('refs/heads/')) {
       const page = render(replay([...before, { id: 'new', raw: entry }]), entry.at, { activity: activity() });
       files.push(`100644 blob ${keep(page)}\tREADME.md`);
     }
@@ -332,7 +345,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
     // Everyone skips an entry over the limit, so writing one would look like it worked. git adds a few lines of its own.
     if (Buffer.byteLength(message) > MAX_ENTRY - 4096 && entry.used) {
       delete entry.used; // the words matter more than the count
-      return write(parent, entry, before);
+      return write(parent, entry, before, last);
     }
     if (Buffer.byteLength(message) > MAX_ENTRY - 4096) throw new BoardError('That is too much for one entry, and nobody would see it. Nothing was written. Say it shorter, or with fewer or shorter commands.');
     return { commit: run([...identity(), 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-F', '-'], { input: message }).out.trim(), json };

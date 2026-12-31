@@ -368,6 +368,32 @@ test('a checker is not started inside a result that changes what steers agents',
   assert.match(logs(clone), /CLAUDE\.md here: false/);
 });
 
+test('two people start their crews on one plan: neither stops early, and nothing starts before the code it needs is in', { skip }, async () => {
+  const { dir, clones: [alex, sam] } = await team();
+  const agent = path.join(dir, 'agent.mjs');
+  writeFileSync(agent, AGENT.replaceAll("'work.txt'", "task.replaceAll('/', '-') + '.txt'").replaceAll('test -s work.txt', "ls | grep -q txt").replace("  run('git', ['switch', '-C', task]);", "  if (task !== 'web/base' && !existsSync('web-base.txt')) throw new Error('started without the code it needs');\n  run('git', ['switch', '-C', task]);"));
+  for (const [clone, name] of [[alex, 'ann'], [alex, 'cleo'], [sam, 'bob'], [sam, 'dora']]) git(clone, 'config', `agentboard.crew.${name}`, `node '${agent}' works`);
+  const part = (name, after) => `## ${name}\nMake ${name}\nDone when: its file is there\nAfter: ${after}\n`;
+  const plan = await exec(alex, ['plan', '-', '--yes'], { input: part('web/base', 'none') + part('web/list', 'web/base') + part('api/orders', 'web/base'), env });
+  assert.match(plan.out, /Up to 2 agents/);
+  const one = going(alex, ['--build', 'ann', '--check', 'cleo', '--team']);
+  const two = going(sam, ['--build', 'bob', '--check', 'dora', '--team']);
+  await Promise.all([one, two].map((it) => it.says(/Waiting until web\/base is on the main branch/)));
+  assert.doesNotMatch(one.out + two.out, /starts (?:web\/list|api\/orders)|Stopped/);
+  // A person merges it, as a squash: its own commit is then nowhere on the main branch.
+  const person = path.join(dir, 'person');
+  git(dir, 'clone', '-q', path.join(dir, 'remote.git'), person);
+  git(person, 'merge', '-q', '--squash', 'origin/web/base');
+  git(person, 'commit', '-qm', 'Base (#1)');
+  git(person, 'push', '-q', 'origin', 'HEAD:main');
+  await Promise.all([one.ended, two.ended]);
+  const all = one.out + two.out;
+  for (const id of ['web/list', 'api/orders']) assert.equal(all.match(new RegExp(`starts ${id}`, 'g'))?.length >= 1 && all.match(new RegExp(`finished ${id}`, 'g')).length, 1, all);
+  assert.match(one.out, /Stopped: there is nothing left to do/);
+  assert.match(two.out, /Stopped: there is nothing left to do/);
+  assert.equal(JSON.parse((await exec(alex, ['status', '--json'])).out).tasks.filter((task) => task.state !== 'done').length, 0, all);
+});
+
 /** GitHub as far as a crew asks it: a pull request for each branch, which it really merges. */
 const GH = `#!${process.execPath}
 const { execFileSync } = require('node:child_process');

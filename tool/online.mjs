@@ -69,7 +69,7 @@ export function render(board, now, { activity = null } = {}) {
     const free = t.seen > now + SKEW ? `Written with a wrong clock, so ${plain('--take')} takes it.` : `Free to take after ${at(t.seen + staleMinutes * MINUTE)} if there's no word by then.`;
     return `${who(t.holder)} since ${at(t.since)}. ${free}${outside ? ` Taken outside ${plain(outside)}.` : ''}`;
   });
-  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${plain(t.sentBack.why)}` : free(t)));
+  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${plain(t.sentBack.why)}` : t.waits.length ? `Comes after ${few(t.waits)}.` : free(t)));
   section('Done', g.done, SHOWN.done, (t) => {
     const key = asTask(board, t.id);
     const wrong = deadBelow(board, key);
@@ -144,6 +144,8 @@ function team(board, out) {
 function item(board, task, line, notes) {
   const more = [];
   const by = (entry) => `${plain(shown(entry.who))}, ${at(entry.at)}`;
+  const asked = [task.about && `**About it:** ${plain(task.about, 600)}`, task.doneWhen && `**Done when:** ${plain(task.doneWhen, 600)}`].filter(Boolean);
+  if (asked.length) more.push(asked.join('<br>'));
   for (const n of notes.slice(-SHOWN.notes)) {
     const parts = [n.text && plain(n.text, 600), n.tried && `**Tried:** ${plain(n.tried, 600)}`, n.next && `**Next:** ${plain(n.next, 600)}`, n.need && `**Asked for:** ${plain(n.need, 600)}`].filter(Boolean);
     if (parts.length) more.push(`${by(n)}<br>${parts.join('<br>')}`);
@@ -154,5 +156,5 @@ function item(board, task, line, notes) {
   if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${plain(task.check.checked, 600)}`);
   const head = `- **${plain(task.id)}**${task.title ? ` ${plain(task.title, 140)}` : ''}<br>${line}`;
   if (!more.length) return [head];
-  return [head, '  <details><summary>Notes and proof</summary>', '', ...more.map((text) => `  ${text}\n`), '  </details>', ''];
+  return [head, `  <details><summary>${asked.length ? 'What it asks for, notes and proof' : 'Notes and proof'}</summary>`, '', ...more.map((text) => `  ${text}\n`), '  </details>', ''];
 }
