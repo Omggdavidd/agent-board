@@ -181,7 +181,8 @@ test('work is left to who did that kind of job much quicker, but never a check t
   assert.equal(isQuicker(quick, slow, by('Claude')), true);
   assert.equal(isQuicker(slow, quick, by('Claude')), false);
   assert.equal(isQuicker(quick, slow, by('Codex')), false);
-  assert.equal(isQuicker(quick, slow, { job: 'build' }), false);
+  assert.equal(isQuicker(quick, slow, { job: 'build' }), true); // a little is enough when both are free
+  assert.equal(isQuicker(quick, slow, { job: 'build' }, 1_000), false); // and not when it isn't
   assert.equal(isQuicker(quick, member('check', 'Claude'), by('Grok')), false);
 });
 
@@ -193,10 +194,12 @@ test('what each app reads by itself is known, in any folder', () => {
 test('a builder gets what its own person put there, and work that was sent back before new work', () => {
   const board = boardOf(entry({ person: 'Sam' }, 'add', 'web/sams'), entry(alex, 'add', 'web/new'), entry(alex, 'add', 'web/back'), entry(worker('Codex'), 'claim', 'web/back'), entry(worker('Codex'), 'done', 'web/back', { text: 'x', proof: 'y', commit: 'a'.repeat(40) }));
   const build = member('build', 'Claude');
-  assert.equal(pick(board, build, now(), { person: alex }).task.id, 'web/new');
-  assert.equal(pick(board, build, now(), { person: alex, taken: new Set(['web/new']) }).job, 'check');
-  assert.equal(pick(board, build, now(), { person: alex, taken: new Set(['web/new']), checkers: true }), null);
-  assert.equal(pick(board, build, now(), { person: alex, team: true }).task.id, 'web/sams');
+  // A check is short and others wait for it, so it goes before new work.
+  assert.equal(pick(board, build, now(), { person: alex }).job, 'check');
+  const leave = ({ job }) => job === 'check';
+  assert.equal(pick(board, build, now(), { person: alex, leave }).task.id, 'web/new');
+  assert.equal(pick(board, build, now(), { person: alex, taken: new Set(['web/new']), leave }), null);
+  assert.equal(pick(board, build, now(), { person: alex, team: true, leave }).task.id, 'web/sams');
   assert.equal(pick(board, build, now(), { person: alex, only: new Set(['web/sams']) }).task.id, 'web/sams');
   // Whoever made it can't check it.
   assert.equal(pick(board, member('check', 'Codex'), now(), { person: alex }), null);
@@ -205,6 +208,26 @@ test('a builder gets what its own person put there, and work that was sent back 
   const back = replay([...board.entries, entry(worker('Grok'), 'reject', 'web/back', { of: result.id, why: 'no' })]);
   assert.equal(pick(back, build, now(), { person: alex }).task.id, 'web/back');
   assert.equal(pick(back, { ...build, passed: new Set(['web/back']) }, now(), { person: alex }).task.id, 'web/new');
+  assert.equal(pick(back, { ...build, later: new Map([['web/back', Date.now() + 60_000]]) }, now(), { person: alex }).task.id, 'web/new');
+});
+
+test('new work starts with what is big, and then with what most others wait for', () => {
+  const board = boardOf(entry(alex, 'add', 'web/a'), entry(alex, 'add', 'web/base'), entry(alex, 'add', 'web/list', { after: ['web/base'] }), entry(alex, 'add', 'web/last', { after: ['web/list'] }), entry(alex, 'add', 'web/huge', { size: 'big' }));
+  const order = [];
+  for (let n = 0; n < 3; n += 1) order.push(pick(board, member('build', 'Claude'), now(), { person: alex, taken: new Set(order) }).task.id);
+  assert.deepEqual(order, ['web/huge', 'web/base', 'web/a']);
+});
+
+test('one that is busy counts too, when it would still be done much sooner', () => {
+  const MIN = 60_000;
+  const [quick, slow] = [[3, 1], [12, 6]].map(([fix, check]) => ({ ...member('build', 'Codex'), took: { fix: [fix * MIN], check: [check * MIN] } }));
+  const fix = { job: 'build', why: 'fixes', result: null };
+  assert.equal(isQuicker(quick, slow, fix, 4 * MIN), true);
+  assert.equal(isQuicker(quick, slow, fix, 6 * MIN), false);
+  assert.equal(isQuicker(quick, slow, { job: 'build', why: 'starts' }), false); // nobody knows yet
+  const known = { usual: { fix: 3 } };
+  assert.equal(isQuicker({ ...quick, took: {}, known }, slow, fix), true);
+  assert.equal(isQuicker({ ...quick, took: {}, known, own: 'my own command' }, slow, fix), false);
 });
 
 test('what an agent is told to obey holds no words from the board', () => {
@@ -485,6 +508,61 @@ it('one that keeps stopping is out, with its last words, and another does its ta
   assert.equal(ran.code, 0, ran.err);
   assert.match(ran.out, /Ann stopped without an answer .*exit code 3.*out of credits/);
   assert.equal(ran.out.match(/Bob finished/g)?.length, 2);
+});
+
+it('work goes to another at once when an agent stops, and that one leaves it alone for a while', { skip }, async () => {
+  const { clone } = await set({ ann: 'quits', bob: 'slow', cleo: 'works' });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,web/two', '--yes'], { env });
+  assert.equal(ran.code, 0, ran.err);
+  assert.equal(ran.out.match(/Bob finished/g)?.length, 2, ran.out);
+  assert.ok(ran.out.match(/Ann (?:starts|goes on with) web\/one/g).length <= 1, ran.out);
+});
+
+/** Both check, each after its own while. What each finds is its own name. */
+const FINDS = (ms) => `  if (!existsSync('fixed.txt')) { await new Promise((resolve) => setTimeout(resolve, process.env.AGENT_BOARD_AS.startsWith('Cleo') ? 500 : ${ms})); board('check', task, '--run', 'true'); try { board('reject', task, 'FOUND BY ' + process.env.AGENT_BOARD_AS, '--result', id); } catch {} process.exit(0); }\n  const where = /--where`;
+const big = (clone) => exec(clone, ['plan', '-', '--yes'], { input: '## web/huge\nHuge\nDone when: it runs\nSize: big\n', env });
+
+it('two check a big result at once, and one fix has what both of them found', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works', dora: 'works' });
+  teach(dir, ['  const where = /--where', FINDS(1500)], ["  if (mode === 'slow')", "  if (/fix everything/.test(orders)) { writeFileSync('fixed.txt', 'x'); console.log('SHOWN:', run('node', [/node (\\S+) claim/.exec(orders)[1], 'show', task], { encoding: 'utf8' })); }\n  if (mode === 'slow')"]);
+  assert.match((await big(clone)).out, /web\/huge \(big\)/);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo,dora', '--tasks', 'web/huge', '--yes'], { env });
+  assert.equal(ran.code, 0, ran.err);
+  assert.match(ran.out, /also checks web\/huge/);
+  assert.match(ran.out, /sent back web\/huge \([^]*sent back web\/huge too/);
+  assert.equal(ran.out.match(/Ann fixes/g)?.length, 1, ran.out);
+  assert.match(logs(clone), /SHOWN:[^]*FOUND BY Cleo[^]*FOUND BY Dora/);
+  assert.equal(ran.out.match(/Ann finished web\/huge/g).length, 2);
+});
+
+it('the second one is not waited for when it takes much longer', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works', dora: 'works' });
+  teach(dir, ['  const where = /--where', FINDS(20_000)], ["  if (mode === 'slow')", "  if (/fix everything/.test(orders)) writeFileSync('fixed.txt', 'x');\n  if (mode === 'slow')"]);
+  await big(clone);
+  const from = Date.now();
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo,dora', '--tasks', 'web/huge', '--yes'], { env });
+  assert.match(ran.out, /Dora stops checking web\/huge/);
+  assert.match(ran.out, /(?:Cleo|Dora) confirmed web\/huge/);
+  assert.ok(Date.now() - from < 18_000, ran.out);
+});
+
+it('a build that goes on far longer than the others goes to one that is free', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  teach(dir, ["  if (mode === 'slow')", "  if (task === 'web/one' && process.env.AGENT_BOARD_AS.startsWith('Ann')) await new Promise((resolve) => setTimeout(resolve, 60_000));\n  if (mode === 'slow')"]);
+  await exec(clone, ['add', 'web/four', '--title', 'Four'], { env });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,web/two,web/four', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '100' } });
+  assert.match(ran.out, /Ann has been on web\/one for .*Bob is free, and goes on from there/);
+  assert.match(ran.out, /Bob (?:starts|goes on with) web\/one[^]*Bob finished web\/one/);
+  assert.doesNotMatch(ran.out, /Ann stopped without an answer/);
+});
+
+it('it says when one agent does as well, and what a crew would take', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  const look = async (tasks) => (await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', tasks, '--dry-run'], { env })).out;
+  assert.match(await look('web/one'), /about 13 minutes with this crew, and 8 with one agent by itself\. So for time, one agent does as well here: it is one task/);
+  await exec(clone, ['plan', '-', '--yes'], { input: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => `## web/${id}\nTask ${id}\nDone when: it runs\n`).join(''), env });
+  assert.match(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /about 29 minutes with this crew, and 48 with one agent/);
+  assert.doesNotMatch(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /one agent does as well/);
 });
 
 it('it starts nothing without a yes, inside a crew, or for someone who turned the board off', { skip }, async () => {

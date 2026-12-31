@@ -14,7 +14,8 @@ import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { holdsUp } from './forecast.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
@@ -402,7 +403,7 @@ function form(ctx, { task: id }) {
   const looks = [['diff', '--name-only', '-z', ...(base ? ['--merge-base', base] : ['HEAD'])], ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--full-name', '-z', '--', ':/']];
   const files = looks.flatMap((args) => ctx.log.git(args, { allow: true }).out.split('\0').filter((file) => file && !(own && fileId(path.resolve(ctx.log.root, file)) === own)));
   const before = (found ? notesOf(board, found) : []).filter((note) => note.tried).slice(-3).map((note) => `${quote(shown(note.who))} tried: ${quote(note.tried)}`);
-  if (found?.sentBack) before.push(`${quote(shown(found.sentBack.who))} sent it back: ${quote(found.sentBack.why)}`);
+  for (const one of answers(found?.sentBack)) before.push(`${quote(shown(one.who))} sent it back: ${quote(one.why)}`);
   const some = files.slice(0, 12).map((file) => clean(file, 120)); // with the branch, this has to fit in one part
   say(blank(id, { where: here(ctx.log), files: files.length > some.length ? [...some, `and ${files.length - some.length} more`] : some, before }));
 }
@@ -520,7 +521,7 @@ function claim(ctx, { task: id }, options) {
   say(before.tasks.get(id)?.state === 'claimed' && label(before.tasks.get(id).holder) === label(ctx.me) ? `${id} is still yours.` : `${id} is yours.`);
   // Before all else, and whole: agents often read only the first lines, and half a reason means another round.
   const { sentBack } = taken;
-  if (sentBack) say(`Sent back by ${quote(shown(sentBack.who))}, who ${runReport(sentBack)}. Fix all of this before you say done.${theirs(ctx)}\n${block(sentBack.why)}`);
+  for (const [at, one] of answers(sentBack).entries()) say(`${at ? 'Also sent' : 'Sent'} back by ${quote(shown(one.who))}, who ${runReport(one)}. Fix all of this before you say done.${theirs(ctx)}\n${block(one.why)}`);
   const wanted = had && label(had) === label(ctx.me) ? '' : asks(board, taken);
   const named = !options.title && !(had && label(had) === label(ctx.me)) && taken.title; // what they just typed themselves is no news
   if (wanted || named) say(`What it asks for.${theirs(ctx)}\n${[named && quote(named), wanted].filter(Boolean).join('\n')}`);
@@ -677,7 +678,7 @@ async function planWork(ctx, { file }, { yes }) {
   const read = readPlan(page);
   let board = current(ctx);
   const parts = rounds(read, (id) => board.tasks.has(id));
-  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}) }));
+  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
   for (const entry of entries(parts)) fits(ctx, entry); // before anyone reads and agrees to it
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
@@ -690,10 +691,12 @@ async function planWork(ctx, { file }, { yes }) {
   for (const [i, round] of parts.entries()) {
     // What is on the board already and isn't done holds these up too.
     say(`\n${i ? `Round ${i + 1}, after those` : round.some((one) => !one.after.some(isUndone)) ? 'Round 1, can start right away' : 'Round 1, once what they come after is done'}`);
-    for (const one of round) say(`  ${one.task}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.map((id) => (isUndone(id) ? `${id} (on the board, not done yet)` : id)).join(', ')}` : ''}`);
+    for (const one of round) say(`  ${one.task}${one.size ? ` (${one.size})` : ''}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.map((id) => (isUndone(id) ? `${id} (on the board, not done yet)` : id)).join(', ')}` : ''}`);
   }
   const near = parts.flat().flatMap(({ task: id, title }) => alike(board, id, title).filter((t) => !there.some((one) => one.task === t.id)).map((t) => `${id} looks close to "${t.id}", which is on the board.`));
   if (near.length) say(`\n${near.join('\n')}`);
+  const late = holdsUp(parts.flat().map(({ task: id, after }) => ({ id, after })));
+  for (const { task: id, size } of parts.flat()) if (size === 'big' && late.get(id).size) say(`\n${id} is big, and ${few([...late.get(id)], 6)} can't start before it. In two parts that meet at a written-down point, it would be over sooner.`);
   if (!yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say(`\nNothing is on the board yet. Agents: show this list to the person you work for, and change the file until they agree. Once they say yes, run it again with --yes.`);
     if (!(await agreed('\nPut them on the board? [y/N] '))) return say('Nothing was put on the board.');

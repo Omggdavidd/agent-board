@@ -1,6 +1,6 @@
 // A page of work, read as tasks. Someone's agent writes the page and a person says yes to it once; from there every
 // agent can take a part. It's Markdown, so the person can read it and change it like any other page.
-import { LIMITS, Refused, clean, isTaskId } from './rules.mjs';
+import { LIMITS, Refused, SIZES, clean, isTaskId } from './rules.mjs';
 
 export const MOST_TASKS = 60;
 
@@ -16,22 +16,31 @@ export const howTo = (tool, areas = '') => `Turn the work into tasks that severa
    Anything else whoever builds it has to know: files, decisions, what to leave alone.
    Done when: npm test passes, and /orders lists the seeded orders
    After: web/base, api/orders
+   Size: big
 
    - The heading is the task's name: small letters, digits and dashes, with its area first.
    - The first line under it is its title. More lines are for whoever builds it, and can be left out.
    - "Done when" is what another agent can run or look at. "Works well" is nothing anyone can check.
    - "After" names the tasks it can't start without. Leave it out when there are none.
+   - "Size" is small for a few dozen lines, and big for more than about 800 with its tests. Leave it out for the rest.
+     A big one goes to the quickest agent first, and two check it at the same time.
 3. Split it so that nobody waits and nobody collides:
-   - One task is one branch and one pull request, for one agent, about an hour of its work or less.
+   - One task is one branch and one pull request, for one agent, about ten minutes of its work.
+   - A big task that others come after holds them all up, so split it where its parts meet: write down in both what one
+     part gives the other, with names and shapes, and they can be built at the same time. The last one to land joins them.
+   - A last task that joins all the others, such as the commands of a tool or the menu of an app, waits for every one of
+     them. Turn it round: a small frame that finds its parts by itself, and each task adds its own part in its own file.
+     With the way they fit together written down in each task, even the frame can be built at the same time.
+   - Leave together what only makes sense together. Every task costs a check and a merge, about five minutes in all.
    - Tasks that can run at the same time change different files.
-   - What several need, such as the frame of the app, a schema or shared types, is a small task of its own, and comes first.
+   - What several need, such as a schema or shared types, is a small task of its own, and comes first.
    - Use "After" only where a task needs the other one's code. Each one makes somebody wait.
 4. Look at it: ${tool} plan plan.md
    Show that list to the person you work for. Change the file until they say yes. Then: ${tool} plan plan.md --yes
 ${areas ? `\nWho works where, which goes by a task's first word:\n${areas}\n` : ''}`;
 
 const MARKS = String.raw`^\s*(?:(?:[-*+>]|\d+[.)])\s+|\[[ xX]\]\s+)*`; // a list, a quote, a box to tick
-const PART = new RegExp(String.raw`${MARKS}[*_]*(done when|after)[*_]*\s*[:\uff1a][*_]*\s*(.*)$`, 'i');
+const PART = new RegExp(String.raw`${MARKS}[*_]*(done when|after|size)[*_]*\s*[:\uff1a][*_]*\s*(.*)$`, 'i');
 const BOLD = new RegExp(String.raw`${MARKS}([*_]{1,3})(done when|after)\1\s*(.*)$`, 'i'); // without the colon
 const FENCE = new RegExp(String.raw`${MARKS}(?:(\`{3,})(?!.*\`)|(~{3,}))`); // with backticks further on, it's code inside a line
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
@@ -89,6 +98,7 @@ function lines(page, wrong, left) {
   return out;
 }
 
+const sizeIn = (said) => said.trim().replace(/^[`*_]+|[`*_.]+$/g, '').toLowerCase();
 /** The names in a line, whatever stands around them. */
 const namesIn = (line) => line.replace(new RegExp(MARKS), '').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
 
@@ -108,13 +118,13 @@ export function readPlan(page) {
     const [, marks, said] = HEADING.exec(line) ?? [];
     if (code) hidden(line, 'a code block', left);
     // "### After" is a way to write that line too.
-    const own = !code && now && said ? /^(done when|after)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
+    const own = !code && now && said ? /^(done when|after|size)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
     if (said && !code && !own) {
       const heading = bare(said);
       const title = first && marks === '#'; // a page called "shop" is no task
       first = false;
       if (isTaskId(heading) && (!title || heading.includes('/'))) {
-        now = { task: heading, level: marks.length, about: [], done: [], after: [], had: new Set() };
+        now = { task: heading, level: marks.length, about: [], done: [], after: [], size: [], had: new Set() };
         part = 'about';
         above = null;
         tasks.push(now);
@@ -139,6 +149,16 @@ export function readPlan(page) {
       if (name && /^done/i.test(name)) wrong.push(`"${clean(above ?? 'The start of the page', 60)}" says when it's done, but it isn't under a task's name, such as: ## web/orders-list`);
       continue;
     }
+    // "Size: 20 px" is about something else, and stays with the text.
+    const sized = name?.toLowerCase() === 'size';
+    if (sized && !SIZES.includes(sizeIn(rest))) name = undefined;
+    if (name && sized) {
+      if (now.had.has('size')) wrong.push(`${now.task} has two lines that start with "Size:".`);
+      now.had.add('size');
+      now.size.push(sizeIn(rest));
+      if (part === 'after') part = 'about';
+      continue;
+    }
     if (name) {
       part = name.toLowerCase() === 'after' ? 'after' : 'done';
       if (now.had.has(part)) wrong.push(`${now.task} has two lines that start with "${part === 'after' ? 'After' : 'Done when'}:".${above ? ` Is "${clean(above, 60)}" meant to be a task? Then give it a task's name.` : ''}`);
@@ -154,7 +174,7 @@ export function readPlan(page) {
     else now[part].push(name ? rest : line);
   }
   const ids = new Set();
-  const out = tasks.map(({ task, title = '', about, done, after }) => {
+  const out = tasks.map(({ task, title = '', about, done, after, size }) => {
     const bad = (what) => wrong.push(`${task} ${what}`);
     if (ids.has(task)) bad('is there twice.');
     ids.add(task);
@@ -166,7 +186,7 @@ export function readPlan(page) {
     const real = names.length === 1 && /^(?:none|nothing)$/i.test(names[0]) ? [] : names;
     for (const one of real) if (!isTaskId(one)) bad(`has "${clean(one, 40)}" after "After:", which is no task's name.`);
     if (real.length > LIMITS.links) bad(`comes after ${real.length} tasks; the most is ${LIMITS.links}.`);
-    return { task, title, text: about.join('\n').trim(), doneWhen, after: [...new Set(real)] };
+    return { task, title, text: about.join('\n').trim(), doneWhen, after: [...new Set(real)], ...(size.length ? { size: size[0] } : {}) };
   });
   if (!tasks.length) wrong.push('There is no task in it. Each one starts with a heading that is its name, such as: ## web/orders-list');
   return { tasks: out, left, wrong, loose };

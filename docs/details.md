@@ -73,9 +73,12 @@ Show all orders, newest first
 Use the table in web/ui. Leave the API alone.
 Done when: npm test passes, and /orders lists the seeded orders
 After: web/base, api/orders
+Size: big
 ```
 
-- **What makes a good task.** One branch and one pull request, about an hour of an agent's work or less, and files that no other task touches at the same time. What several need, such as the frame of an app or a schema, is a small task of its own that comes first.
+- **What makes a good task.** One branch and one pull request, about ten minutes of an agent's work, and files that no other task touches at the same time. What several need, such as a schema, is a small task of its own that comes first. Each task costs a check and a merge too, about five minutes in all, so leave together what only makes sense together.
+- **What makes it slow.** Two things, in our own runs. A big task that others come after: split it where its parts meet, with what one gives the other written down in both, so they can be built at the same time. And a last task that joins all the others, such as the commands of a tool: make it a small frame that finds its parts by itself, and let each task add its own.
+- **Size** is `small`, `big` or left out. Big is more than about 800 lines with its tests. A crew starts those first, gives them to its quickest builder, and has two others check them at the same time. An older copy of the board doesn't show it.
 - **Done when** is what the one who checks it goes by. It should be something to run or to look at.
 - **After** names what it can't start without. Until that is done and checked, nobody is offered the task, and `claim` refuses it unless someone adds `--anyway`. A crew also waits until that code is on your main branch, because each task starts from there. It recognises a squash merge too, unless main changed the same lines since: then it says so, and you start it again with `--merged web/base`. That counts for the result there is now, not for a later one. When nobody is doing the task everything waits for, the crew names it, and stops half an hour after that task could first be done. If the earlier task is sent back later, whoever works on the next one is told, and keeps it.
 - **When something is off.** A heading that looks like a task but has no proper name, two "Done when" lines in one task, a sentence such as "After web/base is in, …" that isn't an `After:` line, or a code block that never ends: `plan` says so and writes nothing. A task's name inside a code block or a comment isn't read as a task, and is listed so you see it.
@@ -85,9 +88,15 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 ## A crew
 
-`crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks, but none that [comes after](#a-plan) one whose code isn't on the main branch yet. A checker takes finished work, from another app first. When no checker is free, a builder with nothing to build checks too, never its own work. Work that was sent back is checked for that first; a rare corner that turns up only then is written down, and doesn't send it back again. Each start of an agent is for one thing, so each begins with a clean memory.
+`crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks, but none that [comes after](#a-plan) one whose code isn't on the main branch yet. A free agent does a fix first, then a check, then new work, since a check is short and others wait for it. Nobody checks their own work, and one from another app comes first. Work that was sent back is checked for that first; a rare corner that turns up only then is written down, and doesn't send it back again. Each start of an agent is for one thing, so each begins with a clean memory.
 
-**Who gets the last piece.** When two agents are free for one task, and in this run one of them took much longer over that kind of job than the other, it goes to the quicker one. With enough work for both, both work. A check still goes to another app than the one that made the work first. An agent's run ends a few seconds after its answer is on the board, and for a builder also its pull request: some apps go on for ten more seconds to write a summary nobody reads.
+**Who does what.** The one that would be done first. The crew keeps how long each agent took to build, fix and check on this computer, and begins with what we measured for Claude Code, Codex and Antigravity. A slower one leaves a task to a quicker one that is free, or that would still be done much sooner after what it's on now, and takes something else. New work starts with what is big, then with what most others wait for.
+
+**Two checks at once.** One check rarely finds everything in a big result, and one after the other each costs a round. So when a result is big, by its size on the board, by taking ten minutes to build, or by 1,200 new lines, a second agent from another app checks it at the same time. What both find goes into one fix. The fix waits two minutes at most for the second one, and a merge three.
+
+**Before it starts** it says how long this would take with the crew and with one agent by itself. That is a guess, from what tasks took here or else in our runs. When most of the work goes one after the other, or there is just one task, it says that one agent does as well.
+
+An agent's run ends a few seconds after its answer is on the board, and for a builder also its pull request: some apps go on for ten more seconds to write a summary nobody reads.
 
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
 
@@ -133,9 +142,11 @@ For anything else it says once why the pull request waits for you. When GitHub r
 
 What the board says about who allowed or checked what isn't proven: an agent that a crew started can't turn merging on, but one that hides that it is an agent can. That's why a crew that merges says first who allowed it. So this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 
-**When one stops halfway,** out of credits for example, it's started once more. The second time in a row it's out, its last words are shown, and its task goes to another. A dropped connection doesn't count.
+**When one stops halfway,** out of credits for example, its last words are shown and its task goes to another builder at once, who goes on in the same folder. It gets something else after a short rest, and the second time in a row it's out. When there is no other builder, it's started on the same task once more. A dropped connection doesn't count. A build that takes more than a quarter of an hour and three times as long as the others here goes to a quicker one too, once, when that one has nothing else to do.
 
 **When you stop it,** its agents stop too, and what they had claimed stays theirs: start the crew again and they go on. If the crew itself is killed, its agents may still be running. The next start tells you which, and waits for you to stop them.
+
+**Sub-agents.** For a big task, Claude Code and Codex are told to let two or three sub-agents of their own write parts of it at the same time. In one try each on the same task, that took Codex 6 minutes and not 8, and Claude Code 13 and not 18, with as many right answers. They also use more tokens.
 
 **A long build** keeps its claim: after 25 quiet minutes the crew writes a note that it's still being worked on.
 

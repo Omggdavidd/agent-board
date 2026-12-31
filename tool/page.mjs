@@ -137,7 +137,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     const dead = deadBelow(board, key);
     return dead.length ? { dead: dead.slice(0, 3), ...(dead.length > 3 ? { more: dead.length - 3, ...(dead.length >= MOST ? { least: true } : {}) } : {}) } : {};
   };
-  const row = ({ outside: wasOutside, caught, ...t }) => {
+  const row = ({ outside: wasOutside, caught, began, ...t }) => {
     const area = areaFor(board, t);
     const outside = wasOutside && t.holder && !buildsHere(board, t, t.holder) ? area?.doesFrom : null;
     const checks = t.state === 'to-check' && area?.checks.length ? area.checks.map(seen) : null;

@@ -16,6 +16,7 @@ export const DEFAULTS = {
 
 export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, command: 50_000, runs: 10, members: 20, links: 20, used: 20 };
 export const FINDING_STATES = ['untested', 'checked', 'dead'];
+export const SIZES = ['small', 'big']; // and without either: like most
 const TASK_ID = /^[a-z0-9](?:[a-z0-9._/-]{0,78}[a-z0-9])?$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,39}$/u;
 const SESSION = /^[A-Za-z0-9_-]{1,20}$/;
@@ -211,6 +212,7 @@ export function readEvent(raw) {
   }
   if (raw.type === 'claim' && raw.take === true) event.take = true;
   if (raw.type === 'claim' && raw.anyway === true) event.anyway = true;
+  if (raw.type === 'add' && SIZES.includes(raw.size)) event.size = raw.size;
   if (['check', 'confirm', 'reject'].includes(raw.type) && typeof raw.of === 'string' && ENTRY.test(raw.of)) event.of = raw.of;
   if (raw.ran !== undefined) {
     if (!['done', 'confirm', 'reject'].includes(raw.type)) return null;
@@ -254,6 +256,7 @@ function newTask(id, at) {
     takenBack: [], // results the author took back, kept so old checks can be refused
     check: null, // { who, at, checked }: who confirmed it
     checking: [], // notices for this result, newest first for each worker
+    began: [], // who began to check this result before anyone answered: what they find still counts after that
     sentBack: null, // { who, at, why }: the last refusal of a result
     caught: [], // who sent a result of this task back, each time
     talk: [], // { who, at, text }
@@ -347,6 +350,15 @@ function notTakenBack(task, { of }) {
   }
 }
 
+/**
+ * Whether this is from someone who was still checking when another one answered, about that same result: what they find
+ * counts too. Once for each, and not for who gave that answer.
+ */
+function isLate(task, { who, of }) {
+  const answer = task.state === 'done' ? task.check : ['open', 'claimed'].includes(task.state) ? task.sentBack : null;
+  return !!answer && !!of && !!task.result?.id?.startsWith(of) && task.began.some((one) => same(one, who)) && ![answer, ...(answer.also ?? [])].some((one) => same(one.who, who));
+}
+
 /** Each rule changes the task or throws `Refused`. `at` is the entry's own time, so every reader decides the same. */
 const RULES = {
   add(task, event, _config, fresh, board) {
@@ -354,6 +366,7 @@ const RULES = {
     task.title = event.title ?? '';
     if (event.text) task.about = event.text;
     if (event.doneWhen) task.doneWhen = event.doneWhen;
+    if (event.size) task.size = event.size;
     if (!event.after?.length) return;
     for (const name of board.deciding ? event.after : []) {
       if (!board.tasks.has(name)) throw new Refused(name === task.id ? `${name} can't come after itself.` : `There is no task called ${name} on the board for ${task.id} to come after. Add that one first.`);
@@ -367,7 +380,7 @@ const RULES = {
     if (task.state === 'to-check') {
       if (!takingBack) throw new Refused(`${task.id} is finished by "${shown(task.result.who)}" and waits for a check. Check it, or pick another task.`);
       task.takenBack.push({ ...task.result, backAt: at });
-      Object.assign(task, { result: null, check: null, sentBack: null, checking: [] });
+      Object.assign(task, { result: null, check: null, sentBack: null, checking: [], began: [] });
     }
     // Someone who comes back to their own work, from another session or after a check sent it back, isn't new here.
     const returning = samePerson(task.holder, who) || (!!task.sentBack && samePerson(task.result?.who, who));
@@ -446,31 +459,47 @@ const RULES = {
     letGo(task, event.at, config);
     task.sentBack = null;
     task.checking = [];
+    task.began = [];
     task.state = config.check === 'off' ? 'done' : 'to-check';
   },
   check(task, event, config, _fresh, board) {
     notTakenBack(task, event);
+    if (isLate(task, event)) return; // they began before the answer, and may look on
     if (task.state !== 'to-check') throw new Refused(`${task.id} isn't waiting for a check.`);
     mayCheck(task, event, config, 'check', board.deciding);
+    if (!task.began.some((one) => same(one, event.who))) task.began = [...task.began, event.who];
     task.checking = [{ who: event.who, at: event.at, of: task.result.id }, ...task.checking.filter((one) => !same(one.who, event.who))];
   },
   confirm(task, event, config, _fresh, board) {
     notTakenBack(task, event);
-    if (task.state !== 'to-check') throw new Refused(`${task.id} isn't waiting for a check.`);
+    const late = isLate(task, event);
+    if (late && task.sentBack) throw new Refused(`"${shown(task.sentBack.who)}" sent ${task.id} back while you checked it. If you found something wrong too, reject it all the same: that is added to theirs. If not, there is nothing left for you to do here.`);
+    if (!late && task.state !== 'to-check') throw new Refused(`${task.id} isn't waiting for a check.`);
     mayCheck(task, event, config, 'confirm', board.deciding);
     need(event, 'checked', 'Say what you checked yourself: confirm <task> "<what you ran and saw>".');
     if (event.ran?.length && event.ran.at(-1).code !== 0) throw new Refused('The last run did not pass. Reject the result, or check it again with a command that passes.');
     event.author = task.result.who;
+    if (late) {
+      task.check = { ...task.check, also: [...(task.check.also ?? []), { who: event.who, at: event.at, checked: event.checked, where: event.where ?? '', ran: event.ran }] };
+      return;
+    }
     task.check = { who: event.who, at: event.at, checked: event.checked, where: event.where ?? '', ran: event.ran };
     task.checking = [];
     task.state = 'done';
   },
   reject(task, event, config) {
     notTakenBack(task, event);
-    if (task.state !== 'to-check' && task.state !== 'done') throw new Refused(`${task.id} has no result to send back.`);
+    const late = isLate(task, event) && !!task.sentBack;
+    if (!late && task.state !== 'to-check' && task.state !== 'done') throw new Refused(`${task.id} has no result to send back.`);
     mayCheck(task, event, config, 'reject');
     need(event, 'why', 'Say what is wrong: reject <task> "<what you saw>".');
     event.author = task.result.who;
+    if (late) {
+      // One more reason, and not one more try. A copy from before this skips it, and has the task in the same state.
+      task.sentBack = { ...task.sentBack, also: [...(task.sentBack.also ?? []), { who: event.who, at: event.at, why: event.why, ran: event.ran }] };
+      task.caught = [...task.caught, event.who];
+      return;
+    }
     task.sentBack = { who: event.who, at: event.at, why: event.why, ran: event.ran };
     task.caught = [...task.caught, event.who];
     Object.assign(task, { state: 'open', check: null, checking: [] });
@@ -645,6 +674,7 @@ export function decide(board, raw, now) {
     ...(type === 'area' ? { area: event.area, ...(event.clear ? { clear: true } : {}), ...(event.does !== undefined ? { does: event.does } : {}), ...(event.checks !== undefined ? { checks: event.checks } : {}) } : {}),
     ...(event.take ? { take: true } : {}),
     ...(event.anyway ? { anyway: true } : {}),
+    ...(event.size ? { size: event.size } : {}),
     ...(event.of ? { of: event.of } : {}),
   };
   for (const key of FIELDS) if (event[key]) stored[key] = event[key];
@@ -658,6 +688,8 @@ export function decide(board, raw, now) {
 export const ran = (entry) => entry.ran.map(({ command, code, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 /** Copies from before runs were kept drop a result with no proof in words, so the commands are written there too. */
 export const proofOf = (runs) => (runs?.length ? clean(`Ran ${runs.map(({ command }) => command).join(' && ')}`, 300) : '');
+/** An answer to a result, and those of others who were still checking it then. */
+export const answers = (first) => (first ? [first, ...(first.also ?? [])] : []);
 /** Entries from before runs were kept say nothing about them, which isn't the same as running nothing. */
 export const runReport = (entry) => (entry.ran?.length ? `ran ${ran(entry)}` : entry.ran ? 'ran nothing' : 'noted no run');
 

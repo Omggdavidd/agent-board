@@ -492,3 +492,58 @@ describe('names and texts others see', () => {
     assert.match(render(b.read(), T0), /Sam or Kim or Codex can take it/);
   });
 });
+
+describe('two who check one result at the same time', () => {
+  const grok = { person: 'Alex', agent: 'Grok' };
+  const kim = { person: 'Kim', agent: 'Claude' };
+  const both = () => {
+    const b = board();
+    b.act(0, alex, 'claim', 'a');
+    b.act(1, alex, 'done', 'a', { text: 'x', proof: 'y' });
+    const of = b.read().tasks.get('a').result.id;
+    b.act(2, sam, 'check', 'a', { of });
+    b.act(2, grok, 'check', 'a', { of });
+    return { b, of };
+  };
+  it('what the later one found is added, with no second try and no change of state', () => {
+    const { b, of } = both();
+    b.act(3, sam, 'reject', 'a', { why: 'one' });
+    b.act(4, grok, 'reject', 'a', { of, why: 'two' });
+    const task = b.read().tasks.get('a');
+    assert.equal(task.state, 'open');
+    assert.equal(task.sentBack.why, 'one');
+    assert.deepEqual(task.sentBack.also.map(({ why }) => why), ['two']);
+    b.refuse(/isn't waiting|nothing|no result|check/i, 5, grok, 'reject', 'a', { of, why: 'three' });
+    b.refuse(/isn't waiting|nothing|no result|check/i, 5, kim, 'reject', 'a', { of, why: 'never began' });
+    b.act(6, alex, 'claim', 'a');
+    assert.match(status(b.read(), T0 + 7 * MIN), /a/);
+  });
+  it('it still counts once the fix has begun, and no longer once that is done', () => {
+    const { b, of } = both();
+    b.act(3, sam, 'reject', 'a', { why: 'one' });
+    b.act(4, alex, 'claim', 'a');
+    b.act(5, grok, 'reject', 'a', { of, why: 'two' });
+    assert.equal(b.read().tasks.get('a').state, 'claimed');
+    b.act(6, alex, 'done', 'a', { text: 'x', proof: 'y' });
+    assert.equal(b.read().tasks.get('a').sentBack, null);
+    const again = both();
+    again.b.act(3, sam, 'reject', 'a', { why: 'one' });
+    again.b.act(4, alex, 'claim', 'a');
+    again.b.act(5, alex, 'done', 'a', { text: 'x', proof: 'y' });
+    again.b.refuse(/./, 6, grok, 'reject', 'a', { of: again.of, why: 'two' });
+  });
+  it('a yes after a no changes nothing, and a no after a yes sends it back', () => {
+    const { b, of } = both();
+    b.act(3, sam, 'reject', 'a', { why: 'one' });
+    b.refuse(/sent a back while you checked it/, 4, grok, 'confirm', 'a', { of, checked: 'fine' });
+    const other = both();
+    other.b.act(3, sam, 'confirm', 'a', { checked: 'fine' });
+    other.b.act(4, grok, 'confirm', 'a', { of: other.of, checked: 'fine too' });
+    assert.deepEqual(other.b.read().tasks.get('a').check.also.map(({ checked }) => checked), ['fine too']);
+    const third = both();
+    third.b.act(3, sam, 'confirm', 'a', { checked: 'fine' });
+    third.b.act(4, grok, 'reject', 'a', { of: third.of, why: 'no' });
+    assert.equal(third.b.read().tasks.get('a').state, 'open');
+    assert.equal(third.b.read().tasks.get('a').sentBack.why, 'no');
+  });
+});

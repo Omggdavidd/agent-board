@@ -226,3 +226,12 @@ describe('plan', () => {
     assert.match((await exec(alex, ['plan', '-'], { input: task('c', 'b') + task('d') })).out, /Round 1, can start right away/);
   });
 });
+
+it('a task can say that it is big or small, and other lines about a size stay words', () => {
+  const page = (line) => `## web/a\nA\nDone when: it runs\n${line}\n`;
+  for (const line of ['Size: big', '- **Size:** Big.', '### Size: big']) assert.equal(readPlan(page(line)).tasks[0].size, 'big', line);
+  const other = readPlan('## web/a\nA\nSize: 20 px at most\nDone when: it runs\n').tasks[0];
+  assert.equal(other.size, undefined);
+  assert.match(other.text, /20 px/);
+  assert.match(readPlan(page('Size: big\nSize: small')).wrong.join(), /two lines that start with "Size:"/);
+});
