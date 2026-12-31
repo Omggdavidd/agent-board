@@ -518,6 +518,7 @@ else if (args[1] === 'list') {
   let sha = '';
   try { sha = git('rev-parse', 'refs/heads/' + head); } catch {}
   const number = head === 'web/one' ? 1 : 2;
+  if (number === 1 && existsSync(dir + '/unopened') && !existsSync(dir + '/opened')) sha = '';
   if (sha) appendFileSync(dir + '/times', 'look ' + number + ' ' + Date.now() + '\\n');
   console.log(JSON.stringify(sha ? [{ number, state: existsSync(dir + '/merged' + number) ? 'MERGED' : 'OPEN', headRefOid: existsSync(dir + '/head' + number) ? readFileSync(dir + '/head' + number, 'utf8') : sha, baseRefName: existsSync(dir + '/base') ? 'release' : 'main', isDraft: false, mergeable: existsSync(dir + '/conflicts') ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: existsSync(dir + '/runs') ? [{ name: 'slow', workflowName: 'CI', status: 'IN_PROGRESS' }] : existsSync(dir + '/jobs') ? [...Array(Math.min(looks, 2))].map((_, i) => ({ name: 'job' + i, workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' })) : [], isCrossRepository: false }] : []));
 } else if (args[1] === 'merge') {
@@ -953,14 +954,36 @@ it('a look that could not be written down ends no crew', { skip }, async () => {
   await it.ended;
 });
 
-it('every merge has two looks a minute apart, and a minute after the one before', { skip }, async () => {
-  const { bin, clone, merges, env } = await onGitHub({ ann: 'works', bob: 'works', cleo: 'works' });
+it('a merge has two looks a minute apart, and no other wait once the work is checked', { skip }, async () => {
+  const { bin, clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await three(clone);
   await exec(clone, ['settings', 'merge=crew'], { env });
-  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--merge', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '500' } }); // a minute is 2 seconds
+  // The check of web/one takes longer than a minute, which is 4 seconds here. That of web/three doesn't.
+  teach(path.dirname(bin), ["  board('confirm'", `  if (task === 'web/one') await new Promise((resolve) => setTimeout(resolve, 6_000));\n  writeFileSync(${JSON.stringify(bin)} + '/checked-' + task.replace('/', '-'), String(Date.now()));\n  board('confirm'`]);
+  const ran = await exec(clone, quick('web/one,web/three', '--merge'), { env: { ...env, AGENT_BOARD_CREW_LOOK: '1000' } });
   assert.equal(merges().length, 2, ran.out);
   const times = readFileSync(path.join(bin, 'times'), 'utf8').trim().split('\n').map((line) => line.split(' '));
   const when = (what, number) => Number(times.find(([one, of]) => one === what && of === number)[2]);
-  for (const number of ['1', '2']) assert.ok(when('merge', number) - when('look', number) >= 1_800, JSON.stringify(times));
-  assert.ok(Math.abs(when('merge', '1') - when('merge', '2')) >= 1_800, JSON.stringify(times));
+  for (const number of ['1', '2']) assert.ok(when('merge', number) - when('look', number) >= 3_800, JSON.stringify(times));
+  assert.ok(when('merge', '1') - Number(readFileSync(path.join(bin, 'checked-web-one'), 'utf8')) < 3_800, JSON.stringify(times));
+  assert.doesNotMatch(ran.out, /Waiting until/); // it does that itself
+});
+
+it('work without a pull request goes to another builder before anyone checks it', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', bob: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  writeFileSync(path.join(bin, 'unopened'), '');
+  teach(path.dirname(bin), ["  board('claim', task);\n  if", `  board('claim', task);\n  if (process.env.AGENT_BOARD_AS.startsWith('Bob')) writeFileSync(${JSON.stringify(path.join(bin, 'opened'))}, '');\n  if`]);
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--yes'], { env });
+  assert.match(ran.out, /Ann finished web\/one[^]*web\/one goes back: there is no pull request[^]*Bob fixes web\/one[^]*Cleo checks web\/one[^]*Merged pull request 1/);
+  assert.equal(ran.out.match(/Cleo checks web/g).length, 1);
+});
+
+it('without another builder, or where a person merges, that person is told', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  writeFileSync(path.join(bin, 'unopened'), '');
+  const ran = await exec(clone, quick('web/one'), { env });
+  assert.match(ran.out, /web\/one needs you: there is no pull request for it.*alex-crew\/web-one-/);
+  assert.match(ran.out, /Cleo confirmed web\/one/);
 });
 });

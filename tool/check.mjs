@@ -5,7 +5,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BoardError } from './git.mjs';
-import { LIMITS, Refused, clean, label, readRuns } from './rules.mjs';
+import { LIMITS, Refused, clean, kept, label, readRuns } from './rules.mjs';
 
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const alive = (pid) => {
@@ -168,7 +168,7 @@ export async function runAll({ env = runEnv(), ran, folder, commands, say, save 
   let passed = true;
   if (ran.length + commands.length > LIMITS.runs) throw new Refused(`One result can keep at most ${LIMITS.runs} runs.`);
   for (const command of commands) {
-    const run = { command, code: null, ...(here ? { here: true } : {}), ...(untracked ? { untracked: true } : {}) };
+    const run = { command: kept(command), code: null, ...(here ? { here: true } : {}), ...(untracked ? { untracked: true } : {}) };
     ran.push(run);
     // A killed checker must leave an unknown exit, never an earlier pass that looks like the last run.
     save();

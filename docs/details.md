@@ -107,7 +107,7 @@ All are told never to merge, push to the main branch or force-push, also when [t
 
 The agents get your terminal's environment, so a key that is set there, such as `GH_TOKEN`, is theirs too: start the crew from a terminal without what they shouldn't have. They read what teammates wrote on the board about their task, also when the task is yours. That is meant as information and not as orders, which again is no lock.
 
-**Pull requests.** On GitHub, with its `gh` command signed in, the crew looks once a minute at those its own agents opened in the last week, also after a restart. A fork's branch of the same name is ignored, and so is a review by someone outside the repository's team. One with a failed check, a review that asks for changes, or a conflict goes back on the board as rejected by "Crew". It passes on which check failed, never what a reviewer wrote: the builder reads that there. When GitHub didn't start the checks at all, over a payment for example, or the builder already looked and changed nothing, the crew tells you instead. After 4 tries it leaves the task to you.
+**Pull requests.** On GitHub, with its `gh` command signed in, the crew looks once a minute at those its own agents opened in the last week, also after a restart. A fork's branch of the same name is ignored, and so is a review by someone outside the repository's team. One with a failed check, a review that asks for changes, or a conflict goes back on the board as rejected by "Crew". It passes on which check failed, never what a reviewer wrote: the builder reads that there. When GitHub didn't start the checks at all, over a payment for example, or the builder already looked and changed nothing, the crew tells you instead. After 4 tries it leaves the task to you. Finished work without any pull request, because an app refused its agent to push for example, goes to another builder before anyone checks it when the crew may merge. Otherwise you are told where the work is.
 
 <a id="who-merges"></a>**Who merges.** A person, unless you choose otherwise. To let a crew do it, someone on the team allows it once, for everyone, and whoever starts a crew asks for it each time:
 
@@ -120,12 +120,12 @@ The agents are still told never to merge. The crew program does it, with your `g
 
 - Another agent confirmed it after running a test of its own that passed. This crew started that agent, or it's someone else's.
 - The pull request is at exactly the commit that was checked, goes into the main branch, and isn't a draft.
-- Every check on GitHub is over, and passed or was skipped, at two looks a minute apart. If the repository has workflows and none of them ran, it doesn't merge.
+- Every check on GitHub is over, and passed or was skipped, at two looks a minute apart. That minute usually goes by while the other agent is still testing. If the repository has workflows and none of them ran, it doesn't merge.
 - GitHub's own rules are met, such as an approval. It never goes past them.
 - Nobody's last review on the team asks for changes, or has only comments. An approval after that clears it, and asking them to look again doesn't.
 - It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, and nothing in `.github`, where its own checks are. Links count too, with everything they lead to on main, and so does a file that got such a name on main meanwhile. A file that `AGENTS.md` only mentions doesn't.
 
-For anything else it says once why the pull request waits for you. When GitHub refuses because another merge came first, it tries again, and any other refusal it tells you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
+For anything else it says once why the pull request waits for you. When GitHub refuses because another merge came first, it tries again, and any other refusal it tells you. It merges one at each look, and waits while GitHub works out what that changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
 
 **Never here.** `init --merge person` writes that into `.agent-board/board.json`. Once it's on your main branch, no crew merges and nobody can turn it on from the board: changing it takes a commit. `init --merge choose` goes back.
 

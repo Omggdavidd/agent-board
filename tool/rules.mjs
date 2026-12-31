@@ -14,7 +14,7 @@ export const DEFAULTS = {
   merge: 'person',
 };
 
-export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, runs: 10, members: 20, links: 20, used: 20 };
+export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, command: 50_000, runs: 10, members: 20, links: 20, used: 20 };
 export const FINDING_STATES = ['untested', 'checked', 'dead'];
 const TASK_ID = /^[a-z0-9](?:[a-z0-9._/-]{0,78}[a-z0-9])?$/;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._'-]{0,39}$/u;
@@ -152,6 +152,13 @@ export function readRuns(raw) {
     runs.push({ command, code: run.code, ...(run.here === true ? { here: true } : {}), ...(run.untracked === true ? { untracked: true } : {}) });
   }
   return runs;
+}
+
+/** A command as the board keeps it: whole when it fits, and otherwise its start, which says that the rest is missing. */
+export function kept(command) {
+  if (command.length <= LIMITS.text) return command;
+  const end = ` … (the start of ${command.length} characters)`;
+  return `${command.slice(0, LIMITS.text - end.length - 1).toWellFormed()}${end}`;
 }
 
 /** Counts of tokens, for work on this task or another one. Null when it isn't such a list. */

@@ -216,7 +216,7 @@ describe('check command', { concurrency: 3 }, () => {
     const { clones: [alex, sam] } = await team();
     await finish(alex);
     ok(await exec(sam, ['init', '--secrets', 'acme_']));
-    for (const command of ['x'.repeat(LIMITS.text + 1), `echo acme_${'a1b2c3'.repeat(5)}`, `echo sk_live_${'a1b2'.repeat(6)}`, ' ']) {
+    for (const command of ['x'.repeat(LIMITS.command + 1), `echo ${'x'.repeat(3_000)} acme_${'a1b2c3'.repeat(5)}`, `echo acme_${'a1b2c3'.repeat(5)}`, `echo sk_live_${'a1b2'.repeat(6)}`, ' ']) {
       assert.equal((await exec(sam, ['check', 'a', '--run', command])).code, 2);
     }
     assert.equal((await taskAt(sam)).checking.length, 0);
@@ -227,6 +227,20 @@ describe('check command', { concurrency: 3 }, () => {
     const result = (await taskAt(sam)).result.id;
     ok(await exec(sam, ['reject', 'a', 'Reviewed', '--result', result]));
     assert.equal((await taskAt(sam)).sentBack.ran.length, LIMITS.runs);
+  });
+
+  it('runs a long command whole, and the board keeps its start and says so', async (t) => {
+    const { clones: [alex, sam] } = await team();
+    await finish(alex);
+    const command = `echo ${'x'.repeat(3_000)} > /dev/null; exit 7`;
+    const answer = await exec(sam, ['check', 'a', '--run', command]);
+    copyFrom(answer, t);
+    assert.equal(answer.code, 7, answer.err);
+    ok(await exec(sam, ['reject', 'a', 'Wrong', '--result', (await taskAt(sam)).result.id]));
+    const [ran] = (await taskAt(alex)).sentBack.ran;
+    assert.equal(ran.code, 7);
+    assert.ok(ran.command.length > 1_900 && ran.command.length <= LIMITS.text);
+    assert.match(ran.command, /^echo x+ … \(the start of \d{4} characters\)$/);
   });
 
   it('clears old owned copies on a later check, preserves run notes, and leaves other folders alone', async (t) => {

@@ -14,7 +14,7 @@ import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
@@ -432,7 +432,7 @@ function named(value, flag) {
 /** Commands this worker typed, as they may be kept on the board. */
 function runnable(ctx, commands) {
   for (const command of commands) {
-    if (!readRuns([{ command, code: null }])) throw new Refused(`A run needs a command of at most ${LIMITS.text} characters, with no secrets.`);
+    if (command.length > LIMITS.command || !readRuns([{ command: kept(command), code: null }])) throw new Refused(`A run needs a command of at most ${LIMITS.command} characters, with no secrets.`);
     noSecret(command, readConfig(ctx.log)?.secrets);
   }
   if (commands.length > LIMITS.runs) throw new Refused(`One result can keep at most ${LIMITS.runs} runs.`);
@@ -480,7 +480,7 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
     tell(ctx, show(written, written.tasks.get(id), ctx.log.now()));
     if (!work.commit) return say('There is no clean copy: this result names no commit.');
     sinceSentBack(ctx, written, id, work.commit);
-    const again = commands.filter((command) => work.ran?.some((run) => run.command === command && run.code === 0));
+    const again = commands.filter((command) => work.ran?.some((run) => run.command === kept(command) && run.code === 0));
     if (again.length) say(`Its author already ran ${again.map((command) => JSON.stringify(command)).join(' and ')} on this commit, and it passed. Something their run leaves out tells you more.`);
     const folder = inPlace ? ctx.log.root : local.copy();
     say(inPlace ? 'Running in this folder, which is at that commit.' : `Clean copy: ${folder}`);
