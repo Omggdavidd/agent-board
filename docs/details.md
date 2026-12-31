@@ -61,6 +61,30 @@ It remembers what it compared, so a repeat look does only what changed. On a rep
 
 It needs git 2.45. It can't see that two changes break each other when git can merge them, nor work nobody has pushed. For something only one branch can have, such as the next database migration number, claim it as a task: `claim migrations/0203`.
 
+## Research
+
+Before a big piece of work, `research` has your agents look at what is out there. `plan` offers it when a page has five tasks or more, a big one, or more than 45 minutes of work for one agent, and the team hasn't looked in the last 30 days. It never starts by itself: it says what it will do and asks.
+
+```bash
+node .agent-board/board.mjs research docs/idea.md
+```
+
+1. **Four agents look at once**, each for something else: what exists and how it works inside, where this failed and why, who really built something like it and whom they point to, and what was measured. One agent told to look for everything stops at what is popular.
+2. **The best leads are followed**, up to twelve at a time, for as long as a round brings three new things or more.
+3. **Another app opens each source again**, and says whether the page really says it, and whether it changes anything for this work. With one app, a fresh session does.
+4. **It writes `research.md`**: what to copy, what to avoid, where the best ones are still weak, and what to test first because nobody has proven it. Each says what your work should do differently, with its link. What was left out is there too, with the reason, and so is what couldn't be read.
+
+Up to 12 findings go on the board, as the kind `research`, so nobody looks for the same thing again next month. The plan starts from the page.
+
+- **What counts.** Working code and numbers with a method go before someone's word. Stars and followers don't count, and the agents are told so. Ten pages that repeat one claim are one source. A finding that changes nothing is left out. What nobody could check isn't thrown away: it goes under "test first", and says so.
+- **What it can't read.** It never looks for a way around a login or a refusal. Reddit, X and closed groups mostly refuse: what they hold is listed, and you can save it in a folder and give it with `--notes <folder>`. Text and links go to all of them, and pictures to Claude.
+- **How long.** At most 20 minutes, or `--minutes 10`, from 5 to 90. It ends sooner when nothing new turns up. It uses your own plans, and those tokens aren't counted on the board.
+- **What a page can do.** A page can try to give orders to the agent that reads it. So these agents have the web and nothing else: no shell, none of your files or connected services, and an empty folder. They can't open an address on your computer or network that a page gave them, as far as their app stops that, and the board never writes one down. What they bring back is made plain text. It's still a stranger's text that your builders read later, so the page says what it is, and you should read it before you plan from it.
+- **Which apps.** Claude, Codex and Grok, on a Mac or Linux. We tried each with a file next to it that it wasn't to read. Antigravity can search without its person there, and can't open a page, so it's left out. `--who claude,codex` picks them.
+- **What leaves your computer.** The page about the work and your notes go to those apps' companies, as with any other work you give them. Searches go to search engines and sites, and the agents are told to leave names, customers and secrets out of them. That is a request, not a wall: leave out of the page what nobody may see.
+
+We haven't measured yet whether work that starts from research ends up better.
+
 ## A plan
 
 Several agents are only faster than one if there is enough they can do at the same time. `plan` is for that. Without a file it tells an agent how to split work up. With one it reads the tasks in it, says what's wrong with them, shows them in the rounds they can be done in, and asks. Then all of them go on the board in one push, or none does. An agent can't press yes at a prompt: it shows you the list, and runs it again with `--yes` once you agree. That is what it's told to do. Nothing proves that it asked.
@@ -306,8 +330,8 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 - **It can't make a check honest.** `check --run` notes the command and its exit code on the checker's computer, and `confirm` or `reject` puts that on the board. It's a report by that computer, not proof. Someone may also confirm without running anything, because not all work is code; the board then says they ran nothing.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
 - **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. If a different repository above or inside yours carries this board's id, such as a second clone inside the first, the hooks can't tell which one you approved, so they run neither and say nothing there. On a branch without the board, one inside yours is the only one with that id, so its board does run in there. An agent that can write to the folder your project is in can replace the whole project, hooks and all, so don't give an agent that folder. The same goes for a project kept straight under `/tmp`, which some sandboxes let agents write to. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. In a worktree outside the project, `.git` is a file, and an agent that can change it can point the hooks, and any git command there, at a repository of its own. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
-- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
-- **It doesn't lock files.** It starts agents, and merges where [you chose that](#who-merges), only while you run a crew.
+- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that, `gh`, and the agents you start with `crew` and `research`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
+- **It doesn't lock files.** It starts agents only while you run `crew` or `research`, and merges only in a crew, where [you chose that](#who-merges).
 
 It's tested with git 2.39 and newer. Before 2.45, git can't compare branches the way `clash` needs, so `clash` says that conflicts are unknown, `done` can't warn, and `doctor` tells you why; the rest works.
 

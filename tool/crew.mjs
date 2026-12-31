@@ -33,7 +33,7 @@ const LATER = 32 * LOOK; // eight: how long someone who stopped on a task leaves
 const FOLLOW = 7 * 24 * 60 * MINUTE; // how long a finished task's pull request is looked at
 
 /** What a session of an app sets. The agents started here must not think they are the one that started them. */
-const MARKS = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CODEX_THREAD_ID', 'CODEX_CI', 'GEMINI_CLI', 'GEMINI_SESSION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_AGENT', 'GROK_SESSION_ID', 'COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'CURSOR_AGENT', 'OPENCODE', 'OPENCODE_SESSION_ID', 'AI_AGENT', 'AGENT_BOARD_AS'];
+export const MARKS = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CODEX_THREAD_ID', 'CODEX_CI', 'GEMINI_CLI', 'GEMINI_SESSION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_AGENT', 'GROK_SESSION_ID', 'COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'CURSOR_AGENT', 'OPENCODE', 'OPENCODE_SESSION_ID', 'AI_AGENT', 'AGENT_BOARD_AS'];
 
 /** Commands Antigravity may run without asking: it has no mode that decides by itself. No wall, as node can do anything. */
 const PLAIN = ['node', 'git', 'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'pwd', 'diff', 'test', 'mkdir', 'npm', 'pnpm', 'yarn', 'python3', 'pytest', 'make', 'go', 'cargo', 'gh pr view', 'gh pr diff', 'gh pr checks', 'gh issue view'];
@@ -78,7 +78,7 @@ const APPS = {
 };
 const ALSO = { gemini: 'antigravity', agy: 'antigravity' };
 
-const here = (bin) => spawnSync('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
+export const here = (bin) => spawnSync('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
 
 /** Who runs, from --build and --check, or from what this computer has. */
 export function crewOf({ build, check }, log, has = here) {
