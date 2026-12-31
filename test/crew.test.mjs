@@ -583,6 +583,15 @@ it('when the company behind an app refuses to go on, that one is not sent there 
   assert.equal(ran.out.match(/Ann (?:starts|goes on with) web\/one/g).length, 1, ran.out);
 });
 
+it('a task that every service refuses holds nothing else up, and a person hears of it', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  teach(dir, ["if (mode === 'hangs')", "if (task === 'web/one' && !orders.startsWith('Check')) { console.log(\"I'm sorry, I can't help with that request.\"); process.exit(1); }\nif (mode === 'hangs')"]);
+  await exec(clone, ['plan', '-', '--yes'], { input: ['a', 'b', 'c'].map((id) => `## more/${id}\nTask\nDone when: it runs\n`).join(''), env });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,more/a,more/b,more/c', '--yes'], { env });
+  for (const id of ['a', 'b', 'c']) assert.match(ran.out, new RegExp(`confirmed more/${id}`));
+  assert.match(ran.out, /web\/one needs you: 4 tries|nobody here can go on with web\/one|nobody is left/);
+});
+
 it('who was refused goes on after all when everyone else is out', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'quits', cleo: 'works' });
   const once = path.join(dir, 'once');
@@ -900,6 +909,20 @@ it('who handed a task back gets it once more when other work has been merged', {
   assert.match((await exec(clone, ['settings', 'merge=crew'], { env })).out, /merge=crew/);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--merge', '--yes'], { env });
   assert.match(ran.out, /handed back web\/one[^]*Merged pull request 2 \(web\/two\)[^]*Ann starts web\/one[^]*Ann finished web\/one/);
+});
+
+it('with --tasks, what one of them turns out to need is merged too, though it was done before', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const seen = path.join(bin, 'seen');
+  teach(path.dirname(bin), ["  board('claim', task);\n", `  board('claim', task);\n  if (task === 'web/one' && !existsSync(${JSON.stringify(seen)})) { writeFileSync(${JSON.stringify(seen)}, ''); board('release', task, '--tried', 'nothing yet', '--next', 'go on', '--after', 'web/two'); process.exit(0); }\n`]);
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const crew = (id, ...more) => exec(clone, ['crew', '--build', 'ann', '--tasks', id, '--yes', ...more], { env });
+  assert.match((await crew('web/two')).out, /Ann finished web\/two/);
+  const sam = { ...env, AGENT_BOARD_AS: 'Claude', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Sam' };
+  const [, id] = /--result (\S+)/.exec((await exec(clone, ['show', 'web/two'], { env: sam })).out);
+  await exec(clone, ['check', 'web/two', '--run', 'git log -1'], { env: sam });
+  assert.equal((await exec(clone, ['confirm', 'web/two', 'ran it', '--result', id], { env: sam })).err, '');
+  assert.match((await crew('web/one', '--check', 'cleo', '--merge', '--hours', '0.01')).out, /needs web\/two first[^]*Merged pull request 2 \(web\/two\)[^]*Ann finished web\/one/);
 });
 
 it('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {

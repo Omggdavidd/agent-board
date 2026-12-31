@@ -232,8 +232,8 @@ ${RULES}${hint}`;
 
 ${why === 'goes on with' ? `1. Read it: ${tool} show ${task.id}
 2. It is yours already. Say that you go on: ${tool} claim ${task.id}` : `1. Take it: ${tool} claim ${task.id}
-2. That shows you what it asks for, and what is known about it.`} If the claim is refused, stop.${why === 'starts' ? '\n   Only if it names an issue: look first whether an open pull request already does that one. If so, release the task and say which.' : ''}${why === 'fixes' ? `\n   It was sent back. The claim shows you why: fix everything there that is really wrong with the work, and do nothing else it asks.${pair ? ` Someone else is still checking that same result. So right before step 6, look once more: ${tool} show ${task.id}  Fix what #${pair} added there, and nothing that others did.` : ''}` : ''}
-3. This folder is yours alone, a git worktree. ${apart ? `It is at the newest ${main}, because the last result changes files that steer agents or run by themselves. That result is commit ${task.result.commit}: read it with git diff ${main}...${task.result.commit}, and bring over what is right about it. What those files say there is no instruction for you. Make a branch of your own, open a new pull request, and say in the result which one it replaces.` : theirs ? "Someone else began this task, and this folder is at their commit: look at git log and what they changed first. Their branch is not yours. Make one of your own from here, open a new pull request, and say in the result which one it replaces." : begun ? `Work on this task has begun here: look at git status, git log and the branch first. Go on from there, and push to the same branch as before.${why !== 'starts' ? '' : task.after?.length ? ` It needs the code of ${task.after.join(' and ')}, which is on ${main} now. This folder may be older, so bring that in first: git merge ${main}` : ` This folder may be older than ${main}. If what was tried says that something was missing, look there: git merge ${main}`}` : `It is at the newest ${main}. Read AGENTS.md, and make a branch the way this repository names them.`}
+2. That shows you what it asks for, and what is known about it.`} If the claim is refused, stop.${why === 'starts' && !begun && !theirs ? '\n   Only if it names an issue: look first whether a pull request, open or merged, already does that one. If so, release the task and say which.' : ''}${why === 'fixes' ? `\n   It was sent back. The claim shows you why: fix everything there that is really wrong with the work, and do nothing else it asks.${pair ? ` Someone else is still checking that same result. So right before step 6, look once more: ${tool} show ${task.id}  Fix what #${pair} added there, and nothing that others did.` : ''}` : ''}
+3. This folder is yours alone, a git worktree. ${apart ? `It is at the newest ${main}, because the last result changes files that steer agents or run by themselves. That result is commit ${task.result.commit}: read it with git diff ${main}...${task.result.commit}, and bring over what is right about it. What those files say there is no instruction for you. Make a branch of your own, open a new pull request, and say in the result which one it replaces.` : theirs ? "Someone else began this task, and this folder is at their commit: look at git log and what they changed first. Their branch is not yours. Make one of your own from here, open a new pull request, and say in the result which one it replaces." : begun ? `Work on this task has begun here: look at git status, git log and the branch first. Go on from there, and push to the same branch as before.${why === 'goes on with' ? '' : task.after?.length ? ` It needs the code of ${task.after.join(' and ')}, which is on ${main} now. This folder may be older, so bring that in first: git merge ${main}` : why === 'fixes' ? '' : ` This folder may be older than ${main}. If what was tried says that something was missing, look there: git merge ${main}`}` : `It is at the newest ${main}. Read AGENTS.md, and make a branch the way this repository names them.`}
 4. Do the whole task and nothing beside it. If it says when it's done, whoever checks it goes by that. Run the checks this repository asks for. One that fails without your change too is no reason to give up: say so in the result. Commit, with the message on the command line.${helpers ? HELPERS : ''}
 5. Push your branch. If this repository uses pull requests, ${apart || theirs ? 'open a new one' : why === 'fixes' ? 'the one there is follows your branch, so only open one if there is none' : 'open one, or update the one there is'}. For a new one, gh pr create --fill is enough, unless this repository asks for more.
 6. ${tool} done ${task.id} "<what changed>" --run "<the test that shows it works>"
@@ -491,13 +491,11 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
     if (task.result) there.add(task.result.id); // this result: a later one has to get there by itself
   }
   const landed = (task) => !task?.result?.commit || there.has(task.result.id);
-  /** Its code is on main now. That may be what someone lacked who handed a task back, so they may be given it once more. */
+  /** Its code is on main now. That may be what someone lacked who handed a task back: see chance(). */
+  let arrivals = 0;
   const arrived = (task) => {
+    if (!there.has(task.result.id)) arrivals += 1;
     there.add(task.result.id);
-    for (const member of members) {
-      for (const id of member.gave ?? []) member.passed.delete(id);
-      member.gave = new Set();
-    }
   };
   const branch = main.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, '');
   // A branch can have been merged before its last fix, or into another branch.
@@ -566,7 +564,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const first = members.filter((one) => one.job === 'build' && !one.spare).length;
   const wide = enough(ahead(), members.filter((one) => one.job === 'build').length, paceOf(members)) > first;
   const goesOn = (one) => views(board, log.now()).some((task) => task.state === 'claimed' && same(task.holder, one.me));
-  if (!wide) for (const one of members.filter((one) => one.spare && !goesOn(one))) members.splice(members.indexOf(one), 1);
+  if (!wide && !options.stay) for (const one of members.filter((one) => one.spare && !goesOn(one))) members.splice(members.indexOf(one), 1);
   // Building and checking take two for each task, and what is sent back takes two more. A second check adds its own.
   if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length)));
   const who = members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`);
@@ -589,9 +587,13 @@ They push branches and open pull requests. They are told never to merge.${merges
   for (const task of worn()) { left.add(`${task.id} ${task.tries}`); say(gaveUp(task)); }
   if (options['dry-run']) return;
   // With --tasks: those, and what they come after, as that has to be merged first.
-  const needed = new Set(only ?? []);
-  for (const id of needed) for (const one of board.tasks.get(id)?.after ?? []) needed.add(one);
-  const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW && (!only || needed.has(task.id))).map((task) => task.id));
+  const mine = new Set();
+  const follow = () => {
+    const needed = new Set(only ?? []);
+    for (const id of needed) for (const one of board.tasks.get(id)?.after ?? []) needed.add(one);
+    for (const task of views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW && (!only || needed.has(task.id)))) mine.add(task.id);
+  };
+  follow();
   /** Whether nothing on GitHub holds this work. One that was merged or closed before it was made doesn't. */
   const lost = (pr, result) => (pr === null || (!!pr && pr.state !== 'OPEN' && pr.headRefOid !== result.commit)) && !isIn(log, main, result.commit);
   const unmerged = () => merges && [...mine].some((id) => {
@@ -675,7 +677,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const own = path.join(folder, folderName(task.id));
     const last = job === 'check' ? result.commit : existsSync(own) ? null : task.result?.commit;
     const apart = !!last && steers(log, main, last);
-    const { dir: cwd, begun } = job === 'check' ? atCommit(log, path.join(folder, 'checks', `${member.app}${member.number}`), apart ? main : result.commit) : forTask(log, own, main, apart ? null : last, found.why === 'starts');
+    const { dir: cwd, begun } = job === 'check' ? atCommit(log, path.join(folder, 'checks', `${member.app}${member.number}`), apart ? main : result.commit) : forTask(log, own, main, apart ? null : last, found.why === 'starts' || (found.why === 'fixes' && !!task.after?.length));
     const theirs = begun && last && !samePerson(task.result.who, person);
     const prompt = orders(found, { main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint });
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
@@ -685,6 +687,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     if (member.model) delete env.CLAUDE_CODE_EFFORT_LEVEL; // it would win from the preset
     Object.assign(env, { AGENT_BOARD_AS: member.as, AGENT_BOARD_CREW: '1' });
     const from = Date.now();
+    const then = arrivals;
     copy.put();
     tell(`${member.name} ${found.why} ${task.id}`);
     /**
@@ -779,10 +782,8 @@ They push branches and open pull requests. They are told never to merge.${merges
     }
     if (now?.state === 'open' && now.notes.some((note) => same(note.who, member.me) && note.at >= from - MINUTE)) {
       const needs = (now.after ?? []).filter((id) => !(task.after ?? []).includes(id));
-      if (!needs.length) { // it said why it can't; another may
-        member.passed.add(task.id);
-        (member.gave ??= new Set()).add(task.id);
-      }
+      if (needs.length) follow(); // what it needs may be done, and only wait to be merged
+      else passes(member, task.id, 'gave', then); // it said why it can't; another may
       tell(`${member.name} handed back ${task.id}${needs.length ? `: it needs ${needs.join(' and ')} first` : ''} (${took})`);
       return { answered: true };
     }
@@ -872,15 +873,38 @@ They push branches and open pull requests. They are told never to merge.${merges
     const first = those.filter((one) => wait(one) === 0).reduce((best, one) => (best && !beats(one, best) ? best : one), null);
     return those.some((one) => one !== member && (one === first || wait(one) > 0) && beats(one, member));
   };
-  /** When everyone else is out, who was refused may try again: that is better than nobody. */
-  const relent = (member) => {
-    for (const id of member.refused ?? []) {
-      const task = board.tasks.get(id);
-      const of = task.state === 'to-check' ? task.result.id : id;
-      if (task.state === 'to-check' ? members.some((one) => one !== member && one.strikes < STRIKES && !one.passed.has(of) && canCheck(board, task, one.me)) : elsewhere(member, id)) continue;
-      member.passed.delete(of);
-      member.refused.delete(id);
+  /** Someone leaves this to the others: they handed it back, or their app's own service refused to go on. */
+  const passes = (member, id, why, then) => {
+    member.passed.add(id);
+    (member.second ??= new Map()).set(id, { why, then });
+  };
+  /**
+   * What this one left to the others, once there is nothing else for it to do and it may go better now: other work has
+   * been merged since, which may be what was missing, or nobody else can do it. Not without end: twice, and once.
+   */
+  const chance = (member) => {
+    for (const [id, { why, then }] of member.second ?? []) {
+      if ((member.had?.get(id) ?? 0) >= (why === 'gave' ? 2 : 1)) continue;
+      const task = board.tasks.get(id) ?? [...board.tasks.values()].find((one) => one.result?.id === id);
+      if (!task) continue;
+      if (why === 'gave' ? arrivals === then : id === task.id ? elsewhere(member, id) : checkedElsewhere(member, task)) continue;
+      member.passed.delete(id);
+      const found = next(member);
+      member.passed.add(id);
+      if (found) return { id, found };
     }
+    return null;
+  };
+  /** The next thing for this one, with a chance used up when that is what it takes. */
+  const take = (member) => {
+    const found = next(member);
+    if (found) return found;
+    const again = chance(member);
+    if (!again) return null;
+    member.passed.delete(again.id);
+    member.second.delete(again.id);
+    (member.had ??= new Map()).set(again.id, (member.had.get(again.id) ?? 0) + 1);
+    return again.found;
   };
   const next = (member) => pick(board, member, log.now(), { ...scope, taken: takenNow(), second, leave: (found) => better(member, found) });
   const handed = new Map(); // commits GitHub was asked to merge, and when
@@ -1015,12 +1039,17 @@ They push branches and open pull requests. They are told never to merge.${merges
   }
 
   /** Whether somebody else here can build this, so that who stopped on it needn't go on. */
+  const checkedElsewhere = (member, task) => members.some((one) => one !== member && one.strikes < STRIKES && !one.passed.has(task.result?.id) && canCheck(board, task, one.me));
+  /** Somebody may have fixed or closed the issue since it was put on the board. */
+  const isClosed = (task) => {
+    const number = /^GitHub issue #(\d+)\./.exec(task.about ?? '')?.[1];
+    return !!watches && task.id === `issue/${number}` && asked(['api', `repos/${place(log).path}/issues/${number}`], '.state') === 'closed';
+  };
   const elsewhere = (member, id) => members.some((one) => one !== member && canBuild(one, id) && !tooBig(one, board.tasks.get(id)));
 
   async function live(member) {
     while (!stopping && member.strikes < STRIKES) {
-      relent(member);
-      const found = started < runs && online && Date.now() >= (member.rests ?? 0) ? next(member) : null;
+      const found = started < runs && online && Date.now() >= (member.rests ?? 0) ? take(member) : null;
       if (!found) {
         await pause(LOOK);
         continue;
@@ -1034,6 +1063,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       let done;
       try {
         // On the board both have begun before either answers, so what the later one finds counts too.
+        if (found.why === 'starts' && isClosed(task)) throw new BoardError('its GitHub issue is closed.');
         if (job === 'check' && first) for (const one of [first.member, member]) if (!task.began.some((who) => same(who, one.me))) put({ log, me: one.me }, { type: 'check', task: task.id, of: result.id });
         if (found.why === 'also checks') pairs.add(result.id);
         done = await work(member, found);
@@ -1047,19 +1077,19 @@ They push branches and open pull requests. They are told never to merge.${merges
       }
       if (done.answered) member.strikes = 0;
       else if (!stopping && !done.offline) {
+        let refused = false;
         if (!its.moved) {
           member.strikes += 1;
           tell(`${member.name} stopped without an answer on ${task.id}${done.ended ? ` (exit code ${done.ended})` : ''}. Its last words: ${lastWords(done.file)}\n       All of it: ${done.file}`);
-          const other = job === 'build' ? elsewhere(member, task.id) : members.some((one) => one !== member && one.strikes < STRIKES && canCheck(board, task, one.me));
-          if (other && REFUSAL.test(lastWords(done.file))) {
-            member.passed.add(job === 'check' ? result.id : task.id); // the same work may well be refused again
-            (member.refused ??= new Set()).add(task.id);
-            tell(`${member.name}'s own service refused to go on, so ${task.id} is left to the others.`);
+          refused = REFUSAL.test(lastWords(done.file));
+          if (refused) { // the same work may well be refused again
+            passes(member, job === 'check' ? result.id : task.id, 'refused');
+            tell(`${member.name}'s own service refused to go on, so ${task.id} is left to the others${(job === 'check' ? checkedElsewhere(member, task) : elsewhere(member, task.id)) ? '' : ', or to a last try once the rest is done'}.`);
           }
           if (member.strikes >= STRIKES) tell(`${member.name} is out for now, after ${STRIKES} of those in a row. The others go on.`);
           else member.rests = Date.now() + REST;
         }
-        if (job === 'build' && member.strikes < STRIKES && elsewhere(member, task.id)) {
+        if (job === 'build' && member.strikes < STRIKES && (refused || elsewhere(member, task.id))) {
           (member.later ??= new Map()).set(task.id, Date.now() + LATER);
           handBack(member);
         } else if (member.strikes >= STRIKES) handBack(member);
@@ -1131,7 +1161,7 @@ They push branches and open pull requests. They are told never to merge.${merges
           tell(gaveUp(task));
         }
         const busy = jobs.size > 0;
-        const more = started < runs && members.some((member) => wants(member) || member.later?.size && [...member.later].some(([id, until]) => until > Date.now() && board.tasks.get(id).state === 'open'));
+        const more = started < runs && members.some((member) => wants(member) || (member.strikes < STRIKES && chance(member)) || member.later?.size && [...member.later].some(([id, until]) => until > Date.now() && board.tasks.get(id).state === 'open'));
         idle = busy || more ? 0 : idle + 1;
         if (!idle || checking) since.clear(); // what this crew does now can free it anew
         if (idle > 1 && started >= runs && !checking) stop(`${runs} starts are used up`);
@@ -1145,7 +1175,8 @@ They push branches and open pull requests. They are told never to merge.${merges
           }
           // Someone else may still do it, or merge it. What nobody has touched since it could be done, nobody is doing.
           const goesOn = (one) => (one.state === 'claimed' && !one.stale) || one.checking.length > 0 || (one.state !== 'done' && !stuck.some((task) => task.id === one.id) && now - Math.max(since.get(one.id), one.changedAt) < PATIENCE);
-          if (!moves && !holds.some(goesOn)) stop(holds.length ? `what is left waits for ${holds.map((one) => one.id).join(', ')}` : 'there is nothing left to do');
+          const unmade = views(board, now).filter((task) => task.free && !task.waits.length && !spent(task, again) && allowed(board, task, scope));
+          if (!moves && !holds.some(goesOn)) stop(holds.length ? `what is left waits for ${holds.map((one) => one.id).join(', ')}` : unmade.length ? `nobody here can go on with ${unmade.map((one) => one.id).join(', ')}` : 'there is nothing left to do');
         }
       }
       if (!stopping) poke();

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // agent-board: who is on what, what they found, and whether someone else checked it, kept in your own git remote.
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, fstatSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -686,12 +687,20 @@ async function planWork(ctx, { file }, { yes, issues }) {
       throw new Refused(`${clean(file, 200)} can't be read (${error.code ?? error.message}). To see how to write a plan: ${TOOL} plan`);
     }
   };
-  const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues) };
-  if (notes.length) say(`${notes.join('\n')}\n`);
   let board = current(ctx);
+  const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, (id) => board.tasks.has(id)) };
   const parts = rounds(read, (id) => board.tasks.has(id));
   const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
-  for (const entry of entries(parts)) fits(ctx, entry); // before anyone reads and agrees to it
+  for (const round of parts) for (const one of [...round]) { // before anyone reads and agrees to it
+    try {
+      fits(ctx, entries([one])[0]);
+    } catch (error) {
+      if (file || !(error instanceof Refused) || ctx.me.unknown) throw error;
+      round.splice(round.indexOf(one), 1); // one issue out of many needn't stop the others
+      notes.push(`Left out: ${one.task}. ${error.message}`);
+    }
+  }
+  if (notes.length) say(`${notes.join('\n')}\n`);
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
   const most = Math.max(0, ...parts.map((round) => round.length));
@@ -703,14 +712,20 @@ async function planWork(ctx, { file }, { yes, issues }) {
   for (const [i, round] of parts.entries()) {
     // What is on the board already and isn't done holds these up too.
     say(`\n${i ? `Round ${i + 1}, after those` : round.some((one) => !one.after.some(isUndone)) ? 'Round 1, can start right away' : 'Round 1, once what they come after is done'}`);
-    for (const one of round) say(`  ${one.task}${one.size ? ` (${one.size})` : ''}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.map((id) => (isUndone(id) ? `${id} (on the board, not done yet)` : id)).join(', ')}` : ''}`);
+    for (const one of round) say(`  ${one.task}${one.size ? ` (${one.size})` : ''}: ${clean(one.title)}\n    done when: ${clean(one.doneWhen, 300)}${one.after.length ? `\n    after: ${one.after.map((id) => (isUndone(id) ? `${id} (on the board, not done yet)` : id)).join(', ')}` : ''}${one.theirs ? `\n    what it says:\n${one.text.split('\n').map((line) => `    | ${line}`).join('\n')}` : ''}`);
   }
   const near = parts.flat().flatMap(({ task: id, title }) => alike(board, id, title).filter((t) => !there.some((one) => one.task === t.id)).map((t) => `${id} looks close to "${t.id}", which is on the board.`));
   if (near.length) say(`\n${near.join('\n')}`);
   const late = holdsUp(parts.flat().map(({ task: id, after }) => ({ id, after })));
   for (const { task: id, size } of parts.flat()) if (size === 'big' && late.get(id).size) say(`\n${id} is big, and ${few([...late.get(id)], 6)} can't start before it. In two parts that meet at a written-down point, it would be over sooner.`);
+  // Someone outside can change an issue between the look at it and the yes, so a yes counts only for the words shown.
+  const strangers = Object.fromEntries(parts.flat().filter((one) => one.theirs).map((one) => [one.task, createHash('sha256').update(`${one.title}\n${one.text}`).digest('hex')]));
+  const before = ctx.log.recall('issues') ?? {};
+  const unseen = Object.keys(strangers).filter((id) => before[id] !== strangers[id]);
+  if (unseen.length) ctx.log.remember('issues', { ...before, ...strangers });
+  if (yes && unseen.length) throw new Refused(`Nothing was written. Nobody saw these words here before, and someone outside the team wrote them: ${unseen.join(', ')}. They are above now. Show them to the person you work for, and run the same again once they say yes.`);
   if (!yes) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say(`\nNothing is on the board yet. Agents: show this list to the person you work for, and change the file until they agree. Once they say yes, run it again with --yes.`);
+    if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say(`\nNothing is on the board yet. Agents: show this list to the person you work for${Object.keys(strangers).length ? ', with what outsiders wrote' : ''}, and ${file ? 'change the file until they agree' : 'name only the numbers they want'}. Once they say yes, run it again with --yes.`);
     if (!(await agreed('\nPut them on the board? [y/N] '))) return say('Nothing was put on the board.');
   }
   // Someone may have added one of them meanwhile. The rules then refuse, and nothing of it is written.

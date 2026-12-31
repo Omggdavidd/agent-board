@@ -66,7 +66,7 @@ export function clean(value, max = LIMITS.text, lines = false) {
   text = lines ? text.replace(/[^\P{Cc}\n\t]/gu, '') : text.replace(/\p{Cc}+/gu, ' ').replace(/ {2,}/g, ' ');
   // More marks on one letter than a language needs would cover the lines around it.
   text = text.replace(/([\p{Mn}\p{Me}]{4})[\p{Mn}\p{Me}]+/gu, '$1').trim();
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  return text.length > max ? `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '').trimEnd()}…` : text; // no half a character
 }
 
 function readWho(value) {
@@ -332,11 +332,13 @@ function mayCheck(task, { who, of }, config, act, deciding) {
 
 export const STATES = { open: 'nobody is on it', claimed: 'being worked on', 'to-check': 'waiting for a check', done: 'done' };
 /** Whether a task is this one, or comes after it at any distance. */
-function leadsTo(board, from, id, seen = new Set()) {
-  if (from === id) return true;
-  if (seen.has(from)) return false;
-  seen.add(from);
-  return (board.tasks.get(from)?.after ?? []).some((name) => leadsTo(board, name, id, seen));
+function leadsTo(board, from, id) {
+  const names = new Set([from]); // grows while it is walked, so a chain of any length fits
+  for (const name of names) {
+    if (name === id) return true;
+    for (const one of board.tasks.get(name)?.after ?? []) names.add(one);
+  }
+  return false;
 }
 
 /** The tasks this one comes after that aren't done yet. */
@@ -420,7 +422,8 @@ const RULES = {
     }
     // Refused only before it's written too, and for the same reason.
     const waits = waitsFor(board, task);
-    if (board.deciding && waits.length && !returning && !takingBack && !anyway) {
+    // Whoever comes back to their own work isn't held up, unless that work was handed back because it lacks this.
+    if (board.deciding && (returning ? waits.some((name) => task.lacks?.includes(name)) : waits.length) && !takingBack && !anyway) {
       throw new Refused(`${task.id} comes after ${waits.map((name) => `${name} (${STATES[board.tasks.get(name).state]})`).join(', ')}. Pick another task: next. Or add --anyway, if it doesn't need that.`);
     }
     if (title && !task.title) task.title = title;
@@ -460,7 +463,7 @@ const RULES = {
     letGo(task, event.at, config);
     // Again only what makes no circle, as two of these can be written at the same time.
     const more = (event.after ?? []).filter((name) => board.tasks.has(name) && !leadsTo(board, name, task.id));
-    if (more.length) task.after = [...new Set([...(task.after ?? []), ...more])];
+    if (more.length) Object.assign(task, { after: [...new Set([...(task.after ?? []), ...more])], lacks: more });
     task.tries += 1;
     task.state = 'open';
   },

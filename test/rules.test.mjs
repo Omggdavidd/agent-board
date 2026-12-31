@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { next } from '../tool/next.mjs';
 import { render } from '../tool/online.mjs';
 import { forPage } from '../tool/page.mjs';
 import { Refused, alike, clean, decide, isTaskId, readEvent, replay, takers, trouble, view } from '../tool/rules.mjs';
@@ -32,6 +33,32 @@ function board(options) {
   return { log, read, act, refuse, at };
 }
 const PROOF = { text: 'Added the limiter', proof: 'npm test: 41 passed' };
+
+describe('handing back until something is there', () => {
+  it('holds up the one whose work was sent back too, until that is done', () => {
+    const b = board();
+    for (const id of ['a', 'base']) b.act(0, human, 'add', id, { title: id });
+    b.act(1, alex, 'claim', 'a');
+    b.act(2, alex, 'done', 'a', PROOF);
+    b.act(3, sam, 'reject', 'a', { why: 'It lacks the base' });
+    b.act(4, alex, 'claim', 'a');
+    b.act(5, alex, 'release', 'a', { tried: 'x', next: 'y', after: ['base'] });
+    b.refuse(/comes after base/, 6, alex, 'claim', 'a');
+    assert.deepEqual(next(b.read(), alex, T0 + 6 * MIN).map(({ task }) => task.id), ['base']);
+    b.act(7, sam, 'claim', 'base');
+    b.act(8, sam, 'done', 'base', PROOF);
+    b.act(9, alex, 'confirm', 'base', { checked: 'ran it' });
+    assert.equal(next(b.read(), alex, T0 + 10 * MIN)[0].task.id, 'a');
+    b.act(10, alex, 'claim', 'a');
+  });
+
+  it('counts at the end of a very long chain too', () => {
+    const add = (n) => ({ id: `t${n}`, raw: { v: 1, type: 'add', at: T0, who: human, task: `t/${n}`, title: 'x', ...(n ? { after: [`t/${n - 1}`] } : {}) } });
+    const log = [...Array.from({ length: 6000 }, (_, n) => add(n)), { id: 'z', raw: { v: 1, type: 'add', at: T0, who: human, task: 'z', title: 'x' } }];
+    log.push({ id: 'c', raw: { v: 1, type: 'claim', at: T0, who: alex, task: 'z' } }, { id: 'r', raw: { v: 1, type: 'release', at: T0 + 1, who: alex, task: 'z', tried: 'x', next: 'y', after: ['t/5999'] } });
+    assert.deepEqual([replay(log).tasks.get('z').state, replay(log).tasks.get('z').after], ['open', ['t/5999']]);
+  });
+});
 
 describe('claiming', () => {
   it('gives a task to the first and tells the second who has it', () => {

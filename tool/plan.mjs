@@ -99,6 +99,9 @@ function lines(page, wrong, left) {
   return out;
 }
 
+/** What GitHub shows of a text: without comments, and without the lines that are only there for whoever edits it. */
+export const seen = (text) => lines(text, [], []).filter(({ line, code }) => code || !/^ {0,3}\[[^\]]+\]:\s*(?:#|<>)(?:\s|$)/.test(line)).map(({ line }) => line).join('\n');
+
 const sizeIn = (said) => said.trim().replace(/^[`*_]+|[`*_.]+$/g, '').toLowerCase();
 /** The names in a line, whatever stands around them. */
 const namesIn = (line) => line.replace(new RegExp(MARKS), '').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
