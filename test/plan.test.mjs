@@ -230,6 +230,11 @@ describe('plan', () => {
 it('a task can say that it is big or small, and other lines about a size stay words', () => {
   const page = (line) => `## web/a\nA\nDone when: it runs\n${line}\n`;
   for (const line of ['Size: big', '- **Size:** Big.', '### Size: big']) assert.equal(readPlan(page(line)).tasks[0].size, 'big', line);
+  // A part of the page about size, and a task of that name, are no size of the task above.
+  const about = readPlan('## web/a\nA\nDone when: it runs\n\n## Size\nAll of it is 3000 lines.\n');
+  assert.equal(about.tasks[0].doneWhen, 'it runs');
+  assert.ok(about.left.join().includes('Size'));
+  assert.deepEqual(readPlan('## web/a\nA\nDone when: it runs\n\n## size\nB\nDone when: it fits\n').tasks.map(({ task }) => task), ['web/a', 'size']);
   const other = readPlan('## web/a\nA\nSize: 20 px at most\nDone when: it runs\n').tasks[0];
   assert.equal(other.size, undefined);
   assert.match(other.text, /20 px/);

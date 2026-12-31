@@ -1,6 +1,6 @@
 // What can be worked out from the log, with nothing asked of anyone: who helped whom, what a finding rests on, and what
 // the team already knows about a task. Nothing here decides who holds what, so copies that don't know it still agree.
-import { areaOf, same, samePerson, stems } from './rules.mjs';
+import { answers, areaOf, same, samePerson, stems } from './rules.mjs';
 
 /**
  * What takes a walk through the whole board to know, worked out once for each: `status` and the page ask about every
@@ -185,7 +185,7 @@ export function people(board) {
     if (task.holder) at(task.holder).holds += 1;
     if (!counts(board, task)) continue;
     at(task.result.who).done += 1;
-    if (task.check && !samePerson(task.check.who, task.result.who)) at(task.check.who).checked += 1;
+    for (const one of new Set(answers(task.check).filter(({ who }) => !samePerson(who, task.result.who)).map(({ who }) => at(who)))) one.checked += 1;
     for (const { who } of helpers(board, task)) at(who).helped += 1;
   }
   return [...all.values()].sort((a, b) => b.done - a.done || b.helped - a.helped || b.checked - a.checked || a.person.localeCompare(b.person));

@@ -532,6 +532,21 @@ describe('two who check one result at the same time', () => {
     again.b.act(5, alex, 'done', 'a', { text: 'x', proof: 'y' });
     again.b.refuse(/./, 6, grok, 'reject', 'a', { of: again.of, why: 'two' });
   });
+  it('the page and the people table have both of them', () => {
+    const of2 = (kind) => {
+      const { b, of } = both();
+      b.act(3, sam, 'check', 'a', { of });
+      b.act(3, kim, 'check', 'a', { of });
+      b.act(4, sam, kind, 'a', { of, why: 'FIRST', checked: 'FIRST' });
+      b.act(5, kim, kind, 'a', { of, why: 'SECOND', checked: 'SECOND' });
+      return b.read();
+    };
+    for (const kind of ['reject', 'confirm']) assert.match(render(of2(kind), T0 + 6 * MIN).split('## What happened')[0], /FIRST[^]*SECOND/, kind);
+    const rows = peopleText(of2('confirm')).split('\n');
+    const [head, sams, kims] = [/Person/, /^\s*"?Sam/, /^\s*"?Kim/].map((who) => rows.find((row) => who.test(row)));
+    assert.ok(head && sams && kims, rows.join('\n'));
+    assert.equal(kims.replace(/\D+/g, ' ').trim(), sams.replace(/\D+/g, ' ').trim());
+  });
   it('a yes after a no changes nothing, and a no after a yes sends it back', () => {
     const { b, of } = both();
     b.act(3, sam, 'reject', 'a', { why: 'one' });

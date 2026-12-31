@@ -354,9 +354,10 @@ function simple(type, { where = false } = {}) {
         }
       });
       local?.clear();
-      say(AFTER[type](args.task, board));
+      const late = board.events.at(-1).late ? board.tasks.get(entry.task) : null; // someone else answered first
+      say(late ? alsoSaid(late, type) : AFTER[type](args.task, board));
       if (folder) leftBehind(ctx.log, folder);
-      if (type === 'confirm') say(view(board.tasks.get(entry.task), ctx.log.now(), board.config).checkSummary);
+      if (type === 'confirm' && !late) say(view(board.tasks.get(entry.task), ctx.log.now(), board.config).checkSummary);
     } finally { local?.unlock(); }
   };
 }
@@ -503,6 +504,12 @@ function sinceSentBack({ log }, board, id, commit) {
   if (!old || old === commit || !commitAt(log, old)) return;
   const files = log.git(['diff', '--name-only', old, commit], { allow: true }).out.split('\n').filter(Boolean);
   if (files.length) say(`Changed since the result that was sent back (${files.length === 1 ? '1 file' : `${files.length} files`}, others' work too): git diff ${old.slice(0, 10)} ${commit.slice(0, 10)}\nStart there. What passed before and hasn't changed needs no second look.`);
+}
+
+/** For one who was still checking when another one answered. */
+function alsoSaid(task, type) {
+  if (type === 'confirm') return `Your check is added to that of ${quote(shown(task.check.who))}: you ${runReport(task.check.also.at(-1))}. ${task.id} is done.`;
+  return `Your reason is added to that of ${quote(shown(task.sentBack.who))}. ${task.holder ? `${quote(shown(task.holder))} is on it already, so tell them if it can't wait: ${TOOL} say ${task.id} "…"` : `${task.id} is open again.`}`;
 }
 
 const AFTER = {

@@ -27,11 +27,11 @@ export function holdsUp(tasks) {
 export const byWeight = (holds) => (a, b) => (b.size === 'big') - (a.size === 'big') || (holds.get(b.id)?.size ?? 0) - (holds.get(a.id)?.size ?? 0) || (a.addedAt ?? 0) - (b.addedAt ?? 0);
 
 /**
- * Tasks as { id, size, after }, and how many agents build: { alone, together, chain }, in minutes, with the tasks that
+ * Tasks as { id, size, after, part }, where `part` is how much of a whole build is left of it, and how many agents build: { alone, together, chain }, in minutes, with the tasks that
  * decide how long it takes. An agent that is free takes the next one that can start, as a crew does.
  */
 export function forecast(tasks, builders, usual = USUAL) {
-  const takes = (task) => usual * weight(task);
+  const takes = (task) => usual * weight(task) * (task.part ?? 1);
   const alone = tasks.reduce((sum, task) => sum + takes(task), 0);
   const order = byWeight(holdsUp(tasks));
   const ids = new Set(tasks.map(({ id }) => id));

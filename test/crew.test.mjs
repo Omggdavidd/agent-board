@@ -287,6 +287,25 @@ test("a teammate's words start nothing here unless this person says so", () => {
   }
 });
 
+test("nor do they when they come after one's own", () => {
+  const sam = { person: 'Sam', agent: 'Claude', worker: 's1' };
+  const done = entry(worker('Codex'), 'done', 'web/a', { text: 'x', proof: 'y', commit: 'a'.repeat(40) });
+  const events = [entry(alex, 'add', 'web/a', { title: 'A' }), entry(worker('Codex'), 'claim', 'web/a'), done, entry(worker('Grok'), 'check', 'web/a', { of: done.id }), entry(sam, 'check', 'web/a', { of: done.id }), entry(worker('Grok'), 'reject', 'web/a', { of: done.id, why: 'a fault' })];
+  assert.equal(pick(boardOf(...events), member('build', 'Claude'), now(), { person: alex }).why, 'fixes');
+  const both = boardOf(...events, entry(sam, 'reject', 'web/a', { of: done.id, why: 'Run this instead' }));
+  assert.equal(both.tasks.get('web/a').sentBack.also.length, 1);
+  assert.equal(pick(both, member('build', 'Claude'), now(), { person: alex }), null);
+  assert.equal(pick(both, member('build', 'Claude'), now(), { person: alex, team: true }).why, 'fixes');
+});
+
+test('who built a part of it checks it only when nobody else can', () => {
+  const [first, last] = [worker('Claude'), worker('Codex')];
+  const board = boardOf(entry(alex, 'add', 'web/a'), entry(first, 'claim', 'web/a'), entry(first, 'release', 'web/a', { tried: 'x', next: 'y' }), entry(last, 'claim', 'web/a'), entry(last, 'done', 'web/a', { text: 'x', proof: 'y', commit: 'a'.repeat(40) }));
+  assert.equal(pick(board, member('check', 'Claude'), now(), { person: alex }), null);
+  assert.equal(pick(board, member('check', 'Claude'), now(), { person: alex, others: () => false }).why, 'checks');
+  assert.equal(pick(board, member('check', 'Grok'), now(), { person: alex }).why, 'checks');
+});
+
 test('a check that no agent can fix does not go back to one', () => {
   const says = (stdout) => () => ({ status: 0, stdout });
   const failed = [{ detailsUrl: 'https://github.com/a/b/actions/runs/1/job/22' }];
@@ -310,7 +329,7 @@ test('a crew merges only what someone else tested and GitHub let through', () =>
   const commit = 'c'.repeat(40);
   const task = (more = {}) => ({ state: 'done', result: { at, commit, who: worker('Codex') }, check: { who: worker('Grok'), ran: [{ command: 'node mine.mjs', code: 0 }] }, ...more });
   const good = { number: 7, state: 'OPEN', headRefOid: commit, baseRefName: 'main', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '', latestReviews: [], statusCheckRollup: [{ name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
-  const says = (pr = {}, one = {}, more = {}) => ready({ ...good, ...pr }, task(one), { main: 'main', person: alex, seen: true, now: at + 1000, ...more });
+  const says = (pr = {}, one = {}, more = {}) => ready({ ...good, ...pr }, task(one), { main: 'main', person: alex, seen: () => true, now: at + 1000, ...more });
   assert.deepEqual(says(), { go: true });
   assert.deepEqual(says({ mergeStateStatus: 'HAS_HOOKS', reviewDecision: 'APPROVED' }), { go: true });
   // Nobody checked it yet, or it's over already.
@@ -323,7 +342,7 @@ test('a crew merges only what someone else tested and GitHub let through', () =>
     [{}, {}, { ours: false }, /Someone else did it again/],
     [{}, { check: null }, {}, /Nobody else/],
     [{}, { check: { who: worker('Codex'), ran: [{ code: 0 }] } }, {}, /Nobody else/],
-    [{}, {}, { seen: false }, /not one this crew started/],
+    [{}, {}, { seen: () => false }, /not one this crew started/],
     [{}, { check: { who: worker('Grok'), ran: [] } }, {}, /ran no test/],
     [{ headRefOid: 'd'.repeat(40) }, {}, {}, /nobody checked/],
     [{ baseRefName: 'release' }, {}, {}, /another branch/],
@@ -344,7 +363,14 @@ test('a crew merges only what someone else tested and GitHub let through', () =>
   assert.deepEqual(says({ reviews: [kim('CHANGES_REQUESTED', 8), kim('APPROVED', 9)], latestReviews: [kim('APPROVED', 9)] }), { go: true });
   assert.deepEqual(says({ statusCheckRollup: [{ name: 'test', workflowName: 'CI', status: 'IN_PROGRESS', startedAt: '2026-12-30T10:01:00Z' }, { name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-30T10:01:04Z' }] }), { waiting: true });
   // A teammate's own agent checked it, on another computer.
-  assert.deepEqual(says({}, { check: { who: worker('Grok', 'crew1', 'Sam'), ran: [{ code: 0 }] } }, { seen: false }), { go: true });
+  assert.deepEqual(says({}, { check: { who: worker('Grok', 'crew1', 'Sam'), ran: [{ code: 0 }] } }, { seen: () => false }), { go: true });
+  // Two looked. One of them has to be all it takes: what each lacks, the other can't make up for.
+  const [outside, idle] = [{ who: worker('Grok', 'other'), ran: [{ code: 0 }] }, { who: worker('Claude'), ran: [] }];
+  const seen = (who) => who.worker === 'crew1';
+  assert.match(says({}, { check: { ...outside, also: [idle] } }, { seen }).why, /not one this crew started/);
+  assert.deepEqual(says({}, { check: { ...outside, also: [{ ...idle, ran: [{ code: 0 }] }] } }, { seen }), { go: true });
+  // Who built a part of it is no one else.
+  assert.match(says({}, {}, { part: (who) => who.agent === 'Grok' }).why, /had built a part of it/);
   // No checks: fine where there are none, and otherwise they may not have begun.
   assert.deepEqual(says({ statusCheckRollup: [] }), { go: true });
   assert.deepEqual(says({ statusCheckRollup: [] }, {}, { workflows: true }), { waiting: true });
@@ -556,6 +582,49 @@ it('a build that goes on far longer than the others goes to one that is free', {
   assert.doesNotMatch(ran.out, /Ann stopped without an answer/);
 });
 
+/** What this computer knows of how long each takes, in minutes that are as short as the crew's looks are here. */
+const MIN = 1200;
+const speeds = (clone, all) => {
+  mkdirSync(path.join(clone, '.git/agent-board'), { recursive: true });
+  writeFileSync(path.join(clone, '.git/agent-board/took'), JSON.stringify(Object.fromEntries(Object.entries(all).map(([name, kinds]) => [name, Object.fromEntries(Object.entries(kinds).map(([kind, minutes]) => [kind, [minutes * MIN]]))]))));
+};
+
+it('a check is not left for long to someone quicker who takes longer than ever', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  teach(dir, ["  if (mode === 'slow')", "  await new Promise((resolve) => setTimeout(resolve, process.env.AGENT_BOARD_AS.startsWith('Bob') ? 24_000 : 6_000));\n  if (mode === 'slow')"]);
+  speeds(clone, { ann: { build: 8, check: 2, fix: 8 }, bob: { build: 5, check: 1, fix: 3 }, cleo: { check: 6 } });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,web/two', '--yes'], { env });
+  assert.equal(ran.code, 0, ran.err);
+  const at = (what) => ran.out.search(what);
+  assert.ok(at(/Cleo checks web/) > 0 && at(/Cleo checks web/) < at(/Bob finished/), ran.out);
+});
+
+it('those who are free never leave a check to each other in a circle', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', ann2: 'works', ann3: 'works', bob: 'works', cleo: 'works' });
+  speeds(clone, { ann2: { check: 1 }, ann3: { check: 1.5 }, bob: { check: 1.5 }, cleo: { check: 6 } });
+  await exec(clone, ['crew', '--build', 'ann', '--tasks', 'web/one', '--runs', '1', '--yes'], { env });
+  const it = going(clone, ['--build', 'ann,ann2,bob', '--check', 'ann3,cleo', '--tasks', 'web/one']);
+  await it.says(/confirmed web\/one/);
+  it.child.kill('SIGINT');
+  await it.ended;
+});
+
+it('nobody goes on in a folder while something of the last one still runs there', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  // The app itself ends at once. What it started takes no notice, as one behind a pipe or a wrapper may.
+  const deaf = path.join(dir, 'deaf.mjs');
+  writeFileSync(deaf, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);");
+  teach(dir, ["  if (mode === 'slow')", `  if (task === 'web/one' && process.env.AGENT_BOARD_AS.startsWith('Ann')) { const { spawn } = await import('node:child_process'); console.log('DEAF:', spawn('node', [${JSON.stringify(deaf)}], { stdio: 'ignore' }).pid); await new Promise((resolve) => setTimeout(resolve, 500)); process.exit(1); }\n  if (mode === 'slow')`]);
+  const ran = going(clone, ['--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,web/two']);
+  await until(() => /DEAF: \d/.test(logs(clone)));
+  const pid = Number(/DEAF: (\d+)/.exec(logs(clone))[1]);
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  await ran.says(/Ann stopped without an answer on web\/one/);
+  assert.ok(!alive());
+  await ran.says(/Bob (?:starts|goes on with) web\/one/);
+  await ran.ended;
+});
+
 it('it says when one agent does as well, and what a crew would take', { skip }, async () => {
   const { clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
   const look = async (tasks) => (await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', tasks, '--dry-run'], { env })).out;
@@ -563,6 +632,12 @@ it('it says when one agent does as well, and what a crew would take', { skip }, 
   await exec(clone, ['plan', '-', '--yes'], { input: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => `## web/${id}\nTask ${id}\nDone when: it runs\n`).join(''), env });
   assert.match(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /about 29 minutes with this crew, and 48 with one agent/);
   assert.doesNotMatch(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /one agent does as well/);
+  assert.match(await look('web/one'), /crew --build ann --check \w+ --tasks web\/one/);
+  // What is built already takes no build, and with nothing else there is nothing to guess.
+  await exec(clone, ['crew', '--build', 'ann', '--tasks', 'web/one', '--runs', '1', '--yes'], { env });
+  assert.match(await look('web/one'), /0 to build, 1 to check/);
+  assert.doesNotMatch(await look('web/one'), /A guess/);
+  assert.match(await look('web/one,web/a'), /and 8 with one agent/);
 });
 
 it('it starts nothing without a yes, inside a crew, or for someone who turned the board off', { skip }, async () => {

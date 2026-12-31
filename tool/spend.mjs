@@ -3,7 +3,7 @@
 import { closeSync, existsSync, fstatSync, linkSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { LIMITS, same, samePerson } from './rules.mjs';
+import { LIMITS, answers, same, samePerson } from './rules.mjs';
 import { asker, short } from './who.mjs';
 
 const CHUNK = 4 << 20;
@@ -441,6 +441,9 @@ const lately = (board, one) => now() - one.at <= board.config.staleMinutes * 60_
 /** What this worker has to do with a task now: its "work", a "check" it said it is doing, a "look" at the result, or nothing. */
 function part(board, me, id, looks = []) {
   const task = board?.tasks.get(id);
+  // Another one answered while this one was still checking, and its own answer counts too. Not once it went on to something else.
+  const first = task?.state === 'done' ? task.check : task?.state !== 'to-check' ? task?.sentBack : null;
+  if (first && lately(board, first) && entriesOf(board, me).next().value?.task === id && task.began.some((one) => mine(one, me)) && !answers(first).some((one) => mine(one.who, me))) return 'check';
   if (task?.holder) return mine(task.holder, me) ? 'work' : null;
   if (task?.state !== 'to-check') return null;
   if (task.checking.some((one) => one.of === task.result.id && mine(one.who, me) && lately(board, one))) return 'check';

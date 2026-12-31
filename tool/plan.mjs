@@ -118,7 +118,8 @@ export function readPlan(page) {
     const [, marks, said] = HEADING.exec(line) ?? [];
     if (code) hidden(line, 'a code block', left);
     // "### After" is a way to write that line too.
-    const own = !code && now && said ? /^(done when|after|size)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
+    const asked = !code && now && said ? /^(done when|after|size)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
+    const own = /^size$/i.test(asked?.[1] ?? '') && !SIZES.includes(sizeIn(asked[2] ?? '')) ? null : asked; // a part of the page about size
     if (said && !code && !own) {
       const heading = bare(said);
       const title = first && marks === '#'; // a page called "shop" is no task

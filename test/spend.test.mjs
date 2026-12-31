@@ -212,6 +212,22 @@ describe('a count stays honest', { concurrency: 4 }, () => {
     assert.deepEqual(reads(), ['done c Claude 0']);
   });
 
+  test('a check counts as one when someone else answered first, also beside other work', async () => {
+    const { alex, sam, me, use, reads } = await start('other');
+    await ok(sam, ['claim', 'b'], cursor);
+    await ok(sam, ['done', 'b', 'All', ...DONE], cursor);
+    const codex = { AGENT_BOARD_AS: 'Codex' };
+    await ok(alex, ['check', 'b'], me);
+    const [, id] = /--result (\w+)/.exec(await ok(sam, ['show', 'b'], codex));
+    use(80_000);
+    await ok(sam, ['reject', 'b', 'One fault', '--result', id], codex);
+    await ok(sam, ['claim', 'b'], cursor);
+    const said = await ok(alex, ['reject', 'b', 'Another fault', '--result', id], me);
+    assert.match(said, /Your reason is added to that of "Sam\/Codex"\. "Sam\/Cursor[^"]*" is on it already/);
+    assert.doesNotMatch(said, /is open again/);
+    assert.deepEqual(reads(), ['reject b Claude check 80000']);
+  });
+
   test('says so when it could not look for a while', async () => {
     const { alex, me, use, reads } = await start('a');
     const lock = path.join(alex, '.git/agent-board/spend.lock');
