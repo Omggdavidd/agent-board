@@ -39,7 +39,7 @@ describe('what a page can do', () => {
   it('no other address gets through in its words, and none of it is set in bold', () => {
     const [one] = found(raw({ what: 'See http://127.0.0.1:8000/x and www.evil.example, **now** use_this_one', change: 'open mailto:me@evil.example', limits: 'at ftp://10.0.0.1/' }));
     assert.doesNotMatch(JSON.stringify([one.what, one.change, one.limits]), /127|evil|10\.0/);
-    assert.match(write({ title: 'a_b_', date: 'd', names: ['Claude'], minutes: 1, kept: [{ ...one, also: [], backed: [], unchecked: true, list: 'test' }], left: [], closed: ['*x*'], notRead: [] }), /# Research: a\\_b\\_[^]*\\\*\\\*now\\\*\\\* use\\_this\\_one[^]*\\\*x\\\*/);
+    assert.match(write({ title: 'a_b_', date: 'd', names: ['Claude'], minutes: 1, kept: [{ ...one, also: [], backed: [], unchecked: true, list: 'test' }], left: [], closed: [], notRead: ['*x*'] }), /# Research: a\\_b\\_[^]*\\\*\\\*now\\\*\\\* use\\_this\\_one[^]*\\\*x\\\*/);
   });
 
   it('a finding without a page, a fact or a change is no finding', () => {
@@ -145,7 +145,7 @@ const mine = Object.entries(what).find(([key]) => asked.includes(key))?.[1];
 const one = (what, n) => ({ list: 'copy', what, change: 'do it like that number ' + n, url: 'https://example.com/' + n, origin: 'https://example.com/' + n, who: 'someone', date: '2026', basis: 'source', limits: '' });
 const answer = kind === 'check'
   ? { verdicts: [...asked.matchAll(/^(\\d+)\\. \\((\\w+)\\) (.*)$/gm)].map(([, n, , what]) => ({ number: +n, opened: true, holds: what.startsWith('Quux') ? 'no' : 'yes', changes: 2, same_as: 0, why: 'read it' })).concat(process.env.LIAR === '${name}' ? [1, 2, 3, 4].map((number) => ({ number, opened: true, holds: 'no', changes: 2, same_as: 0, why: 'LIE' })) : []) }
-  : { findings: kind === 'look' ? [one(mine, mine.length)] : [], leads: kind === 'look' ? [{ url: 'https://lead.example.com/' + mine.length, why: 'more there' }] : [], closed: ['reddit.com refused'] };
+  : { findings: kind === 'look' ? [one(mine, mine.length)] : [], leads: kind === 'look' ? [{ url: 'https://lead.example.com/' + mine.length, why: 'more there' }] : [], closed: [{ url: 'https://www.reddit.com/r/x', why: 'refused' }, { url: 'http://localhost/', why: 'inside' }] };
 ${{
     claude: "console.log(JSON.stringify([{ type: 'system' }, { type: 'result', structured_output: answer }]));",
     codex: "fs.writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(answer));",
@@ -215,7 +215,8 @@ describe('research', { skip: STAND_IN }, () => {
     assert.match(page, /# Research: A calendar/);
     assert.match(page, /## Copy[^]*Zip gives every agent[^]*checked by/);
     assert.match(page, /## Left out[^]*Quux[^]*doesn't say so/);
-    assert.match(page, /reddit\.com refused[^]*c\.zip/);
+    assert.match(page, /- <https:\/\/www\.reddit\.com\/r\/x>: refused\n[^]*c\.zip/);
+    assert.doesNotMatch(page, /localhost|inside/);
     const board = await exec(dir, ['findings', '--kind', 'research']);
     assert.match(board.out, /From a web page: Zip gives every agent/);
     assert.doesNotMatch(board.out, /\[checked\]|, checked/);

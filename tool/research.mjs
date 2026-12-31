@@ -65,7 +65,7 @@ const shape = (properties) => ({ type: 'object', additionalProperties: false, re
 const FOUND = shape({
   findings: { type: 'array', items: shape({ list: { type: 'string', enum: LISTS }, what: words, change: words, url: words, origin: words, who: words, date: words, basis: { type: 'string', enum: BASIS }, limits: words }) },
   leads: { type: 'array', items: shape({ url: words, why: words }) },
-  closed: { type: 'array', items: words },
+  closed: { type: 'array', items: shape({ url: words, why: words }) },
 });
 const CHECKED = shape({ verdicts: { type: 'array', items: shape({ number: { type: 'integer' }, opened: { type: 'boolean' }, holds: { type: 'string', enum: ['yes', 'partly', 'no'] }, changes: { type: 'integer', enum: [0, 1, 2, 3] }, same_as: { type: 'integer' }, why: words }) } });
 
@@ -99,7 +99,7 @@ const FORM = `For each finding:
 - limits: what the source leaves out, or where it may not hold here. Otherwise "".
 At most ${PER_LOOK} findings, the ones that change the most. Fewer good ones are better. Never fill it up, and never write down what you didn't open.
 leads: up to 6 pages or people's pages that you didn't get to and that look worth it.
-closed: what you couldn't read, one line each.`;
+closed: pages you couldn't read, and what you hoped to find there, in one line each.`;
 
 const lookFor = (work, [, what], minutes) => `You are one of several who look around before a piece of work starts. Your part:
 ${what}
@@ -157,7 +157,7 @@ export function readFound(raw, by) {
     findings.push({ list: one.list, what, change, url, origin: publicUrl(one.origin) ?? url, who: words(one.who, 80), date: words(one.date, 30), basis: BASIS.includes(one.basis) ? one.basis : 'said', limits: words(one.limits, 300), by });
   }
   const leads = list(raw?.leads).slice(0, 6).map((one) => ({ url: publicUrl(one?.url), why: words(one?.why, 200) })).filter((one) => one.url);
-  return { findings, leads, closed: list(raw?.closed).slice(0, 10).map((one) => words(one, 200)).filter(Boolean) };
+  return { findings, leads, closed: list(raw?.closed).slice(0, 10).map((one) => ({ url: publicUrl(one?.url), why: words(one?.why, 200) })).filter((one) => one.url) };
 }
 
 /** What tells one page from another. A paper has several addresses. */
@@ -264,7 +264,7 @@ A plan that rests on one of these names it in its task. What is under "Test firs
 ${LISTS.map((list) => {
     const some = top[list];
     return `\n## ${TITLES[list]}\n\n${some.length ? some.map(line).join('\n') : 'Nothing that held up.'}\n`;
-  }).join('')}${more.length ? `\n## Also found\n\nThey hold too, or nobody could check them, and change less.\n\n${more.map((one) => `- ${one.unchecked ? 'Not checked' : one.list[0].toUpperCase() + one.list.slice(1)}: ${shown(one.what)} <${one.url}>`).join('\n')}\n` : ''}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed, ...notRead].map((one) => `- ${shown(one)}`).join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${shown(one.what)} (${shown(one.reason)}) <${one.url}>`).join('\n')}\n` : ''}`;
+  }).join('')}${more.length ? `\n## Also found\n\nThey hold too, or nobody could check them, and change less.\n\n${more.map((one) => `- ${one.unchecked ? 'Not checked' : one.list[0].toUpperCase() + one.list.slice(1)}: ${shown(one.what)} <${one.url}>`).join('\n')}\n` : ''}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed.map((one) => `- <${one.url}>${one.why ? `: ${shown(one.why)}` : ''}`), ...notRead.map((one) => `- ${shown(one)}`)].join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${shown(one.what)} (${shown(one.reason)}) <${one.url}>`).join('\n')}\n` : ''}`;
 }
 
 /** What the person saved: text for all, pictures for an app that can look at them. */
@@ -501,7 +501,7 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   const { kept, left } = sortOut(all);
   // One that was stopped never takes the place of a whole one.
   const to = stopped ? `${file.replace(/\.md$/i, '')}.stopped.md` : file;
-  writeFileSync(to, write({ title, date: new Date().toISOString().slice(0, 10), names: members.map((one) => one.name), minutes: Math.max(1, Math.round((Date.now() - from) / MINUTE)), kept, left, closed: [...new Set(closed)], notRead: notes.not }));
+  writeFileSync(to, write({ title, date: new Date().toISOString().slice(0, 10), names: members.map((one) => one.name), minutes: Math.max(1, Math.round((Date.now() - from) / MINUTE)), kept, left, closed: closed.filter((one, i) => closed.findIndex((other) => page(other.url) === page(one.url)) === i), notRead: notes.not }));
   const { top, more } = choose(kept);
   const count = (list) => top[list].length;
   say(`\n${clean(to, 200)}: ${count('copy')} to copy, ${count('avoid')} to avoid, ${count('beat')} to beat, ${count('test')} to test first. ${more.length} more in one line each, ${left.length} left out.`);
