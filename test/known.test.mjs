@@ -590,7 +590,7 @@ function entry({ pick, chance }, board, at) {
   return { ...base, type, who: mine ? by : who, ...(type === 'finding' ? (chance(0.5) ? { task } : {}) : { task }), ...given, ...extra };
 }
 
-const NEW = ['kind', 'from', 'leads', 'built', 'author', 'caught'];
+const NEW = ['merge', 'kind', 'from', 'leads', 'built', 'author', 'caught'];
 /** Everything about a board that an older copy knows too. */
 const old = (value) => JSON.stringify({ tasks: [...value.tasks], findings: [...value.findings].map(([name, f]) => [name, { ...f, firstAt: undefined }]), areas: [...value.areas], config: value.config, last: value.last, newer: value.newer, events: value.events }, (key, v) => (NEW.includes(key) ? undefined : v));
 

@@ -94,10 +94,10 @@ The agents are still told never to merge. The crew program does it, with your `g
 
 - Another agent confirmed it after running a test of its own that passed. This crew started that agent, or it's someone else's.
 - The pull request is at exactly the commit that was checked, goes into the main branch, and isn't a draft.
-- Every check on GitHub is over, and passed or was skipped. If the repository has workflows and none ran, it doesn't merge.
+- Every check on GitHub is over, and passed or was skipped, at two looks a minute apart. If the repository has workflows and none of them ran, it doesn't merge.
 - GitHub's own rules are met, such as an approval. It never goes past them.
-- Nobody on the team asked for changes, or left a review comment since the work was finished.
-- It changes nothing that steers agents, such as `AGENTS.md` or `.claude`, and nothing in `.github`, where its own checks are.
+- Nobody on the team asked for changes, or left a review with only comments.
+- It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, and nothing in `.github`, where its own checks are.
 
 For anything else it says once why the pull request waits for you. It merges one a minute at most, so that GitHub can work out what each one changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
 

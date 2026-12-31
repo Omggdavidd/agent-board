@@ -19,6 +19,7 @@ const TRIES = 4; // after so many, a task needs a person's thought
 const STRIKES = 2;
 const QUIET = 100 * LOOK; // 25 minutes: a claim goes stale at 45, and a long build says nothing meanwhile
 const REST = 8 * LOOK; // after one that stopped without an answer: a limit or a dropped connection may be over by then
+const SILENT = 10; // so many calls to GitHub with no answer in a row are no longer a hiccup
 const FOLLOW = 7 * 24 * 60 * MINUTE; // how long a finished task's pull request is looked at
 
 /** What a session of an app sets. The agents started here must not think they are the one that started them. */
@@ -183,9 +184,10 @@ export function trouble(pr, result) {
  * Whether the crew may merge this: { go }, { waiting } while something still runs, or { why } a person has to look.
  * `seen` says that this crew itself started the check. Its own builder could have confirmed under another name.
  */
-export function ready(pr, task, { main, person, seen = false, workflows = false, now = Date.now() }) {
+export function ready(pr, task, { main, person, ours = true, seen = false, workflows = false, now = Date.now() }) {
   const { result, check } = task;
   if (pr.state !== 'OPEN' || task.state !== 'done') return {};
+  if (!ours) return { why: 'Someone else did it again, so it is not this crew\'s work any more.' };
   if (!check || same(check.who, result.who)) return { why: 'Nobody else checked it.' };
   if (samePerson(check.who, person) && !seen) return { why: 'Its check was not one this crew started.' };
   if (check.ran?.at(-1)?.code !== 0) return { why: 'Whoever checked it ran no test of their own that passed.' };
@@ -195,8 +197,9 @@ export function ready(pr, task, { main, person, seen = false, workflows = false,
   const checks = lastRuns(pr.statusCheckRollup ?? []);
   if (checks.some(isOpen) || pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN') return { waiting: true };
   if (checks.some((one) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(one.conclusion || one.state))) return { why: 'Not every check on it passed.' };
-  if (!checks.length && workflows) return now - result.at < 10 * MINUTE ? { waiting: true } : { why: 'GitHub ran no checks on it, and this repository has some.' };
-  if ((pr.latestReviews ?? []).some((one) => one.state === 'COMMENTED' && TEAM.includes(one.authorAssociation) && Date.parse(one.submittedAt) > result.at)) return { why: 'Someone on the team wrote about it, and that has to be read first.' };
+  // Another app's mark, such as a preview's, doesn't say that the repository's own checks ran.
+  if (workflows && !checks.some((one) => one.workflowName)) return now - result.at < 10 * MINUTE ? { waiting: true } : { why: 'None of the repository\'s own checks ran on it.' };
+  if ((pr.latestReviews ?? []).some((one) => one.state === 'COMMENTED' && TEAM.includes(one.authorAssociation))) return { why: 'Someone on the team wrote about it, and that has to be read first.' };
   if (pr.reviewDecision === 'REVIEW_REQUIRED') return { why: 'It needs an approval.' };
   if (pr.mergeStateStatus === 'BEHIND') return { why: `${main} moved on, and this repository wants the branch brought up to date first.` };
   if (pr.reviewDecision === 'CHANGES_REQUESTED' || pr.mergeable !== 'MERGEABLE' || !['CLEAN', 'HAS_HOOKS'].includes(pr.mergeStateStatus)) return { why: "This repository's rules on GitHub hold it back." };
@@ -226,12 +229,12 @@ export function neverStarted(at, failed, run = spawnSync) {
 export const saidBefore = (board, task, why) => board.events.some((event) => event.type === 'reject' && event.task === task.id && event.who.agent === 'Crew' && event.why === why
   && board.events.some((one) => one.id === event.of && one.commit === task.result.commit));
 
-/** The pull request made from this result's branch in this repository, or null. A fork can have a branch of that name. */
+/** The pull request made from this result's branch in this repository, null for none, or undefined when GitHub didn't answer. A fork can have a branch of that name. */
 export function pullRequest(at, result, run = spawnSync) {
   const branch = /^([^@\s]+)(?:@[0-9a-f]{7,})?$/.exec(result.where ?? '')?.[1];
   if (!branch || branch.startsWith('-')) return null;
   const { status, stdout } = run('gh', ['pr', 'list', '-R', at.path, '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,mergeable,mergeStateStatus,reviewDecision,isDraft,baseRefName,statusCheckRollup,latestReviews,headRefOid,isCrossRepository'], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
-  if (status !== 0) return null;
+  if (status !== 0) return undefined; // no answer, which says nothing about whether there is one
   try {
     const own = JSON.parse(stdout).filter((pr) => pr.isCrossRepository === false);
     return own.find((pr) => pr.state === 'OPEN') ?? own[0] ?? null;
@@ -433,7 +436,9 @@ They push branches and open pull requests. They are told never to merge.${merges
   /** Sends a crew's work back when its pull request is in trouble. No agent is needed to see that. */
   const told = new Set(); // what a person has to do, said once
   const seen = new Set(); // results that a checker started here confirmed
-  const handed = new Set(); // commits GitHub was asked to merge
+  const handed = new Map(); // commits GitHub was asked to merge, and when
+  const green = new Map(); // how many checks had passed at the last look, for each commit
+  let silent = 0;
   function watch() {
     if (!watches || Date.now() - watched < WATCH) return;
     watched = Date.now();
@@ -442,6 +447,8 @@ They push branches and open pull requests. They are told never to merge.${merges
       const task = board.tasks.get(id);
       if (!task?.result || !['to-check', 'done'].includes(task.state)) continue;
       const pr = pullRequest(place(log), task.result);
+      if (pr === undefined && (silent += 1) < SILENT) checking = true; // one dropped call must not end the crew
+      if (pr !== undefined) silent = 0;
       if (!pr) continue;
       if (pr.state !== 'OPEN') { mine.delete(id); continue; }
       const { why, waiting: open, failed } = trouble(pr, task.result);
@@ -462,22 +469,39 @@ They push branches and open pull requests. They are told never to merge.${merges
 
   /** Merges a pull request when it's ready, or says once why it waits for a person. Gives whether GitHub was asked. */
   function mergeIt(task, pr) {
-    if (board.config.merge !== 'crew' || handed.has(task.result.commit)) return false; // the team can take it back meanwhile
+    if (board.config.merge !== 'crew') return false; // the team can take it back meanwhile
+    const waits = (reason) => {
+      if (told.has(task.result.id + reason)) return;
+      told.add(task.result.id + reason);
+      tell(`Pull request ${pr.number} waits for you to merge it (${task.id}): ${reason}`);
+    };
+    if (handed.has(task.result.commit)) {
+      if (Date.now() - handed.get(task.result.commit) > 30 * WATCH) waits('GitHub was asked to merge it, and has not.');
+      else if (pr.state === 'OPEN') checking = true;
+      return false;
+    }
+    if (taken.has(task.id)) {
+      checking = true; // its checker hasn't ended yet
+      return false;
+    }
     const branch = main.replace(/^refs\/(?:heads|remotes\/[^/]+)\//, '');
-    const has = (dir) => !!log.git(['ls-tree', '--name-only', main, dir], { allow: true }).out.trim();
-    let { go, waiting: later, why } = ready(pr, task, { main: branch, person, seen: seen.has(task.result.id), workflows: has('.github/workflows'), now: log.now() });
+    const has = (dir) => !!log.git(['ls-tree', '--full-tree', '--name-only', main, dir], { allow: true }).out.trim();
+    let { go, waiting: later, why } = ready(pr, task, { main: branch, person, ours: crew.has(label(task.result.who)), seen: seen.has(task.result.id), workflows: has('.github/workflows'), now: log.now() });
     if (go) {
       if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, branch], { allow: true, ms: 120_000 });
       // A change to its own checks, or to what agents are told, could make anything look ready.
-      if (steers(log, main, task.result.commit, [...STEERS, '.github'])) [go, why] = [false, 'It changes what steers agents or its own checks.'];
+      if (steers(log, main, task.result.commit, [...STEERS, ':(top).github'])) [go, why] = [false, 'It changes what steers agents or its own checks.'];
+    }
+    // A job that waits for another one isn't listed until that ended. So what's green has to be the same twice.
+    const passed = pr.statusCheckRollup?.length ?? 0;
+    if (go && passed && green.get(task.result.commit) !== passed) {
+      [go, later] = [false, true];
+      green.set(task.result.commit, passed);
     }
     checking ||= !!later;
-    if (why && !told.has(task.result.id + why)) {
-      told.add(task.result.id + why);
-      tell(`Pull request ${pr.number} waits for you to merge it (${task.id}): ${why}`);
-    }
+    if (why) waits(why);
     if (!go) return false;
-    handed.add(task.result.commit);
+    handed.set(task.result.commit, Date.now());
     checking = true;
     const wrong = merge(place(log), pr, task.result.commit, merges.method);
     if (wrong) {
@@ -612,7 +636,10 @@ function topOf(log, clone) {
 const folderName = (id) => `${id.replaceAll('/', '-')}-${createHash('sha256').update(id).digest('hex').slice(0, 4)}`;
 
 /** What an agent app reads or runs by itself when it starts in a folder. */
-const STEERS = ['.agent-board', '.agents', '.claude', '.codex', '.gemini', '.grok', '.github/hooks', '.github/copilot-instructions.md', '.mcp.json', ':(glob)**/AGENTS.md', ':(glob)**/CLAUDE.md', ':(glob)**/GEMINI.md'];
+const STEERS = [
+  ...['.agent-board', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.grok', '.opencode', '.github/hooks', '.github/instructions'].map((folder) => `**/${folder}/**`),
+  ...['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.cursorrules', '.mcp.json', 'opencode.json', 'opencode.jsonc', '.github/copilot-instructions.md'].map((file) => `**/${file}`),
+].map((one) => `:(top,glob)${one}`); // from the top, wherever the crew was started
 
 /** Whether a result changes any of that. A checker is then not started inside it. When git can't tell, it counts as yes. */
 function steers(log, main, commit, paths = STEERS) {
