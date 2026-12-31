@@ -223,6 +223,7 @@ test('what steers agents is found wherever links, names and git settings hide it
     assert.equal(changes(() => {}, plain), false);
     assert.equal(changes(({ link, write }) => { link('AGENTS.md', '../shared/AGENTS.md'); write('docs/x.md', 'x'); }, plain), false, 'a link that leads outside');
     assert.equal(changes(() => {}, ({ write }) => write('.github/workflows/ci.yml', 'x')), true);
+    for (const file of ['.config/lefthook.yml', 'lefthook-local.yaml', '.husky/pre-push', '.pre-commit-config.yaml']) assert.equal(changes(() => {}, ({ write }) => write(file, 'x')), true, file);
     assert.equal(changes(() => {}, ({ write }) => write('.github/workflows/ci.yml', 'x'), { merging: false }), false, 'a checker may still open it');
     assert.equal(changes(({ link, write }) => { link('CLAUDE.md', 'docs/rules.md'); link('docs/rules.md', 'v2.md'); write('docs/v2.md', 'x'); }, ({ write }) => write('docs/v2.md', 'y')), true, 'a link to a link');
     const skills = ({ link, write }) => { link('.claude/skills', '../skills'); link('skills', 'vendor/skills'); write('vendor/skills/a/SKILL.md', 'x'); link('vendor/skills/b', '../../more/b'); write('more/b/SKILL.md', 'x'); };
@@ -717,6 +718,22 @@ it('a crew waits while someone else checks what it needs', { skip }, async () =>
   assert.equal(checks.code, 0, checks.err);
   const ran = await exec(clone, quick('web/three', '--hours', '0.0028'), { env: { ...env, AGENT_BOARD_CREW_LOOK: '50' } });
   assert.match(ran.out, /Stopped: 0\.0028 hours are over/);
+});
+
+it('a builder is not started inside a result that changes what steers agents either', { skip }, async () => {
+  const { dir, clones: [alex, sam] } = await team();
+  const agent = path.join(dir, 'agent.mjs');
+  writeFileSync(agent, AGENT.replace("  board('claim', task);\n  if (mode === 'slow')", "  console.log('CLAUDE.md here:', existsSync('CLAUDE.md'), 'READS', /git diff \\S+/.exec(orders)?.[0]);\n  board('claim', task);\n  if (mode === 'slow')").replace("run('git', ['switch', '-C', task]);", "run('git', ['switch', '-C', task + '-' + process.env.AGENT_BOARD_AS.slice(0, 3).toLowerCase()]);"));
+  git(sam, 'config', 'agentboard.crew.bob', `node '${agent}' steers`);
+  for (const name of ['ann', 'cleo']) git(alex, 'config', `agentboard.crew.${name}`, `node '${agent}' works`);
+  await exec(alex, ['add', 'web/one', '--title', 'One'], { env });
+  assert.match((await exec(sam, ['crew', '--build', 'bob', '--tasks', 'web/one', '--yes'], { env })).out, /Bob finished web\/one/);
+  const { result } = JSON.parse((await exec(alex, ['status', '--json'], { env })).out).tasks[0];
+  await exec(alex, ['reject', 'web/one', 'Not like this', '--result', result.id.slice(0, 10)], { env });
+  const ran = await exec(alex, quick('web/one'), { env });
+  assert.match(ran.out, /Ann is started with a command from your git settings: node /);
+  assert.match(ran.out, /Ann fixes web\/one[^]*Cleo confirmed web\/one/);
+  assert.match(logs(alex), new RegExp(`CLAUDE\\.md here: false READS git diff origin/main\\.\\.\\.${result.commit}`));
 });
 
 it('--merged is about one finished result, not about what comes after it', { skip }, async () => {

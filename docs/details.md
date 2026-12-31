@@ -89,7 +89,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
 
-**Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch.
+**Where.** In worktrees next to your repository, in a folder called `<repository>-crew`: one for each task, one for each checker. It never deletes one, and says at the end which are no longer needed. After a squash merge git can't tell that the work arrived, so those are listed with the rest. A task that is sent back goes on in the same folder, whoever takes it. A result that changes what steers agents, such as `AGENTS.md` or `.claude`, is not opened in the checker's folder: the checker reads it from the main branch. A builder that fixes such a result starts from the main branch too, on a new branch. The same goes for what git runs on a commit or a push, such as `.husky` or `lefthook.yml`.
 
 **What they may do.** Each app keeps its own safety, and none is started with its checks turned off:
 
@@ -102,6 +102,8 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 | Copilot CLI | Its assisted approval |
 
 All are told never to merge, push to the main branch or force-push, also when [the crew may merge](#who-merges). That is an instruction, and the refused commands can be written in other ways, so neither is a lock: protect your main branch too.
+
+The agents get your terminal's environment, so a key that is set there, such as `GH_TOKEN`, is theirs too: start the crew from a terminal without what they shouldn't have. They read what teammates wrote on the board about their task, also when the task is yours. That is meant as information and not as orders, which again is no lock.
 
 **Pull requests.** On GitHub, with its `gh` command signed in, the crew looks once a minute at those its own agents opened in the last week, also after a restart. A fork's branch of the same name is ignored, and so is a review by someone outside the repository's team. One with a failed check, a review that asks for changes, or a conflict goes back on the board as rejected by "Crew". It passes on which check failed, never what a reviewer wrote: the builder reads that there. When GitHub didn't start the checks at all, over a payment for example, or the builder already looked and changed nothing, the crew tells you instead. After 4 tries it leaves the task to you.
 
