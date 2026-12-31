@@ -1,7 +1,7 @@
 // Several agents on one repository, started and kept going from here. An agent is only started when the board has work
 // for it, and gets that one thing to do, so waiting costs nothing. Pull requests are watched here too, without an agent.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -870,7 +870,7 @@ const expected = (error) => error instanceof BoardError || error instanceof Refu
  * Why no crew merges here, or null: the repository can say so in a file, so that an agent can't change it on the board.
  * A main branch without that file says nothing. One that can't be read may say so, and counts as if it does.
  */
-function personMerges(log, main) {
+export function personMerges(log, main) {
   const says = 'This repository says that a person merges, in .agent-board/board.json, so no crew does.';
   if (log.personMerges) return says;
   const file = '.agent-board/board.json';
@@ -895,7 +895,7 @@ const shellWord = (text) => (/^[\w/.@%+=:-]+$/.test(text) ? text : `'${text.repl
  * This version of the board, for the agents to run: the one in an agent's own folder is part of the work there, and
  * changes with it. In a folder of its own by what is in it, so another crew's copy is never written over.
  */
-function copyOfTool(log) {
+export function copyOfTool(log) {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const names = readdirSync(here).filter((name) => name.endsWith('.mjs')).sort();
   const files = names.map((name) => [name, readFileSync(path.join(here, name))]);
@@ -906,14 +906,18 @@ function copyOfTool(log) {
   for (const [name, text] of files) hash.update(`${name}\0${text.length}\0`).update(text);
   // Under this name the board knows it's a copy, and all it prints names this copy too.
   const dir = path.join(log.local, 'crew', `tool-${hash.digest('hex').slice(0, 12)}`, '.agent-board');
-  /** Before each start of an agent: one that ran before it could write there. Whole files at once, as others may be reading. */
+  /**
+   * Before each start of an agent: one that ran before it could write there, or keep a link to what's there. So it's
+   * always a new file under a name nobody can guess, and whole at once, as others may be reading.
+   */
   const put = () => {
     mkdirSync(dir, { recursive: true });
     for (const [name, text] of files) {
       const file = path.join(dir, name);
-      if (existsSync(file) && !lstatSync(file).isSymbolicLink() && readFileSync(file).equals(text)) continue;
-      writeFileSync(`${file}-${process.pid}`, text);
-      renameSync(`${file}-${process.pid}`, file);
+      const fresh = `${file}-${randomBytes(8).toString('hex')}`;
+      writeFileSync(fresh, text, { flag: 'wx' });
+      if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) rmSync(file, { recursive: true });
+      renameSync(fresh, file);
     }
   };
   put();

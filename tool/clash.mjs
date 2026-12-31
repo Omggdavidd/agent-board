@@ -18,7 +18,7 @@ function runner(cwd, deadline) {
     const result = spawnSync('git', ['--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'rerere.enabled=false', ...args], {
       cwd: at, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
       timeout: Math.max(1, Math.floor(left)), killSignal: 'SIGKILL',
-      env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...extra },
+      env: { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...extra },
     });
     if (result.error || (!allow && result.status !== 0)) throw new BoardError(`Clash check: ${clean(result.error?.message ?? result.stderr, 240) || 'git failed.'}`);
     return { code: result.status, out: result.stdout, err: result.stderr };
@@ -97,7 +97,7 @@ function asyncBatch(cwd, lines, deadline) {
     const left = deadline === Infinity ? 120_000 : Math.min(30_000, deadline - Date.now()); // someone asked for this and can stop it
     if (left <= 0) return reject(new BoardError('Clash check ran out of time.'));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
-    const child = execFile('git', [...FLAGS, ...mergeArgs], { cwd, env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, timeout: left, killSignal: 'SIGKILL', maxBuffer: 64 << 20 }, (error, stdout) => {
+    const child = execFile('git', [...FLAGS, ...mergeArgs], { cwd, env: { ...env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, timeout: left, killSignal: 'SIGKILL', maxBuffer: 64 << 20 }, (error, stdout) => {
       if (error) return reject(new BoardError('Clash pair check failed or ran out of time.'));
       try { resolve(batchRows(stdout, lines.length)); } catch (error) { reject(error); }
     });

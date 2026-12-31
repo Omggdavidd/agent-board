@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { copyOfTool, crewOf, merge, neverStarted, orders, personMerges, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { chosen } from '../tool/models.mjs';
+import { openLog } from '../tool/git.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
@@ -59,6 +60,38 @@ test('a preset gives each app the first model that its plan has, and its own set
   }
   // A command of one's own says itself which model it uses.
   assert.deepEqual(chosen(crewOf({ build: 'claude' }, settings({ 'agentboard.crew.claude': 'mine -' }), () => true), 'fast', run), [null]);
+});
+
+test("the crew's own copy of the tool is new for each agent, whatever the last one left there", { skip }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'copy-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const copy = copyOfTool({ root: dir, local: dir });
+  const [file, other] = ['board.mjs', 'rules.mjs'].map((name) => path.join(copy.dir, name));
+  const right = readFileSync(file, 'utf8');
+  linkSync(file, path.join(dir, 'kept')); // the same file by another name
+  rmSync(other);
+  mkdirSync(path.join(other, 'in'), { recursive: true });
+  copy.put();
+  writeFileSync(path.join(dir, 'kept'), 'changed');
+  assert.equal(readFileSync(file, 'utf8'), right);
+  assert.match(readFileSync(other, 'utf8'), /export/);
+  assert.deepEqual(globSync(path.join(copy.dir, '*.mjs-*')), []);
+});
+
+test('who merges is read from what main really holds, not from what someone put in its place', { skip }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'replace-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, 'init', '-q', '-b', 'main');
+  mkdirSync(path.join(dir, '.agent-board'));
+  const save = (merge) => writeFileSync(path.join(dir, '.agent-board/board.json'), JSON.stringify({ merge }));
+  save('person');
+  git(dir, 'add', '-A');
+  git(dir, '-c', 'user.name=A', '-c', 'user.email=a@example.com', 'commit', '-qm', 'one');
+  save('crew');
+  const [old, fresh] = [git(dir, 'rev-parse', 'HEAD:.agent-board/board.json'), git(dir, 'hash-object', '-w', '.agent-board/board.json')].map((out) => String(out.out ?? out).trim());
+  git(dir, 'replace', old, fresh);
+  const log = openLog({ cwd: dir, ref: 'refs/agent-board/log', remote: 'origin' });
+  assert.match(personMerges({ git: log.git.bind(log), personMerges: false }, 'refs/heads/main') ?? '', /a person merges/);
 });
 
 test('careful goes by the app, also under another name', () => {

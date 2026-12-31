@@ -517,8 +517,9 @@ const REMOTE = new Set(['fetch', 'push', 'ls-remote']);
 
 /** Git never stops to ask for a password here: nobody would see the question. English messages, so they can be read. */
 function quietEnv(gitDir) {
+  // With the first one, git reads what a commit really holds, whatever anyone here put in its place.
   // Without the last one, looking at the repository can hold its index for a moment, and a commit made just then fails.
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'false', LC_ALL: 'C', LANGUAGE: '', GIT_OPTIONAL_LOCKS: '0' };
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'false', LC_ALL: 'C', LANGUAGE: '', GIT_OPTIONAL_LOCKS: '0' };
   // A hook started by git carries these, and they would point us at the wrong repository or index.
   delete env.SSH_ASKPASS;
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[key];

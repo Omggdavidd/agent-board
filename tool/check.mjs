@@ -121,7 +121,7 @@ export function guarded(wanted = [], from = runEnv()) {
   return { env: Object.fromEntries(Object.entries(from).filter(([name]) => !held.includes(name))), held };
 }
 // Global filters and templates can run programs too. Making the copy runs no project code.
-const gitEnv = () => ({ ...runEnv(), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+const gitEnv = () => ({ ...runEnv(), GIT_NO_REPLACE_OBJECTS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
 
 /** Removes output older than a day. */
 export function sweepRuns(dir) {
