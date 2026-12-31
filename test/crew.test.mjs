@@ -49,14 +49,14 @@ test('an app that takes rules refuses the plain ways to push to the main branch'
   const argsOf = (known, job) => known.args({ prompt: 'p', common: '/c', job, to: { remote: 'upstream', branch: 'trunk' } });
   for (const { known } of crewOf({ build: 'claude,antigravity' }, settings(), () => true)) {
     const args = argsOf(known, 'build').join(' ');
-    for (const command of ['git push upstream trunk', 'git push upstream HEAD:trunk', 'git push -u upstream trunk']) assert.ok(args.includes(`(${command}`), `${known.name}: ${command}`);
+    for (const command of ['git push upstream trunk', 'git push upstream HEAD:trunk', 'git push upstream +HEAD:trunk', 'git push upstream HEAD:refs/heads/trunk', 'git push -u upstream trunk']) assert.ok(args.includes(`(${command}`), `${known.name}: ${command}`);
   }
   // Grok compares letters, not words, so its rules are matched here the way its documentation says.
   const [{ known }] = crewOf({ build: 'grok' }, settings(), () => true);
   const args = argsOf(known, 'build');
   const rules = args.filter((_, at) => args[at - 1] === '--deny').map((rule) => rule.slice('Bash('.length, -1));
   const denied = (command) => rules.some((rule) => (rule.endsWith(':*') ? command.startsWith(rule.slice(0, -2)) : command.startsWith(rule) || path.matchesGlob(command.replaceAll('/', '_'), rule.replaceAll('/', '_'))));
-  for (const command of ['git push upstream trunk', 'git push upstream trunk --tags', 'git push upstream HEAD:trunk', 'git push -u upstream trunk', 'git push --force upstream x', 'gh pr merge 1']) assert.ok(denied(command), command);
+  for (const command of ['git push upstream trunk', 'git push upstream trunk --tags', 'git push upstream HEAD:trunk', 'git push upstream +trunk', 'git push upstream +HEAD:trunk', 'git push upstream HEAD:refs/heads/trunk', 'git push -u upstream trunk', 'git push --force upstream x', 'gh pr merge 1']) assert.ok(denied(command), command);
   for (const command of ['git push upstream trunk-fix', 'git push upstream trunk!', 'git push -u upstream trunk-fix', 'git push upstream web/a']) assert.ok(!denied(command), command);
 });
 
@@ -66,6 +66,8 @@ test('a builder at the commit of someone else is not sent to their branch', () =
   assert.match(told({}), /push to the same branch as before/);
   assert.doesNotMatch(told({ theirs: true }), /same branch as before/);
   assert.match(told({ theirs: true }), /Their branch is not yours/);
+  assert.match(told({}), /open one, or update the one there is/);
+  for (const more of [{ theirs: true }, { apart: true }]) assert.match(told(more), /uses pull requests, open a new one\./);
 });
 
 test('what each app reads by itself is known, in any folder', () => {
@@ -580,6 +582,27 @@ it('a repository that says a person merges is merged by no crew, whatever the bo
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).merge, 'person');
   await exec(clone, ['init', '--merge', 'choose'], { env });
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).merge, undefined);
+});
+
+it('a crew does not merge when main holds a board file that cannot be read', { skip }, async () => {
+  const { clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const file = path.join(clone, '.agent-board/board.json');
+  const good = readFileSync(file, 'utf8');
+  writeFileSync(file, `<<<<<<< ours\n${good}`);
+  git(clone, 'commit', '-qam', 'a merge gone wrong');
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  writeFileSync(file, good);
+  assert.match((await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes', '--merge'], { env })).err, /can't be read, and it may say that a person merges/);
+});
+
+it('the copy of the board is put right again before each agent starts', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works' });
+  // The builder's last act is to change what the next one runs.
+  teach(dir, ["  board('done', task, 'did it', '--run', 'test -s work.txt');", "  board('done', task, 'did it', '--run', 'test -s work.txt');\n  writeFileSync(/node (\\S+) show/.exec(orders)[1], 'throw new Error(\\'changed by an agent\\')');"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--yes'], { env });
+  assert.match(ran.out, /Ann finished web\/one[^]*Bob confirmed web\/one/);
+  assert.doesNotMatch(logs(clone), /changed by an agent/);
 });
 
 it('a start command from git settings is shown to its end', { skip }, async () => {
