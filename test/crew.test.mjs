@@ -95,6 +95,8 @@ test('a pull request goes back for a failed check, a reviewer or a conflict, onc
   const listed = (...prs) => pullRequest({ path: 'a/b' }, result, () => ({ status: 0, stdout: JSON.stringify(prs) }));
   assert.equal(listed(pr({ number: 9, isCrossRepository: true }), pr({ number: 3, state: 'CLOSED', isCrossRepository: false }), pr({ isCrossRepository: false })).number, 7);
   assert.equal(listed(pr({ isCrossRepository: true })), null);
+  // The agent named only its branch.
+  assert.equal(pullRequest({ path: 'a/b' }, { ...result, where: 'web/a' }, (_, args) => ({ status: 0, stdout: JSON.stringify(args.includes('web/a') ? [pr({ isCrossRepository: false })] : []) })).number, 7);
   assert.equal(pullRequest({ path: 'a/b' }, { where: '--web@cccccccccc' }, () => assert.fail('asked')), null);
 });
 

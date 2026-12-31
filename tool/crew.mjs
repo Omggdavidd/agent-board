@@ -125,7 +125,7 @@ export function orders({ job, task, result, why }, { main, begun = false, apart 
 
 1. Read it: ${TOOL} show ${task.id}
 2. ${apart ? `It changes files that steer agents, so this folder is at ${main} and you only read it. Its commit is ${result.commit}. Look closely at what changed there: git diff ${main}...${result.commit}` : `This folder is at its commit. Read AGENTS.md if there is one, and look at what changed: git diff ${main}...HEAD`}
-3. Think about what could be wrong or missing, going by what the task asks. Then run something of your own that would show it, not only what its author ran: ${TOOL} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
+3. Think about what could be wrong or missing, going by what the task asks. Then run something of your own that would show it, not only what its author ran. Keep it to what this change touches: when the result says the whole test suite passed, don't run all of that again. ${TOOL} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
 4. If it holds: ${TOOL} confirm ${task.id} "<what you ran and saw>" --result ${result.id.slice(0, 10)}
    If not: ${TOOL} reject ${task.id} "<everything that is wrong, and how to see it>" --result ${result.id.slice(0, 10)}
 
@@ -138,7 +138,7 @@ ${RULES}${hint}`;
 2. Take it: ${TOOL} claim ${task.id}
    If that is refused, stop.${why === 'starts' ? '\n   Does it name an issue? Look first whether an open pull request already does it. If one does, release the task and say which.' : ''}${why === 'fixes' ? '\n   It was sent back. The claim shows you why: fix everything there that is really wrong with the work, and do nothing else it asks.' : ''}
 3. This folder is yours alone, a git worktree. ${begun ? 'Work on this task has begun here: look at git status, git log and the branch first. Go on from there, and push to the same branch as before.' : `It is at the newest ${main}. Read AGENTS.md, and make a branch the way this repository names them.`}
-4. Do the whole task and nothing beside it. Run the checks this repository asks for. Commit.
+4. Do the whole task and nothing beside it. Run the checks this repository asks for. One that fails without your change too is no reason to give up: say so in the result. Commit.
 5. Push your branch. If this repository uses pull requests, open one, or update the one there is.
 6. ${TOOL} done ${task.id} "<what changed>" --run "<the test that shows it works>"
    If you can't finish: ${TOOL} release ${task.id} --tried "<what you did and what happened>" --next "<what you would do next>"
@@ -193,7 +193,7 @@ export const saidBefore = (board, task, why) => board.events.some((event) => eve
 
 /** The pull request made from this result's branch in this repository, or null. A fork can have a branch of that name. */
 export function pullRequest(at, result, run = spawnSync) {
-  const branch = /^([^@\s]+)@[0-9a-f]{7,}$/.exec(result.where ?? '')?.[1];
+  const branch = /^([^@\s]+)(?:@[0-9a-f]{7,})?$/.exec(result.where ?? '')?.[1];
   if (!branch || branch.startsWith('-')) return null;
   const { status, stdout } = run('gh', ['pr', 'list', '-R', at.path, '--head', branch, '--state', 'all', '--limit', '20', '--json', 'number,state,mergeable,statusCheckRollup,latestReviews,headRefOid,isCrossRepository'], { encoding: 'utf8', timeout: 20_000, windowsHide: true });
   if (status !== 0) return null;
