@@ -107,7 +107,7 @@ Adding
   research <file or "what it is">   before a big piece of work: your agents look at what others built, where it failed, who
                                     knows it best and what is proven. Another app opens the sources again. Writes
                                     research.md, and puts what held up on the board. Shows what it will do and asks first
-       --minutes 20                 how long at most. --who claude,codex picks the apps
+       --minutes 20                 how long at most. --who claude,codex,grok picks the apps
        --notes <folder>             what you saved from places they can't read: text, links, pictures
   plan                              how to turn a page, an issue or an idea into tasks for several agents at once
   plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
@@ -1321,17 +1321,21 @@ function startResearch(ctx, args, options) {
   return research(ctx, args, options, {
     say, current, agreed, tool: TOOL,
     put: (entries) => {
-      for (const entry of entries) fits(ctx, entry);
+      // One that is refused, such as for what looks like a key in an address, doesn't take the others with it.
+      const good = entries.filter((entry) => { try { fits(ctx, entry); return true; } catch (error) { if (error instanceof Refused) return false; throw error; } });
+      const refused = entries.length - good.length;
+      if (!good.length) return { count: 0, refused };
       // By the board as it is when they are written: someone else's finding may have the name by then.
       ctx.log.append((board) => {
         const names = new Set([...board.findings.keys(), ...board.tasks.keys()]);
-        return entries.map((entry) => {
+        return good.map((entry) => {
           let { name } = entry;
           for (let n = 2; names.has(name); n += 1) name = `${entry.name}-${n}`;
           names.add(name);
           return { who: ctx.me, ...entry, name };
         });
       });
+      return { count: good.length, refused };
     },
   });
 }
