@@ -61,9 +61,30 @@ It remembers what it compared, so a repeat look does only what changed. On a rep
 
 It needs git 2.45. It can't see that two changes break each other when git can merge them, nor work nobody has pushed. For something only one branch can have, such as the next database migration number, claim it as a task: `claim migrations/0203`.
 
+## A plan
+
+Several agents are only faster than one if there is enough they can do at the same time. `plan` is for that. Without a file it tells an agent how to split work up. With one it reads the tasks in it, says what's wrong with them, shows them in the rounds they can be done in, and asks. Then all of them go on the board in one push, or none does. An agent can't press yes at a prompt: it shows you the list, and runs it again with `--yes` once you agree. That is what it's told to do. Nothing proves that it asked.
+
+The page is Markdown, so you can write or change it yourself:
+
+```markdown
+## web/orders
+Show all orders, newest first
+Use the table in web/ui. Leave the API alone.
+Done when: npm test passes, and /orders lists the seeded orders
+After: web/base, api/orders
+```
+
+- **What makes a good task.** One branch and one pull request, about an hour of an agent's work or less, and files that no other task touches at the same time. What several need, such as the frame of an app or a schema, is a small task of its own that comes first.
+- **Done when** is what the one who checks it goes by. It should be something to run or to look at.
+- **After** names what it can't start without. Until that is done and checked, nobody is offered the task, and `claim` refuses it unless someone adds `--anyway`. A crew also waits until that code is on your main branch, because each task starts from there. It recognises a squash merge too. If the earlier task is sent back later, whoever works on the next one is told, and keeps it.
+- **Changing it.** Add tasks to the page and run it again: those already on the board are left as they are. A task on the board can't be changed or taken off, so say what's different with `say`, or finish it with a word on why it isn't needed.
+
+At most 60 tasks at a time. Someone with an older copy of the board sees the tasks and not what they come after, and their copy lets them claim one early. Everyone's copy agrees on who has it, as always.
+
 ## A crew
 
-`crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks. A checker takes finished work, from another app first. When no checker is free, a builder with nothing to build checks too, never its own work. Each start of an agent is for one thing, so each begins with a clean memory.
+`crew` is one program in your terminal that starts agents and stops with Ctrl-C. Nothing runs in the background after it ends. It looks at the board every 15 seconds and gives each agent that is free the next thing: first what it had not finished, then what was sent back, then new tasks, but none that [comes after](#a-plan) one whose code isn't on the main branch yet. A checker takes finished work, from another app first. When no checker is free, a builder with nothing to build checks too, never its own work. Each start of an agent is for one thing, so each begins with a clean memory.
 
 **Whose work.** Only tasks that you added and gave their title, and results of your own agents, since a task's title is what an agent goes and does. Work of yours that someone else sent back is listed at the start and left out, because their words would steer your agent: read them, then name the task. `--tasks` names them one by one; `--team` takes everyone's. Names on the board are not proven, so on a board that strangers can write to, use `--tasks`.
 
@@ -236,7 +257,7 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
 - **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. If a different repository above or inside yours carries this board's id, such as a second clone inside the first, the hooks can't tell which one you approved, so they run neither and say nothing there. On a branch without the board, one inside yours is the only one with that id, so its board does run in there. An agent that can write to the folder your project is in can replace the whole project, hooks and all, so don't give an agent that folder. The same goes for a project kept straight under `/tmp`, which some sandboxes let agents write to. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. In a worktree outside the project, `.git` is a file, and an agent that can change it can point the hooks, and any git command there, at a repository of its own. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
 - **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that and `gh`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
-- **It doesn't start agents, merge code or lock files.**
+- **It doesn't lock files.** It starts agents, and merges where [you chose that](#who-merges), only while you run a crew.
 
 It's tested with git 2.39 and newer. Before 2.45, git can't compare branches the way `clash` needs, so `clash` says that conflicts are unknown, `done` can't warn, and `doctor` tells you why; the rest works.
 

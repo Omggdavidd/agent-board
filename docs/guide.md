@@ -104,7 +104,11 @@ Afterwards the board shows both sides: who did it, who checked it, and what each
 
 ## 5. Put all your agents to work
 
-Add a few tasks, or have an agent add them for you. Then:
+First the work. Write down what you want, in a page, an issue or a few sentences, and ask your agent to plan it on the board. It runs `plan`, which tells it how, reads the code, and shows you a list: what each task is, when it's done, and what has to come first.
+
+Read that list as you would a quote from a builder. Is anything missing? Is there something you never asked for? Would you know that a task is done from its "done when"? Say what to change, or say yes. Only then is it on the board. For one more task later: `add web/dark-mode --title "…" --done-when "…"`.
+
+Then:
 
 ```bash
 node .agent-board/board.mjs crew --dry-run
@@ -135,6 +139,14 @@ From then on, their agents and yours see the same board. Do you each have your o
 node .agent-board/board.mjs area web --does "Kim" --checks "Sam"
 node .agent-board/board.mjs area api --does "Sam" --checks "Kim"
 ```
+
+**A big project together.** One of you has it planned. Then both of you start your agents on the same list:
+
+```bash
+node .agent-board/board.mjs crew --team
+```
+
+`--team` lets your agents take what the other one put there, so use it only with people you trust. While one crew builds what everything else needs, the other one waits, which costs nothing, and goes on once that is on the main branch. Merge that first task soon: the rest waits for it.
 
 Before you merge, `node .agent-board/board.mjs clash --all` says which branches would conflict, and which can go in first.
 

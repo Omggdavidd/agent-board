@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, trouble } from '../tool/crew.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
@@ -231,7 +231,9 @@ async function set(modes) {
 }
 const env = { AGENT_BOARD_CREW_LOOK: '300', CLAUDECODE: '', AGENT_BOARD_AS: 'me' };
 
-test('a crew does what is on the board, has it checked by another, and stops', { skip }, async () => {
+// Mostly waiting for one another, so several of them can wait at the same time.
+describe('a crew at work', { concurrency: 4 }, () => {
+it('a crew does what is on the board, has it checked by another, and stops', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--yes'], { env });
   assert.equal(ran.code, 0, ran.err);
@@ -247,7 +249,7 @@ test('a crew does what is on the board, has it checked by another, and stops', {
   assert.ok(!existsSync(path.join(clone, '.git/agent-board/crew.pid')));
 });
 
-test('one that keeps stopping is out, with its last words, and another does its task', { skip }, async () => {
+it('one that keeps stopping is out, with its last words, and another does its task', { skip }, async () => {
   const { clone } = await set({ ann: 'quits', bob: 'works', cleo: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--yes'], { env });
   assert.equal(ran.code, 0, ran.err);
@@ -255,7 +257,7 @@ test('one that keeps stopping is out, with its last words, and another does its 
   assert.equal(ran.out.match(/Bob finished/g)?.length, 2);
 });
 
-test('it starts nothing without a yes, inside a crew, or for someone who turned the board off', { skip }, async () => {
+it('it starts nothing without a yes, inside a crew, or for someone who turned the board off', { skip }, async () => {
   const { clone } = await set({ ann: 'works' });
   const args = ['crew', '--build', 'ann'];
   assert.match((await exec(clone, args, { env })).out, /Nothing was started/);
@@ -267,7 +269,7 @@ test('it starts nothing without a yes, inside a crew, or for someone who turned 
   assert.match((await exec(clone, [...args, '--yes'], { env })).err, /turned the board off/);
 });
 
-test('Ctrl-C stops the agents too, and a second crew is refused while one runs', { skip }, async () => {
+it('Ctrl-C stops the agents too, and a second crew is refused while one runs', { skip }, async () => {
   const { clone } = await set({ ann: 'hangs' });
   const child = spawn(process.execPath, [BOARD, 'crew', '--build', 'ann', '--yes'], { cwd: clone, env: { ...bare, ...env } });
   let out = '';
@@ -299,7 +301,7 @@ const until = async (what) => {
   assert.ok(what());
 };
 
-test('a crew that was stopped goes on where it was, and keeps the folder of what is not finished', { skip }, async () => {
+it('a crew that was stopped goes on where it was, and keeps the folder of what is not finished', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'hangs', cleo: 'works' });
   const first = going(clone, ['--build', 'ann', '--check', 'cleo', '--tasks', 'web/one']);
   await until(() => logs(clone).includes('HANGING'));
@@ -313,7 +315,7 @@ test('a crew that was stopped goes on where it was, and keeps the folder of what
   assert.match(again.out, /Cleo confirmed web\/one/);
 });
 
-test('after a crew was killed, a new one waits for the agents it left', { skip }, async () => {
+it('after a crew was killed, a new one waits for the agents it left', { skip }, async () => {
   const { clone } = await set({ ann: 'hangs' });
   const first = going(clone, ['--build', 'ann']);
   await until(() => logs(clone).includes('HANGING'));
@@ -330,7 +332,7 @@ test('after a crew was killed, a new one waits for the agents it left', { skip }
   await second.ended;
 });
 
-test('a dropped connection stops nobody', { skip }, async () => {
+it('a dropped connection stops nobody', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
   const it = going(clone, ['--build', 'ann', '--check', 'cleo', '--stay']);
   await it.says(/Ann starts/);
@@ -343,7 +345,7 @@ test('a dropped connection stops nobody', { skip }, async () => {
   assert.equal(await it.ended, 0, it.out);
 });
 
-test('one task that cannot be started costs nobody their place', { skip }, async () => {
+it('one task that cannot be started costs nobody their place', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
   const { createHash } = await import('node:crypto');
   mkdirSync(path.join(dir, 'alex-crew', `web-one-${createHash('sha256').update('web/one').digest('hex').slice(0, 4)}`), { recursive: true });
@@ -353,7 +355,7 @@ test('one task that cannot be started costs nobody their place', { skip }, async
   assert.match(ran.out, /Cleo confirmed web\/two/);
 });
 
-test('a check that changed files leaves the next one a clean folder', { skip }, async () => {
+it('a check that changed files leaves the next one a clean folder', { skip }, async () => {
   const { clone } = await set({ ann: 'works', cleo: 'messy' });
   await exec(clone, ['add', 'web-one', '--title', 'Three']);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
@@ -361,14 +363,14 @@ test('a check that changed files leaves the next one a clean folder', { skip }, 
   assert.doesNotMatch(ran.out, /can't start/);
 });
 
-test('a checker is not started inside a result that changes what steers agents', { skip }, async () => {
+it('a checker is not started inside a result that changes what steers agents', { skip }, async () => {
   const { clone } = await set({ ann: 'steers', cleo: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--yes'], { env });
   assert.match(ran.out, /Cleo confirmed web\/one/);
   assert.match(logs(clone), /CLAUDE\.md here: false/);
 });
 
-test('two people start their crews on one plan: neither stops early, and nothing starts before the code it needs is in', { skip }, async () => {
+it('two people start their crews on one plan: neither stops early, and nothing starts before the code it needs is in', { skip }, async () => {
   const { dir, clones: [alex, sam] } = await team();
   const agent = path.join(dir, 'agent.mjs');
   writeFileSync(agent, AGENT.replaceAll("'work.txt'", "task.replaceAll('/', '-') + '.txt'").replaceAll('test -s work.txt', "ls | grep -q txt").replace("  run('git', ['switch', '-C', task]);", "  if (task !== 'web/base' && !existsSync('web-base.txt')) throw new Error('started without the code it needs');\n  run('git', ['switch', '-C', task]);"));
@@ -429,7 +431,7 @@ async function onGitHub(modes) {
   return { bin: path.join(dir, 'bin'), clone, merges, env: { ...env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` } };
 }
 
-test('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
+it('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
   const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
   const args = ['crew', '--build', 'ann', '--check', 'cleo', '--yes'];
   assert.match((await exec(clone, [...args, '--merge'], { env })).err, /a person merges.*settings merge=crew/);
@@ -447,7 +449,7 @@ test('a crew merges by itself only when a person on the team allowed that, and t
   assert.match((await exec(clone, ['show', 'web/two'], { env })).out, /Merged pull request 2: checked by Alex\/Cleo#crew1/);
 });
 
-test('one call to GitHub that fails ends no crew, and a job that shows up late is waited for', { skip }, async () => {
+it('one call to GitHub that fails ends no crew, and a job that shows up late is waited for', { skip }, async () => {
   const { bin, clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
   await exec(clone, ['settings', 'merge=crew'], { env });
   for (const flag of ['drops', 'jobs']) writeFileSync(path.join(bin, flag), '');
@@ -457,7 +459,7 @@ test('one call to GitHub that fails ends no crew, and a job that shows up late i
   assert.ok(readFileSync(path.join(bin, 'looks'), 'utf8').length >= 4);
 });
 
-for (const [mode, from] of [['steers', '.'], ['steers', 'web'], ['nested', '.']]) test(`what steers agents waits for a person, and its check counts for the right commit: ${mode} from ${from}`, { skip }, async () => {
+for (const [mode, from] of [['steers', '.'], ['steers', 'web'], ['nested', '.']]) it(`what steers agents waits for a person, and its check counts for the right commit: ${mode} from ${from}`, { skip }, async () => {
   const { clone, merges, env } = await onGitHub({ ann: mode, cleo: 'works' });
   mkdirSync(path.join(clone, 'web'), { recursive: true });
   await exec(clone, ['settings', 'merge=crew'], { env });
@@ -470,11 +472,12 @@ for (const [mode, from] of [['steers', '.'], ['steers', 'web'], ['nested', '.']]
   assert.doesNotMatch(said, /another commit/i);
 });
 
-test('a long build keeps its claim, and a checker that quits is replaced by a builder', { skip }, async () => {
+it('a long build keeps its claim, and a checker that quits is replaced by a builder', { skip }, async () => {
   const { clone } = await set({ ann: 'slow', bob: 'works', cleo: 'quits' });
   const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '30' } });
   assert.equal(ran.code, 0, ran.err);
   assert.match(ran.out, /Cleo is out for now/);
   assert.equal(ran.out.match(/(Ann|Bob) confirmed/g)?.length, 2);
   assert.match((await exec(clone, ['log', '--last', '40'])).out, /Still working on it/);
+});
 });

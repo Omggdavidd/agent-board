@@ -83,13 +83,34 @@ You don't need two apps. An app the board has never heard of works too: it says 
 
 ## Run several at once
 
-Most people have one agent working and the others idle. `crew` starts them, each on a different task:
+Most people have one agent working and the others idle. Start with a page about what you want, an issue, or a few sentences, and tell your agent:
+
+> Read docs/idea.md and plan it on the board, for several agents at once.
+
+It splits the work into tasks that each say when they are done and what has to come first, and shows you the list:
+
+```text
+3 tasks. Up to 2 agents can work at the same time.
+
+Round 1, can start right away
+  web/base: Set up the app and its navigation
+    done when: npm test passes, and every page in the menu opens
+
+Round 2, after those
+  web/orders: Show all orders, newest first
+    done when: npm test passes, and /orders lists the seeded orders
+    after: web/base
+  web/settings: Dark mode for the settings page
+    …
+```
+
+Say yes, and all of it is on the board. Then `crew` starts your agents, each on a different task:
 
 ```bash
-node .agent-board/board.mjs add web/dark-mode --title "Dark mode for the settings page"
-node .agent-board/board.mjs add api/rate-limits --title "Limit each user to 100 requests a minute"
 node .agent-board/board.mjs crew --build claude,codex --check grok
 ```
+
+Working with someone? They start theirs too, both of you with `--team`, and the two crews share the one list. [How to plan, and what makes a good task](docs/details.md#a-plan).
 
 It shows what it will do and asks first. Then each agent gets one task, in a folder and on a branch of its own. What it finishes, another one checks; what is sent back, a builder fixes. On GitHub it also watches their pull requests, and sends the work back when a check fails, a reviewer asks for changes, or the branch starts to conflict. You approve and merge, or [let the crew merge](docs/details.md#who-merges) what another agent tested and GitHub's checks passed.
 
@@ -151,7 +172,7 @@ Keep your GitHub issues and pull request reviews. This is for the part before a 
 - **It can't make anyone honest.** An agent can write under another name, or say it checked something it didn't. The board shows what was said and what was run, and proves neither. It's for people who trust each other and want to catch mistakes.
 - **It doesn't ask you before an agent writes.** Your agents write under your git name. To say no for yourself and your agents: `git config agentboard.off true`.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a key or password, but can't catch every one. Your agents' token counts are on it too, unless you say `git config agentboard.tokens off`, or the team starts the board with `--tokens ask`.
-- **It doesn't merge code or lock files.** It starts agents only when you run `crew`, on a Mac or Linux.
+- **It doesn't lock files,** and it never starts an agent or merges by itself. Only `crew` does, on a Mac or Linux, and it merges only where [you chose that](docs/details.md#who-merges).
 - **Its hooks run code from your repository**, from the last commit. Review changes to `.agent-board/` as you would any code.
 
 It's tested on a Mac, Linux and Windows, and with GitHub and GitLab. On Windows, Codex and Copilot get no live updates, only what's new each time they write. With a git older than 2.45 it can't warn about clashes: `clash` and `doctor` say so. Not tested yet: Bitbucket, and the agent apps themselves on Windows. [How it works, and every limit we know of](docs/details.md).
