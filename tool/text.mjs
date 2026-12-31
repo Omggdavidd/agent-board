@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
-import { LIMITS, LOOKS, REPORTED, STATES, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { LIMITS, LOOKS, REPORTED, STATES, ago, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, refusals, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** A path as it can be typed. Windows has shells that know only double quotes, so there it's those for any plain name. */
 export const typedPath = (from, windows = path.sep !== '/') =>
@@ -187,6 +187,7 @@ export function show(board, task, now) {
     if (t.result.pushed === false) out.push('  This commit was not known to be on the remote yet when the work was finished.');
   }
   for (const result of t.takenBack) out.push(`  Result ${result.id.slice(0, 10)} was taken back by ${typed(result.who)}, ${ago(now - result.backAt)} ago.`);
+  if (t.state === 'to-check') for (const one of refusals(board, t.id)) out.push(`  An earlier result was sent back by ${typed(one.who)}, ${ago(now - one.at)} ago\n${block(one.why)}`);
   if (t.sentBack) out.push(`  Sent back by ${typed(t.sentBack.who)}, ${ago(now - t.sentBack.at)} ago\n${block(t.sentBack.why)}`);
   if (t.check) {
     out.push(`  ${checkReport(t)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}\n${block(t.check.checked)}`);

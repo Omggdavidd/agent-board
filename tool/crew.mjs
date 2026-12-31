@@ -159,7 +159,8 @@ Never merge a pull request, push to the main branch, force-push, or touch anothe
 export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, hint = '' }) {
   if (job === 'check') {
     // Work like "answers as SQLite does" has corners without end, and every round found two more.
-    const again = task.tries ? `\nThis was sent back before, and the board says why. Look first whether that is fixed now, and whether anything that worked is broken. Something new is a reason to reject when it loses or leaks data, breaks what the task names, or is something a person who uses this would run into. When all that is left is a rare corner, confirm, and name it in what you write, so it isn't lost.` : '';
+    const looked = (task.caught ?? []).some((who) => who.agent !== 'Crew'); // which sends work back unread, for what GitHub says
+    const again = looked ? `\nThis was sent back before, and what step 1 shows says why. Look first whether that is fixed now, and whether anything that worked is broken. Something new is a reason to reject when it loses or leaks data, breaks what the task names, or is something a person who uses this would run into. When all that is left is a rare corner, confirm, and name it in what you write, so it isn't lost.` : '';
     return `Check one result on this repository's agent board, and then stop. Someone else made it, and says it works. Find out.
 
 1. Read it: ${tool} show ${task.id}
@@ -473,9 +474,10 @@ They push branches and open pull requests. They are told never to merge.${merges
   // Set in this computer's git settings, which an agent may be able to write too: nobody should start one unseen, or half seen.
   for (const member of members.filter((one) => one.own)) say(`${member.name} is started with a command from your git settings: ${clean(member.own, Infinity)}`);
   /** What a crew gave up on is a person's to decide: another go, other words, or leaving it. */
-  const worn = () => views(board, log.now()).filter((task) => task.state === 'open' && spent(task, again) && allowed(board, task, scope));
+  const worn = () => views(board, log.now()).filter((task) => (task.state === 'open' || (task.stale && !isHeld(task))) && spent(task, again) && allowed(board, task, scope));
   const gaveUp = (task) => `${task.id} needs you: ${task.tries} tries, and none that held. Why: ${TOOL} show ${task.id}  To give it another go, name it: ${TOOL} crew --tasks ${task.id}`;
-  for (const task of worn()) say(gaveUp(task));
+  const left = new Set(); // what was said about them, once for each number of tries
+  for (const task of worn()) { left.add(`${task.id} ${task.tries}`); say(gaveUp(task)); }
   if (options['dry-run']) return;
   const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
   /** Whether nothing on GitHub holds this work. One that was merged or closed before it was made doesn't. */
@@ -615,7 +617,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       const answered = now?.result?.id !== result.id || now.state !== 'to-check';
       const own = [now?.check, now?.sentBack].some((one) => one && same(one.who, member.me));
       if (answered && own) tell(`${member.name} ${now.sentBack ? 'sent back' : 'confirmed'} ${task.id} (${took})`);
-      else if (answered) tell(`${member.name} stops checking ${task.id}: it has its answer already (${took})`);
+      else if (answered) tell(`${member.name} stops checking ${task.id}: what it looked at no longer waits for a check (${took})`);
       if (answered && own) timed();
       if (now?.check && now.result.id === result.id && same(now.check.who, member.me)) {
         seen.add(result.id);
@@ -717,7 +719,12 @@ They push branches and open pull requests. They are told never to merge.${merges
       const { why, waiting: open, failed } = trouble(pr, task.result);
       checking ||= open;
       if (!why && merges && mergeIt(task, pr)) return; // the others are looked at once GitHub has worked out what this changed
-      if (!why || spent(task, again)) continue;
+      if (!why) continue;
+      if (spent(task, again)) {
+        if (!told.has(`${task.result.id} spent`)) tell(`Pull request ${pr.number} needs you (${id}): ${why}`);
+        told.add(`${task.result.id} spent`);
+        continue;
+      }
       const yours = failed && neverStarted(place(log), failed) ? 'GitHub did not start its checks. That is often a payment or a spending limit, in the billing settings of the account that owns the repository.' : saidBefore(board, task, why) ? `${why} The builder looked, and changed nothing.` : null;
       if (yours) {
         if (!told.has(id + yours)) tell(`Pull request ${pr.number} needs you (${id}): ${yours}`);
@@ -881,8 +888,8 @@ They push branches and open pull requests. They are told never to merge.${merges
           }
         }
         const stuck = worn();
-        for (const task of stuck) if (!told.has(`${task.id} ${task.tries}`)) {
-          told.add(`${task.id} ${task.tries}`);
+        for (const task of stuck) if (!left.has(`${task.id} ${task.tries}`)) {
+          left.add(`${task.id} ${task.tries}`);
           tell(gaveUp(task));
         }
         const busy = members.some((member) => member.busy);
@@ -1180,5 +1187,6 @@ function lastWords(file) {
 /** The line that says why an app stopped: an error can end in lines with nothing but brackets, or a number. */
 export function said(text) {
   const lines = text.split('\n').map((line) => line.trim()).filter((line) => /\p{L}{2}/u.test(line));
-  return lines.slice(-6).findLast((line) => /error|denied|refused|limit|credits?\b|quota|expired|sign in|log ?in/i.test(line)) ?? lines.at(-1) ?? 'nothing at all';
+  const why = /\b(?:\w*errors?|denied|refused|forbidden|limit(?:ed|s)?|credits?|quota|expired|payment|connection|timeout|timed out|sign in|log ?in)\b/i;
+  return lines.slice(-6).findLast((line) => why.test(line.replace(/\b(?:0|no) errors?\b/gi, ''))) ?? lines.at(-1) ?? 'nothing at all';
 }

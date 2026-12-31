@@ -709,6 +709,9 @@ export const stems = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/
 
 export const areaOf = (id) => id.slice(0, Math.max(0, id.lastIndexOf('/')));
 
+/** Why earlier results of this task were sent back, oldest first: whether that is fixed is what the next check looks at first. */
+export const refusals = (board, id, max = 3) => board.events.filter((event) => event.type === 'reject' && event.task === id).slice(-max);
+
 /** Why results in this part of the work were sent back before, newest first: what a checker taught someone else here. */
 export function lessons(board, id, max = 3) {
   const area = areaOf(id);

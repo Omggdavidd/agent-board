@@ -16,6 +16,22 @@ const work = (clone, text) => {
 const idOf = async (clone) => JSON.parse((await exec(clone, ['status', '--json'])).out).tasks.find((t) => t.id === 'a').result.id.slice(0, 10);
 
 describe('work that was sent back', () => {
+  it('is checked again with the reason in sight', async () => {
+    const { clones: [alex, sam] } = await team();
+    const first = async () => (await exec(sam, ['show', 'a'], { env: codex })).out;
+    for (const text of ['x', 'fixed']) {
+      await exec(alex, ['claim', 'a'], { env: claude });
+      await exec(alex, ['done', 'a', text, '--proof', 'y'], { env: claude });
+      if (text === 'x') {
+        assert.doesNotMatch(await first(), /sent back/);
+        await exec(sam, ['reject', 'a', LONG, '--result', await idOf(sam)], { env: codex });
+      }
+    }
+    assert.match(await first(), /An earlier result was sent back by "Sam\/Codex#1"[^\n]*\n[^]*SECOND: sums overflow/);
+    await exec(sam, ['confirm', 'a', 'ran it', '--result', await idOf(sam)], { env: codex });
+    assert.doesNotMatch(await first(), /earlier result/);
+  });
+
   it('is told whole to its author, and first when they take it up again', async () => {
     const { clones: [alex, sam] } = await team();
     await exec(alex, ['claim', 'a'], { env: claude });

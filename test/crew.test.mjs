@@ -159,15 +159,19 @@ test('Antigravity may read the output of its own test runs, and no other file ou
 });
 
 test('a second check looks at what was sent back first, and a first one is told nothing of the kind', () => {
-  const told = (tries) => orders({ job: 'check', task: { id: 'web/a', tries }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main' });
-  assert.match(told(1), /sent back before.*is fixed now.*breaks what the task names.*rare corner, confirm, and name it/);
-  assert.doesNotMatch(told(0), /sent back before|rare corner/);
+  const told = (...caught) => orders({ job: 'check', task: { id: 'web/a', tries: 1, caught }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main' });
+  assert.match(told(worker('Codex')), /sent back before.*is fixed now.*breaks what the task names.*rare corner, confirm, and name it/);
+  // Not after a try that was only given up, and not after GitHub's no: nobody has looked at the work then.
+  assert.doesNotMatch(told(), /sent back before|rare corner/);
+  assert.doesNotMatch(told({ person: 'Alex', agent: 'Crew' }), /sent back before|rare corner/);
 });
 
 test('the last words of an app are the line that says why it stopped', () => {
   assert.match(said('Now the tests.\nError: Internal error: {\n  "message": "API error (status 403 Forbidden): I can\'t help with that",\n  "http_status": 403\n}\n'), /^"message".*403 Forbidden/);
   assert.equal(said('It works.\nYou are out of credits\n'), 'You are out of credits');
   assert.equal(said('An error was fixed.\na\nbb\ncc\ndd\nee\nff\nAll done here.\n'), 'All done here.');
+  assert.equal(said('Lint: 0 errors, 3 warnings\nEverything is written down.\n'), 'Everything is written down.');
+  assert.equal(said('The delimiter is fine, and so is the blog index.\nRequest timed out after 300 s\n'), 'Request timed out after 300 s');
   assert.equal(said('{\n}\n'), 'nothing at all');
 });
 
@@ -992,7 +996,8 @@ it('a crew says what it gave up on, stops when all else waits for that, and trie
   assert.match(ran.out, /web\/one needs you: 4 tries, and none that held\. Why: .* show web\/one  To give it another go, name it: .* crew --tasks web\/one/);
   assert.match(ran.out, /Stopped: what is left waits for web\/one\./);
   assert.doesNotMatch(ran.out, /nobody is on it/);
-  assert.ok(Date.now() - from < 60_000);
+  assert.equal(ran.out.match(/web\/one needs you/g).length, 1);
+  assert.ok(Date.now() - from < 30_000); // it doesn't wait out its patience, which is 36 seconds here
   const unnamed = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--dry-run'], { env });
   assert.match(unnamed.out, /web\/one needs you: 4 tries/);
   assert.doesNotMatch(unnamed.out, /to build \([^)]*web\/one/);
@@ -1109,11 +1114,24 @@ it('a check stops when the work goes back meanwhile, and is nobody\'s answer', {
   await it.says(/Cleo checks web\/one/);
   writeFileSync(path.join(bin, 'conflicts'), '');
   const from = Date.now();
-  await it.says(/web\/one goes back: [^]*Cleo stops checking web\/one: it has its answer already/);
+  await it.says(/web\/one goes back: [^]*Cleo stops checking web\/one: what it looked at no longer waits/);
   assert.ok(Date.now() - from < 30_000);
   assert.doesNotMatch(it.out, /Cleo (sent back|confirmed)/);
   it.child.kill('SIGINT');
   await it.ended;
+});
+
+it('trouble with a pull request is told when a crew has had its tries', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const never = path.join(bin, 'never');
+  writeFileSync(never, '');
+  teach(path.dirname(bin), ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id);\n  else board('confirm'`]);
+  assert.match((await exec(clone, quick('web/one'), { env })).out, /web\/one needs you: 4 tries/);
+  rmSync(never);
+  assert.match((await exec(clone, quick('web/one'), { env })).out, /Cleo confirmed web\/one/);
+  writeFileSync(path.join(bin, 'conflicts'), '');
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
+  assert.equal(ran.out.match(/Pull request \d+ needs you \(web\/one\): .*conflicts/g)?.length, 1, ran.out);
 });
 
 it('a merge has two looks a minute apart, and no other wait once the work is checked', { skip }, async () => {
