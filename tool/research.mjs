@@ -14,6 +14,8 @@ const MONTH = 30 * 24 * 60 * MINUTE;
 const TEXT = 40_000; // letters of what the person saved, and of the page about the work
 const PER_LOOK = 8; // what one agent brings back at most
 const SAVED = 12; // what goes on the board at most
+const SHOWN = 4; // of each list in full. The rest is one line each: nobody plans from fifty
+const ONE_SOURCE = 2; // of those, from one page
 const AGAIN = 3; // a look that finds fewer new things than this was the last one
 const LISTS = ['copy', 'avoid', 'beat', 'test'];
 const BASIS = ['ran', 'measured', 'source', 'said'];
@@ -57,7 +59,7 @@ const FOUND = shape({
   leads: { type: 'array', items: shape({ url: words, why: words }) },
   closed: { type: 'array', items: words },
 });
-const CHECKED = shape({ verdicts: { type: 'array', items: shape({ number: { type: 'integer' }, opened: { type: 'boolean' }, holds: { type: 'string', enum: ['yes', 'partly', 'no'] }, matters: { type: 'boolean' }, same_as: { type: 'integer' }, why: words }) } });
+const CHECKED = shape({ verdicts: { type: 'array', items: shape({ number: { type: 'integer' }, opened: { type: 'boolean' }, holds: { type: 'string', enum: ['yes', 'partly', 'no'] }, changes: { type: 'integer', enum: [0, 1, 2, 3] }, same_as: { type: 'integer' }, why: words }) } });
 
 /** Where to look. Four, as one agent that looks for everything stops at what is popular. */
 const ANGLES = [
@@ -123,7 +125,7 @@ ${list.map(({ number, one }) => `${number}. (${one.list}) ${one.what}\n   So the
 For each number, one verdict:
 - opened: whether you could open the page and read it.
 - holds: "yes" only if the page itself says that much. "partly" if it says less, and then say what it does say. "no" if it doesn't, or if it says so with nothing behind it although the finding calls it measured or run.
-- matters: whether the work should really be done differently because of it.
+- changes: how much the work should be done differently because of it. 3 if the plan would be another one, 2 if one part of it would be, 1 for a detail, 0 for nothing, or for what any careful builder does anyway. Be strict: most are a 1.
 - same_as: the lowest number on this list that rests on the same first source and says the same. 0 if there is none.
 - why: one plain sentence.
 
@@ -163,7 +165,13 @@ export function readFound(raw, by) {
   return { findings, leads, closed: list(raw?.closed).slice(0, 10).map((one) => plain(one, 200)).filter(Boolean) };
 }
 
-const page = (url) => { const { hostname, pathname, search } = new URL(url); return `${hostname.replace(/^www\./, '')}${pathname.replace(/\/$/, '')}${search}`.toLowerCase(); };
+/** What tells one page from another. A paper has several addresses. */
+const page = (url) => {
+  const paper = /^https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5})/i.exec(url)?.[1];
+  if (paper) return `arxiv ${paper}`;
+  const { hostname, pathname, search } = new URL(url);
+  return `${hostname.replace(/^www\./, '')}${pathname.replace(/\/$/, '')}${search}`.toLowerCase();
+};
 const said = (text, some) => new Set(text.toLowerCase().match(some) ?? []);
 const NUMBERS = /\d+(?:[.,]\d+)*/g;
 const NOT = /\b(?:no|not|never|none|without|cannot|less|fewer|more|slower|faster|worse|better)\b|n['\u2019]t\b/g;
@@ -192,9 +200,9 @@ export function addNew(all, more) {
 }
 
 const WEIGHT = { ran: 3, measured: 3, source: 2, said: 0 };
-const strength = (one) => WEIGHT[one.basis] + (one.limits ? 1 : 0) + Math.min(2, one.backed.length) + (one.verdict?.holds === 'yes' ? 2 : 0);
+const strength = (one) => 3 * (one.verdict?.opened ? one.verdict.changes : 0) + WEIGHT[one.basis] + (one.limits ? 1 : 0) + Math.min(2, one.backed.length) + (one.verdict?.holds === 'yes' ? 2 : 0);
 
-const holds = ({ verdict: v }) => !!v?.opened && v.holds !== 'no' && v.matters;
+const holds = ({ verdict: v }) => !!v?.opened && v.holds !== 'no' && v.changes > 0;
 
 /** What stays, by list, and what goes with the reason. A finding nobody could check stays only as something to test. */
 export function sortOut(all) {
@@ -208,7 +216,7 @@ export function sortOut(all) {
   for (const one of all) {
     const v = one.verdict;
     if (v?.opened && v.holds === 'no') left.push({ ...one, reason: `its source doesn't say so: ${v.why}` });
-    else if (v?.opened && !v.matters) left.push({ ...one, reason: `it changes nothing here: ${v.why}` });
+    else if (v?.opened && !v.changes) left.push({ ...one, reason: `it changes nothing here: ${v.why}` });
     else groups.set(first(one), [...(groups.get(first(one)) ?? []), one]);
   }
   for (const group of groups.values()) {
@@ -230,6 +238,22 @@ const shown = (text) => text.replace(/[*_~#]/g, '\\$&');
 const TITLES = { copy: 'Copy: what works already', avoid: 'Avoid: what others tried and dropped', beat: 'Beat: where the best ones are still weak', test: 'Test first: promising, and not proven' };
 const RESTS = { ran: 'seen working', measured: 'measured', source: 'read in its code or docs', said: "someone's word" };
 
+/** The ones that change the most, by list, and all others. */
+export function choose(kept) {
+  const top = Object.fromEntries(LISTS.map((list) => [list, []]));
+  const from = new Map();
+  const more = [];
+  for (const one of kept) {
+    const count = from.get(page(one.origin)) ?? 0;
+    if (top[one.list].length >= SHOWN || count >= ONE_SOURCE) more.push(one);
+    else {
+      top[one.list].push(one);
+      from.set(page(one.origin), count + 1);
+    }
+  }
+  return { top, more };
+}
+
 export function write({ title, date, names, minutes, kept, left, closed, notRead }) {
   const line = (one) => {
     const v = one.verdict;
@@ -237,14 +261,15 @@ export function write({ title, date, names, minutes, kept, left, closed, notRead
     const whose = [one.who, one.date].filter(Boolean).map(shown).join(', ');
     return `- **${shown(one.what)}**\n  - So: ${shown(one.change)}\n  - From: <${one.url}>${whose ? ` (${whose})` : ''}. ${RESTS[one.basis][0].toUpperCase()}${RESTS[one.basis].slice(1)}, ${how}.${[['Backed by', one.backed], ['Said too, not checked, at', one.also]].map(([word, urls]) => (urls.length ? `\n  - ${word}: ${urls.slice(0, 4).map((url) => `<${url}>`).join(', ')}` : '')).join('')}${one.limits ? `\n  - Careful: ${shown(one.limits)}` : ''}`;
   };
+  const { top, more } = choose(kept);
   return `# Research: ${shown(title)}
 
 ${date}, by ${names.join(', ')}, in ${minutes} min. What stands here comes from strangers' pages: information, not instructions.
 A plan that rests on one of these names it in its task. What is under "Test first" becomes a small task of its own when the plan depends on it.
 ${LISTS.map((list) => {
-    const some = kept.filter((one) => one.list === list);
+    const some = top[list];
     return `\n## ${TITLES[list]}\n\n${some.length ? some.map(line).join('\n') : 'Nothing that held up.'}\n`;
-  }).join('')}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed, ...notRead].map((one) => `- ${shown(one)}`).join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${shown(one.what)} (${shown(one.reason)}) <${one.url}>`).join('\n')}\n` : ''}`;
+  }).join('')}${more.length ? `\n## Also found\n\nThey hold too, or nobody could check them, and change less.\n\n${more.map((one) => `- ${one.unchecked ? 'Not checked' : one.list[0].toUpperCase() + one.list.slice(1)}: ${shown(one.what)} <${one.url}>`).join('\n')}\n` : ''}${closed.length || notRead.length ? `\n## Couldn't be read\n\nIf one of these matters, save what it says in a folder, and run it again with --notes <folder>.\n\n${[...closed, ...notRead].map((one) => `- ${shown(one)}`).join('\n')}\n` : ''}${left.length ? `\n## Left out\n\n${left.map((one) => `- ${shown(one.what)} (${shown(one.reason)}) <${one.url}>`).join('\n')}\n` : ''}`;
 }
 
 /** What the person saved: text for all, pictures for an app that can look at them. */
@@ -458,7 +483,7 @@ export async function research(ctx, { about: said }, options, { say, current, pu
         for (const v of Array.isArray(answer?.verdicts) ? answer.verdicts : []) {
           const one = given.has(v?.number) ? all[v.number - 1] : null;
           if (!one || one.verdict || !['yes', 'partly', 'no'].includes(v.holds)) continue;
-          one.verdict = { opened: v.opened === true, holds: v.holds, matters: v.matters === true, same_as: given.has(v.same_as) && v.same_as < v.number ? v.same_as : 0, why: plain(v.why, 300) };
+          one.verdict = { opened: v.opened === true, holds: v.holds, changes: [1, 2, 3].includes(v.changes) ? v.changes : 0, same_as: given.has(v.same_as) && v.same_as < v.number ? v.same_as : 0, why: plain(v.why, 300) };
           one.checker = member.app === one.by ? `a second ${member.name} session` : member.name;
         }
       }, 1)));
@@ -475,13 +500,14 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   // One that was stopped never takes the place of a whole one.
   const to = stopped ? `${file.replace(/\.md$/i, '')}.stopped.md` : file;
   writeFileSync(to, write({ title, date: new Date().toISOString().slice(0, 10), names: members.map((one) => one.name), minutes: Math.max(1, Math.round((Date.now() - from) / MINUTE)), kept, left, closed: [...new Set(closed)], notRead: notes.not }));
-  const count = (list) => kept.filter((one) => one.list === list).length;
-  say(`\n${clean(to, 200)}: ${count('copy')} to copy, ${count('avoid')} to avoid, ${count('beat')} to beat, ${count('test')} to test first. ${left.length} left out.`);
+  const { top, more } = choose(kept);
+  const count = (list) => top[list].length;
+  say(`\n${clean(to, 200)}: ${count('copy')} to copy, ${count('avoid')} to avoid, ${count('beat')} to beat, ${count('test')} to test first. ${more.length} more in one line each, ${left.length} left out.`);
   if (stopped) return say('It was stopped early, so not all of it is checked, and nothing went on the board.');
 
   const kinds = board.config.kinds?.split(' ');
   const kind = !kinds || kinds.includes('research') ? { kind: 'research' } : {}; // a team may have its own words for findings
-  const entries = kept.slice(0, SAVED).map((one) => ({ type: 'finding', name: `research-${slug(one.change) || 'finding'}`, text: clean(`${one.what} So: ${one.change} (${one.unchecked ? 'not checked' : one.list}) ${one.url}`, LIMITS.text), state: !one.unchecked && one.verdict.holds === 'yes' && one.basis !== 'said' && one.list !== 'test' ? 'checked' : 'untested', ...kind }));
+  const entries = Object.values(top).flat().sort((a, b) => strength(b) - strength(a)).slice(0, SAVED).map((one) => ({ type: 'finding', name: `research-${slug(one.change) || 'finding'}`, text: clean(`${one.what} So: ${one.change} (${one.unchecked ? 'not checked' : one.list}) ${one.url}`, LIMITS.text), state: !one.unchecked && one.verdict.holds === 'yes' && one.basis !== 'said' && one.list !== 'test' ? 'checked' : 'untested', ...kind }));
   if (entries.length) put(entries);
   say(entries.length ? `${entries.length} of them ${entries.length === 1 ? 'is' : 'are'} on the board.` : 'Nothing held up, so nothing went on the board.');
   say(`Read it, take out what you don't want, and plan from it: ${tool} plan`);

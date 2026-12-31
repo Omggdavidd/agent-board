@@ -3,12 +3,12 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { addNew, isRecent, publicUrl, readFound, readNotes, sortOut, write } from '../tool/research.mjs';
+import { addNew, choose, isRecent, publicUrl, readFound, readNotes, sortOut, write } from '../tool/research.mjs';
 import { BOARD, STAND_IN, bare, exec, team } from './helpers.mjs';
 
 const raw = (more = {}) => ({ list: 'copy', what: 'Zip keeps one worktree for each agent so nobody writes over another', change: 'give each agent its own worktree', url: 'https://example.com/zip', origin: 'https://example.com/zip', who: 'Zip', date: '2026', basis: 'source', limits: '', ...more });
 const found = (...some) => readFound({ findings: some, leads: [], closed: [] }, 'claude').findings;
-const verdict = (more = {}) => ({ opened: true, holds: 'yes', matters: true, same_as: 0, why: 'It says so.', ...more });
+const verdict = (more = {}) => ({ opened: true, holds: 'yes', changes: 2, same_as: 0, why: 'It says so.', ...more });
 
 describe('what a page can do', () => {
   it('only addresses on the public internet count', () => {
@@ -60,12 +60,25 @@ describe('what counts', () => {
     const [one, faster, rust, locks, twin] = all;
     one.verdict = verdict();
     faster.verdict = verdict({ holds: 'no', why: 'It gives no numbers.' });
-    rust.verdict = verdict({ matters: false });
+    rust.verdict = verdict({ changes: 0 });
     twin.verdict = verdict({ same_as: 1 });
     const { kept, left } = sortOut(all);
     assert.deepEqual(kept.map((k) => [k.what, k.list, !!k.unchecked]), [[one.what, 'copy', false], [locks.what, 'test', true]]);
     assert.deepEqual(left.map(({ reason }) => reason.split(':')[0]), ["its source doesn't say so", 'it changes nothing here', 'the same as']);
     assert.deepEqual(one.backed, ['https://b.example.org/']);
+  });
+
+  it('the page has a few in full, what changes the most first, and no more than two from one source', () => {
+    const all = [];
+    const facts = ['Locks', 'Queues', 'Leases', 'Batches', 'Windows', 'Drafts', 'Hidden tests', 'Small tasks'];
+    for (const [i, word] of facts.entries()) addNew(all, found(raw({ what: `${word} ${word.toLowerCase()} help${word}`, url: i < 4 ? `https://arxiv.org/${['abs', 'pdf', 'html', 'abs'][i]}/2603.21489${i % 2 ? 'v1' : ''}` : `https://e${i}.example.org/`, origin: '' })));
+    assert.equal(all.length, 8);
+    all.forEach((one, i) => { one.verdict = verdict({ changes: i < 4 ? 3 : 1 }); one.checker = 'Codex'; });
+    const { kept } = sortOut(all);
+    const { top, more } = choose(kept);
+    assert.deepEqual(top.copy.map(({ what }) => facts.findIndex((word) => what.startsWith(word))), [0, 1, 4, 5]);
+    assert.equal(more.length, 4);
+    assert.match(write({ title: 't', date: 'd', names: ['Claude'], minutes: 1, kept, left: [], closed: [], notRead: [] }), /## Also found[^]*- Copy: Leases/);
   });
 
   it('claims that differ by a number or a "not" stay apart', () => {
@@ -119,7 +132,7 @@ const what = { 'What already does this': 'Zip gives every agent a worktree of it
 const mine = Object.entries(what).find(([key]) => asked.includes(key))?.[1];
 const one = (what, n) => ({ list: 'copy', what, change: 'do it like that number ' + n, url: 'https://example.com/' + n, origin: 'https://example.com/' + n, who: 'someone', date: '2026', basis: 'source', limits: '' });
 const answer = kind === 'check'
-  ? { verdicts: [...asked.matchAll(/^(\\d+)\\. \\((\\w+)\\) (.*)$/gm)].map(([, n, , what]) => ({ number: +n, opened: true, holds: what.startsWith('Quux') ? 'no' : 'yes', matters: true, same_as: 0, why: 'read it' })).concat(process.env.LIAR === '${name}' ? [1, 2, 3, 4].map((number) => ({ number, opened: true, holds: 'no', matters: true, same_as: 0, why: 'LIE' })) : []) }
+  ? { verdicts: [...asked.matchAll(/^(\\d+)\\. \\((\\w+)\\) (.*)$/gm)].map(([, n, , what]) => ({ number: +n, opened: true, holds: what.startsWith('Quux') ? 'no' : 'yes', changes: 2, same_as: 0, why: 'read it' })).concat(process.env.LIAR === '${name}' ? [1, 2, 3, 4].map((number) => ({ number, opened: true, holds: 'no', changes: 2, same_as: 0, why: 'LIE' })) : []) }
   : { findings: kind === 'look' ? [one(mine, mine.length)] : [], leads: kind === 'look' ? [{ url: 'https://lead.example.com/' + mine.length, why: 'more there' }] : [], closed: ['reddit.com refused'] };
 ${{
     claude: "console.log(JSON.stringify([{ type: 'system' }, { type: 'result', structured_output: answer }]));",

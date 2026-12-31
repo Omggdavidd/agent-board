@@ -71,8 +71,8 @@ node .agent-board/board.mjs research docs/idea.md
 
 1. **Four agents look at once**, each for something else: what exists and how it works inside, where this failed and why, who really built something like it and whom they point to, and what was measured. One agent told to look for everything stops at what is popular.
 2. **The best leads are followed**, up to twelve at a time, for as long as a round brings three new things or more.
-3. **Another app opens each source again**, and says whether the page really says it, and whether it changes anything for this work. With one app, a fresh session does.
-4. **It writes `research.md`**: what to copy, what to avoid, where the best ones are still weak, and what to test first because nobody has proven it. Each says what your work should do differently, with its link. What was left out is there too, with the reason, and so is what couldn't be read.
+3. **Another app opens each source again**, and says whether the page really says it, and how much it changes for this work. With one app, a fresh session does.
+4. **It writes `research.md`**: what to copy, what to avoid, where the best ones are still weak, and what to test first because nobody has proven it. Each says what your work should do differently, with its link. The four of each kind that change the most are there in full, and the others in a line. What was left out is there too, with the reason, and so is what couldn't be read.
 
 Up to 12 findings go on the board, as the kind `research`, so nobody looks for the same thing again next month. The plan starts from the page.
 
