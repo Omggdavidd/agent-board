@@ -89,13 +89,16 @@ Running several agents
                                     the board has nothing left for them. Shows what it will do and asks first
        --build claude,codex --check grok
                                     who does what; claude,claude is two of them. Builders also check when no checker is free
+       --preset fast                or best, or careful: which model each app uses, and how long it thinks. With careful,
+                                    only another app checks. Without one, each app goes by your own settings in it
        --tasks web/a,web/b          only these. Otherwise what you added or made; --team takes everyone's
-       --hours 3 --runs 20          when to stop at the latest; --stay waits for more work until then
+       --hours 3 --runs 20          when to stop at the latest, or four starts for each task if that's more; --stay waits for more work until then
        --merge                      merges a pull request itself, once another agent's own test and every check on GitHub
                                     passed. Without it a person does. A person has to allow it first: settings merge=crew
        --merged web/base            its code is on the main branch, for when git can't tell and other tasks wait for it
        --dry-run                    only shows what it would do
-                                    another app, another account or other settings, on this computer only:
+                                    deepseek is one of the apps, with a key of your own. Yet another app, another account
+                                    or other settings, on this computer only:
                                     git config agentboard.crew.<name> "<command that reads its task from standard input>"
 
 Adding
@@ -169,7 +172,7 @@ const COMMANDS = {
   checked: { args: ['commit?'], run: checked },
   status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
-  crew: { args: [], options: { build: text, check: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
+  crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   unread: { args: [], run: unread },

@@ -139,12 +139,42 @@ What the board says about who allowed or checked what isn't proven: an agent tha
 
 **Its log.** Every run's output is in `.git/agent-board/crew/`.
 
+<a id="presets"></a>**Which model.** Each app goes by your own settings in it, unless you choose a preset:
+
+```bash
+node .agent-board/board.mjs crew --preset fast
+```
+
+| | `fast` | `best` | `careful` |
+| --- | --- | --- | --- |
+| For | small, clear tasks | most work | what must not go wrong |
+| Claude Code | Opus, low | Opus, high | Opus, high |
+| Codex | GPT-6.3 Astra, medium | GPT-6.3 Astra: high to build, medium to check | GPT-6.3 Astra: xhigh to build, medium to check |
+| Grok | Grok 4.7, medium | Grok 4.7, high | Grok 4.7, xhigh |
+| Antigravity | Gemini Helium, high | Gemini 4 Neon: xhigh to build, high to check | as `best` |
+| DeepSeek | V4.1 Flash, low | V4.1 Flash, max | V4.1 Flash, max |
+
+With `careful`, only another app than the one that built the work checks it, so it takes two. The second word is how long a model thinks before it acts. More of that makes a builder better and slower, but it makes a checker noisier, which is why some check with less.
+
+`crew --dry-run --preset fast` shows what you'd get. Codex, Grok and Antigravity are asked first what your plan has. When it lacks the model in the table, the next best is used, or else your own settings. No preset turns on a fast mode that costs extra.
+
+These were chosen on 31 December 2026, from public tests by others: minutes for each task and score on Artificial Analysis's coding agent index, and real bugs found against false alarms in CodeRabbit's and Kodus's review tests. Those two sell review tools. Grok's review settings are a guess from an older Grok, and nobody has published how fast these are on a subscription. Models change every few weeks, so look at the date.
+
+<a id="deepseek"></a>**DeepSeek.** It works inside Codex, which can use another company's model and keeps its sandbox around it. So you need Codex, and a key from DeepSeek's site, where each use is paid for:
+
+```bash
+export DEEPSEEK_API_KEY=…
+node .agent-board/board.mjs crew --build claude,deepseek --check codex
+```
+
+A crew never picks it by itself. The key goes to DeepSeek's service and is kept from the other agents and from the commands DeepSeek runs. Your Codex settings, connected apps and servers, such as your mail, are left out too. What it does read, your code, goes to DeepSeek. Its terms don't say whether that is used for training, how long it's kept or where, and its privacy policy stores personal data in China, so ask your team first. In public tests it found many bugs with more false alarms than most, so give it company as a checker. This was tried against a stand-in for its service, not the real one yet.
+
 **Another app, account or model.** Give the command line yourself. It reads its orders from standard input, and the setting stays on this computer:
 
 ```bash
-git config agentboard.crew.deepseek "deepseek run -"
+git config agentboard.crew.qwen "<how Qwen's app takes a task from standard input>"
 git config agentboard.crew.claude2 "CLAUDE_CONFIG_DIR=~/.claude-work claude -p --permission-mode auto"
-node .agent-board/board.mjs crew --build claude,claude2 --check deepseek
+node .agent-board/board.mjs crew --build claude,claude2 --check qwen
 ```
 
 An app you name this way works under the rules in your command line, so look at what they allow.

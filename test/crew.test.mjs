@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
 import { crewOf, merge, neverStarted, orders, pick, pullRequest, ready, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { chosen } from '../tool/models.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
 import { whoami } from '../tool/who.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
@@ -22,9 +23,9 @@ test('a crew is made from the apps on this computer, and the one that checks is 
 
 test('--build and --check name them, more than one of an app too, and an app this list lacks by its own command', () => {
   assert.deepEqual(jobs(crewOf({ build: 'claude, claude', check: 'gemini' }, settings(), has('claude', 'agy'))), ['Claude1 build', 'Claude2 build', 'Antigravity1 check']);
-  const [own] = crewOf({ build: 'deepseek' }, settings({ 'agentboard.crew.deepseek': 'ds run' }), has());
-  assert.deepEqual([own.name, own.own], ['Deepseek', 'ds run']);
-  assert.throws(() => crewOf({ build: 'deepseek' }, settings(), has()), /git config agentboard\.crew\.deepseek/);
+  const [own] = crewOf({ build: 'qwen' }, settings({ 'agentboard.crew.qwen': 'qw run' }), has());
+  assert.deepEqual([own.name, own.own], ['Qwen', 'qw run']);
+  assert.throws(() => crewOf({ build: 'qwen' }, settings(), has()), /git config agentboard\.crew\.qwen/);
   assert.throws(() => crewOf({ build: 'codex' }, settings(), has('claude')), /isn't on this computer/);
   assert.throws(() => crewOf({ build: 'constructor' }, settings(), has()), /don't know how/);
   assert.throws(() => crewOf({ build: ' , ' }, settings(), has()), /Say who/);
@@ -44,6 +45,39 @@ const worker = (agent, id = 'crew1', person = 'Alex') => ({ person, agent, worke
 const boardOf = (...entries) => Object.assign(replay(entries), { entries });
 const member = (job, agent) => ({ job, me: worker(agent), passed: new Set() });
 const now = () => 1_000_000 + n * 1000 + 1000;
+
+test('a preset gives each app the first model that its plan has, and its own settings when it can\'t tell', () => {
+  const members = crewOf({ build: 'claude,codex,grok', check: 'antigravity' }, settings(), () => true);
+  const lists = { codex: JSON.stringify({ models: [{ slug: 'gpt-6.3-astra', visibility: 'hide' }, { slug: 'gpt-6.2-sol', visibility: 'list' }] }), grok: 'Available models:\n  * grok-4.7 (default)\n  - grok-4.6\n', agy: 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n' };
+  const run = (bin) => ({ status: 0, stdout: lists[bin] });
+  assert.deepEqual(chosen(members, 'best', run).map((one) => one.flags), [['--model', 'opus', '--effort', 'high'], ['-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="xhigh"'], ['-m', 'grok-4.7', '--reasoning-effort', 'high'], ['--model', 'gemini-4-hydrogen-high']]);
+  for (const odd of [() => ({ status: 1, stdout: '' }), () => ({ status: 0, stdout: 'not what it was' }), () => ({ status: null, error: new Error('gone') })]) assert.deepEqual(chosen(members, 'fast', odd).map((one) => one?.flags[1] ?? null), ['opus', null, null, null]);
+  for (const { known } of members) {
+    const args = known.args({ prompt: 'p', common: '/c', job: 'build', model: ['-m', 'one'] });
+    assert.ok(args.join(' ').includes('-m one'), known.name);
+    assert.ok(!known.args({ prompt: 'p', common: '/c', job: 'build' }).includes('-m'), known.name);
+  }
+  // A command of one's own says itself which model it uses.
+  assert.deepEqual(chosen(crewOf({ build: 'claude' }, settings({ 'agentboard.crew.claude': 'mine -' }), () => true), 'fast', run), [null]);
+});
+
+test('DeepSeek is only there when it is named and has a key, and gets neither the key nor this person\'s apps', () => {
+  const was = process.env.DEEPSEEK_API_KEY;
+  delete process.env.DEEPSEEK_API_KEY;
+  try {
+    assert.ok(!crewOf({}, settings(), () => true).some((one) => one.app === 'deepseek'));
+    assert.throws(() => crewOf({ build: 'claude', check: 'deepseek' }, settings(), () => true), /key of your own[^]*China/);
+    process.env.DEEPSEEK_API_KEY = 'a stand-in';
+    const [, { known }] = crewOf({ build: 'claude', check: 'deepseek' }, settings(), () => true);
+    const args = known.args({ common: '/c' });
+    assert.ok(!args.join(' ').includes('a stand-in'));
+    for (const one of ['--ignore-user-config', 'shell_environment_policy.exclude=["DEEPSEEK_API_KEY"]', 'approval_policy="never"', 'workspace-write']) assert.ok(args.includes(one), one);
+    assert.equal(args[args.indexOf('--disable') + 1], 'apps');
+  } finally {
+    if (was === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = was;
+  }
+});
 
 test('an app that takes rules refuses the plain ways to push to the main branch', () => {
   const argsOf = (known, job) => known.args({ prompt: 'p', common: '/c', job, to: { remote: 'upstream', branch: 'trunk' } });
@@ -984,6 +1018,33 @@ it('without another builder, or where a person merges, that person is told', { s
   writeFileSync(path.join(bin, 'unopened'), '');
   const ran = await exec(clone, quick('web/one'), { env });
   assert.match(ran.out, /web\/one needs you: there is no pull request for it.*alex-crew\/web-one-/);
+  assert.match(ran.out, /Cleo confirmed web\/one/);
+});
+
+it('the last start does not keep the crew from merging what it finished', { skip }, async () => {
+  const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const ran = await exec(clone, quick('web/one', '--merge', '--runs', '2'), { env });
+  assert.equal(merges().length, 1, ran.out);
+  assert.match(ran.out, /Merged pull request 1[^]*Stopped/);
+});
+
+it('a crew that is started again says why it leaves checked work to a person', { skip }, async () => {
+  const { clone, merges, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, quick('web/one'), { env });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  const ran = await exec(clone, quick('web/one', '--merge'), { env });
+  assert.equal(merges().length, 0);
+  assert.match(ran.out, /Pull request 1 waits for you to merge it \(web\/one\): Its check was not one this crew started/);
+});
+
+it('careful takes two apps, and only the other one checks', { skip }, async () => {
+  const { clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  const alone = await exec(clone, ['crew', '--preset', 'careful', '--build', 'ann', '--check', 'ann', '--dry-run'], { env });
+  assert.match(alone.out + alone.err, /takes two/);
+  const odd = await exec(clone, ['crew', '--preset', 'quick', '--build', 'ann', '--dry-run'], { env });
+  assert.match(odd.out + odd.err, /--preset takes fast, best, careful/);
+  const ran = await exec(clone, quick('web/one', '--preset', 'careful'), { env });
   assert.match(ran.out, /Cleo confirmed web\/one/);
 });
 });

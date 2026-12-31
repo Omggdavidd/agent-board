@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardError } from './git.mjs';
 import { place } from './github.mjs';
+import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, buildsHere, canCheck, clean, isName, isTaskId, label, same, samePerson } from './rules.mjs';
 import { views } from './text.mjs';
 
@@ -43,15 +44,25 @@ const exactly = (command) => [`[${command[0]}]${command.slice(1)}`, `${command} 
  * list of commands. None is started with its permission checks off. The person can give another command line instead.
  */
 const APPS = {
-  claude: { name: 'Claude', bin: 'claude', args: ({ job, to }) => ['-p', '--permission-mode', 'auto', '--disallowedTools', ...[...refused(job), ...toMain(job, to)].map((command) => `Bash(${command}:*)`)] },
-  codex: { name: 'Codex', bin: 'codex', args: ({ common }) => ['exec', '--approve-for-me', '--add-dir', common, '-'] },
-  grok: { name: 'Grok', bin: 'grok', args: ({ prompt, job, to }) => ['--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)', '--allow', 'Bash(gh pr create:*)'] : []), ...[...refused(job).map((command) => `${command}:*`), ...toMain(job, to).flatMap(exactly)].flatMap((rule) => ['--deny', `Bash(${rule})`]), '-p', prompt], given: true }, // its auto mode alone also refuses to push a branch, or to open a pull request for it
+  claude: { name: 'Claude', bin: 'claude', args: ({ job, to, model = [] }) => ['-p', ...model, '--permission-mode', 'auto', '--disallowedTools', ...[...refused(job), ...toMain(job, to)].map((command) => `Bash(${command}:*)`)] },
+  codex: { name: 'Codex', bin: 'codex', args: ({ common, model = [] }) => ['exec', ...model, '--approve-for-me', '--add-dir', common, '-'] },
+  grok: { name: 'Grok', bin: 'grok', args: ({ prompt, job, to, model = [] }) => [...model, '--permission-mode', 'auto', ...(job === 'build' ? ['--allow', 'Bash(git push:*)', '--allow', 'Bash(gh pr create:*)'] : []), ...[...refused(job).map((command) => `${command}:*`), ...toMain(job, to).flatMap(exactly)].flatMap((rule) => ['--deny', `Bash(${rule})`]), '-p', prompt], given: true }, // its auto mode alone also refuses to push a branch, or to open a pull request for it
   antigravity: {
     name: 'Antigravity',
     bin: 'agy',
-    args: ({ prompt, job, to }) => ['-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`), deny: [...refused(job), ...toMain(job, to)].map((command) => `command(${command})`) }, toolPermission: 'request-review' })],
+    args: ({ prompt, job, to, model = [] }) => [...model, '-p', prompt, '--mode', 'accept-edits', '--settings', JSON.stringify({ permissions: { allow: [...PLAIN, ...(job === 'build' ? ['gh pr create'] : [])].map((command) => `command(${command})`), deny: [...refused(job), ...toMain(job, to)].map((command) => `command(${command})`) }, toolPermission: 'request-review' })],
     given: true,
     hint: `\nRun one plain command at a time: no pipes, no &&, no variables in front. Only commands that start with one of these are allowed, and any other ends your run: ${PLAIN.join(', ')}.`,
+  },
+  // DeepSeek's models in Codex, which can use another company's and keeps its sandbox around them. Its reviewer for what
+  // goes outside that is a model of its own, which isn't there: so the network is open, and all else outside is refused. Nor
+  // does it get this person's connected apps and servers, such as their mail: they were set up for another company's model.
+  deepseek: {
+    name: 'DeepSeek',
+    bin: 'codex',
+    key: 'DEEPSEEK_API_KEY',
+    args: ({ common, model = FLAGS.deepseek('deepseek-flash', 'high') }) => ['exec', ...model, '--ignore-user-config', '--disable', 'apps', '--sandbox', 'workspace-write', '--add-dir', common, ...['approval_policy="never"', 'sandbox_workspace_write.network_access=true', 'shell_environment_policy.exclude=["DEEPSEEK_API_KEY"]', 'model_provider="deepseek"', 'model_providers.deepseek={name="DeepSeek",base_url="https://api.deepseek.com/",wire_api="responses",env_key="DEEPSEEK_API_KEY"}'].flatMap((one) => ['-c', one]), '-'],
+    note: "DeepSeek's own service gets the code it works on. Its terms don't say whether that is used for training, how long it's kept or where, and its privacy policy stores personal data in China. So ask your team first. Each use is paid for with your key.",
   },
   copilot: { name: 'Copilot', bin: 'copilot', args: ({ prompt }) => ['-p', prompt, '--assisted-approval', '--no-ask-user'], given: true },
 };
@@ -64,7 +75,7 @@ export function crewOf({ build, check }, log, has = here) {
   const names = (list) => list.split(',').map((one) => one.trim().toLowerCase()).filter(Boolean);
   let jobs;
   if (build === undefined && check === undefined) {
-    const found = Object.keys(APPS).filter((app) => log.config(`agentboard.crew.${app}`) || has(APPS[app].bin));
+    const found = Object.keys(APPS).filter((app) => log.config(`agentboard.crew.${app}`) || (!APPS[app].key && has(APPS[app].bin))); // one that costs per use is named
     if (!found.length) throw new Refused(`None of these agent apps is on this computer: ${Object.keys(APPS).join(', ')}. For another one, see: crew in the help.`);
     // With one app, a second session of it checks: never the one that did the work.
     const checker = found.includes('antigravity') && found.length > 1 ? 'antigravity' : found.at(-1);
@@ -79,6 +90,7 @@ export function crewOf({ build, check }, log, has = here) {
     const known = Object.hasOwn(APPS, app) ? APPS[app] : null;
     if (!own && !known) throw new Refused(`I don't know how to start ${JSON.stringify(clean(said, 40))}. Say how, for this computer only: git config agentboard.crew.${/^[a-z][a-z0-9-]*$/.test(app) ? app : '<name>'} "<command that reads its task from standard input>"`);
     if (!own && !has(known.bin)) throw new Refused(`${known.name} isn't on this computer: there is no ${known.bin} command.`);
+    if (!own && known.key && !process.env[known.key]) throw new Refused(`${known.name} needs a key of your own. Make one on its site, and put it in this terminal before you start the crew: export ${known.key}=…\n${known.note}`);
     count[app] = (count[app] ?? 0) + 1;
     const name = known?.name ?? app[0].toUpperCase() + app.slice(1);
     if (!isName(name)) throw new Refused(`${JSON.stringify(clean(said, 40))} can't be a name on the board.`);
@@ -104,7 +116,7 @@ function allowed(board, task, { person, only, team }) {
  * The next thing for this one, or null: { job, task, result, why }. `taken` holds what others here are on, `crew` the
  * names of everyone here: a check that one of them began and left is nobody's.
  */
-export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true }) {
+export function pick(board, member, now, { person, only = null, team = false, taken = new Set(), crew = new Set(), checkers = false, landed = () => true, strict = false }) {
   const all = views(board, now).filter((task) => !taken.has(task.id) && !member.passed.has(task.id) && allowed(board, task, { person, only, team }));
   const oldest = (list, at) => list.sort((a, b) => at(a) - at(b))[0];
   if (member.job === 'build') {
@@ -118,7 +130,7 @@ export function pick(board, member, now, { person, only = null, team = false, ta
   }
   const waits = all.filter((task) => task.state === 'to-check' && task.result.commit && task.checking.every((one) => crew.has(label(one.who))) && canCheck(board, task, member.me) && !member.passed.has(task.result.id));
   // Another model misses other things, so one from a different app comes first.
-  const task = oldest(waits.filter((one) => one.result.who.agent !== member.me.agent), (one) => one.result.at) ?? oldest(waits, (one) => one.result.at);
+  const task = oldest(waits.filter((one) => one.result.who.agent !== member.me.agent), (one) => one.result.at) ?? (strict ? null : oldest(waits, (one) => one.result.at));
   return task ? { job: 'check', task, result: task.result, why: 'checks' } : null;
 }
 
@@ -137,7 +149,7 @@ export function orders({ job, task, result, why }, { main, tool = TOOL, begun = 
 4. If it holds: ${tool} confirm ${task.id} "<what you ran and saw>" --result ${result.id.slice(0, 10)}${apart ? ` --where ${result.commit}` : ''}
    If not: ${tool} reject ${task.id} "<everything that is wrong, and how to see it>" --result ${result.id.slice(0, 10)}
 
-Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste.
+Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold each thing you say against the code before you write it down.
 ${RULES}${hint}`;
   }
   return `Do one task from this repository's agent board, and then stop. Other agents are working on other tasks at the same time.
@@ -328,10 +340,14 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   if (process.env.AGENT_BOARD_CREW) throw new Refused("You were started by a crew, so you can't start another one.");
   const hours = Number(options.hours ?? 3);
   if (!(hours > 0 && hours <= 24)) throw new Refused('--hours takes a number up to 24.');
-  const runs = Number(options.runs ?? 20);
+  let runs = Number(options.runs ?? 20);
   if (!(Number.isInteger(runs) && runs > 0 && runs <= 200)) throw new Refused('--runs takes a whole number up to 200.');
   const only = options.tasks === undefined ? null : new Set(options.tasks.split(',').map((id) => id.trim()).filter(Boolean));
+  const { preset } = options;
+  if (preset !== undefined && !PRESETS.includes(preset)) throw new Refused(`--preset takes ${PRESETS.join(', ')}.`);
   const members = crewOf(options, log);
+  if (preset === 'careful' && new Set(members.map((member) => member.app)).size < 2) throw new Refused('With --preset careful another app checks the work, so it takes two. Name them: crew --preset careful --build claude --check codex');
+  if (preset) chosen(members, preset).forEach((model, at) => { members[at].model = model; });
   const person = { person: ctx.me.person, agent: null, worker: null, session: null };
   // The same names each time, so a crew that was stopped finds its own unfinished work again.
   const clone = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
@@ -350,7 +366,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const crew = new Set(members.map((member) => label(member.me)));
   const isHeld = (task) => task.state === 'claimed' && crew.has(label(task.holder));
   const taken = new Set();
-  const scope = { person, only, team: !!options.team, crew, landed: (task) => landed(task) };
+  const scope = { person, only, team: !!options.team, crew, landed: (task) => landed(task), strict: preset === 'careful' };
   const others = only || options.team ? [] : views(board, log.now()).filter((task) => task.sentBack && task.free && samePerson(task.result?.who, person) && !samePerson(task.sentBack.who, person));
   const watches = place(log) && here('gh');
   // Done isn't enough for what comes after it: each task starts from the main branch, and the code has to be there.
@@ -421,15 +437,20 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const afterwards = later().map((task) => task.id);
   const waiting = views(board, log.now()).filter((task) => isHeld(task) || allowed(board, task, scope));
   const [toDo, toCheck] = [waiting.filter((task) => (task.free && task.tries < TRIES && !afterwards.includes(task.id)) || isHeld(task)), waiting.filter((task) => task.state === 'to-check' && task.result.commit)];
-  say(`Your crew: ${members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}`).join(', ')}.
+  // Building and checking take two for each task, and what is sent back takes two more.
+  if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length)));
+  say(`Your crew: ${members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`).join(', ')}.
 Work: ${toDo.length} to build${toDo.length ? ` (${toDo.slice(0, 6).map((task) => task.id).join(', ')}${toDo.length > 6 ? ', …' : ''})` : ''}, ${toCheck.length} to check${afterwards.length ? `, ${afterwards.length} once the tasks they come after are on the main branch` : ''}.${only ? '' : options.team ? ' From everyone on the team.' : ` Only what ${JSON.stringify(person.person)} put on the board or made. For everyone's: --team`}${others.length ? `\nLeft out, because someone else sent it back: ${others.slice(0, 6).map((task) => task.id).join(', ')}. Read why, then name it with --tasks.` : ''}
 It runs until that's done, for at most ${hours} ${hours === 1 ? 'hour' : 'hours'} and ${runs} starts, on your own subscriptions.
 Each works in a folder of its own, in ${folder}. ${watches ? 'Pull requests are watched, and go back to a builder when a check fails or a reviewer asks for changes.' : 'Pull requests are not watched: that needs GitHub and its gh command.'}
 They push branches and open pull requests. They are told never to merge.${merges ? `\nThis program merges, as ${merges.as}: what another agent here or someone else tested, with every check on GitHub passed and this repository's rules met. ${allowedBy(board)}` : ''}`);
+  for (const note of new Set(members.filter((one) => !one.own).map((one) => one.known.note).filter(Boolean))) say(note);
   // Set in this computer's git settings, which an agent may be able to write too: nobody should start one unseen, or half seen.
   for (const member of members.filter((one) => one.own)) say(`${member.name} is started with a command from your git settings: ${clean(member.own, Infinity)}`);
   if (options['dry-run']) return;
-  if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
+  const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
+  const unmerged = () => merges && [...mine].some((id) => pullRequest(place(log), board.tasks.get(id).result)?.state === 'OPEN');
+  if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay && !unmerged()) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
   if (!options.yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say('\nNothing was started. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
     if (!(await agreed('\nStart them? [y/N] '))) return say('Nothing was started.');
@@ -443,7 +464,6 @@ They push branches and open pull requests. They are told never to merge.${merges
   const end = Date.now() + hours * 60 * MINUTE;
   const running = new Map();
   // Tasks this crew finished, now or the last time, whose pull requests are watched.
-  const mine = new Set(views(board, log.now()).filter((task) => ['to-check', 'done'].includes(task.state) && crew.has(label(task.result.who)) && log.now() - task.result.at < FOLLOW).map((task) => task.id));
   const finished = new Set();
   let started = 0;
   let stopping = null;
@@ -499,13 +519,15 @@ They push branches and open pull requests. They are told never to merge.${merges
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key)));
+    for (const { key } of Object.values(APPS)) if (key && (member.own || member.known.key !== key)) delete env[key]; // nobody else's to use
+    if (member.model) delete env.CLAUDE_CODE_EFFORT_LEVEL; // it would win from the preset
     Object.assign(env, { AGENT_BOARD_AS: member.as, AGENT_BOARD_CREW: '1' });
     const from = Date.now();
     copy.put();
     tell(`${member.name} ${found.why} ${task.id}`);
     const ended = await new Promise((resolve) => {
       const shape = { cwd, env, detached: true, stdio: ['pipe', to, to] };
-      const child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt, common: clone, job, to: { remote: log.remote, branch } }), shape);
+      const child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags }), shape);
       const late = setTimeout(() => { kill(child, 'SIGTERM'); setTimeout(() => kill(child, 'SIGKILL'), 5_000).unref(); }, Math.min(RUN, Math.max(MINUTE, end - Date.now())));
       const over = (code) => { clearTimeout(late); running.delete(member); noted(); resolve(code); };
       child.once('error', () => over(null));
@@ -729,6 +751,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       }
       member.busy = false;
       taken.delete(found.task.id);
+      watched = 0; // it may be ready to merge now
       poke();
     }
   }
@@ -774,7 +797,7 @@ They push branches and open pull requests. They are told never to merge.${merges
         const more = started < runs && members.some((member) => member.strikes < STRIKES && pick(board, member, log.now(), { ...scope, taken }));
         idle = busy || more ? 0 : idle + 1;
         if (!idle || checking) since.clear(); // what this crew does now can free it anew
-        if (idle > 1 && started >= runs) stop(`${runs} starts are used up`);
+        if (idle > 1 && started >= runs && !checking) stop(`${runs} starts are used up`);
         else if (idle > 1 && !checking && !options.stay) {
           const [now, { holds, moves }] = [log.now(), holdups()];
           for (const id of since.keys()) if (!holds.some((one) => one.id === id)) since.delete(id);
