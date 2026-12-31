@@ -98,7 +98,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **Before it starts** it says how long this would take with the crew and with one agent by itself. That is a guess, from what tasks took here or else in our runs. When most of the work goes one after the other, or there is just one task, it says that one agent does as well.
 
-**How many build.** Unless you say so with `--build`, only as many build at the same time as the work has room for, by that same guess. The others check what is finished, and one of them takes over when a builder stops. It looks again as tasks come and go.
+**How many build.** Unless you say so with `--build`, that goes by the work, with that same guess. When little can be done at the same time, only some of them build, and the others check what is finished and take over when a builder stops. It looks again as tasks come and go. When there is a lot of separate work, such as a list of bugs, builders get a second session, up to one for every two cores your computer has. Several sessions don't use more of your subscriptions for each task, but they reach a limit sooner.
 
 **Who is left out.** Grok, unless you name it or there is nobody else to check. In our runs in late December 2026 it often stopped halfway: once its memory was full, xAI's service refused to go on. When it builds next to others, it gets no big task.
 

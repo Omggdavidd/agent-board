@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
@@ -83,10 +84,15 @@ const ALSO = { gemini: 'antigravity', agy: 'antigravity' };
 
 const here = (bin) => spawnSync('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
 
-/** Who runs, from --build and --check, or from what this computer has. */
-export function crewOf({ build, check }, log, has = here) {
+/**
+ * Who runs, from --build and --check, or from what this computer has. When nobody said who, there is a second
+ * session of builders too, up to one for every two cores, as each runs its own tests. Those are `spare`, for when there
+ * is that much to do at the same time.
+ */
+export function crewOf({ build, check }, log, has = here, cores = availableParallelism()) {
   const names = (list) => list.split(',').map((one) => one.trim().toLowerCase()).filter(Boolean);
   let jobs;
+  let spares = 0;
   if (build === undefined && check === undefined) {
     const there = Object.keys(APPS).filter((app) => log.config(`agentboard.crew.${app}`) || (!APPS[app].key && has(APPS[app].bin))); // one that costs per use is named
     const chosen = there.filter((app) => !APPS[app].named || log.config(`agentboard.crew.${app}`));
@@ -94,12 +100,14 @@ export function crewOf({ build, check }, log, has = here) {
     if (!found.length) throw new Refused(`None of these agent apps is on this computer: ${Object.keys(APPS).join(', ')}. For another one, see: crew in the help.`);
     // With one app, a second session of it checks: never the one that did the work.
     const checker = found.includes('antigravity') && found.length > 1 ? 'antigravity' : found.at(-1);
-    jobs = [...(found.length > 1 ? found.filter((app) => app !== checker) : found).map((app) => [app, 'build']), [checker, 'check']];
+    const build = (found.length > 1 ? found.filter((app) => app !== checker) : found).map((app) => [app, 'build']);
+    spares = Math.max(0, Math.min(build.length, Math.floor(cores / 2) - build.length));
+    jobs = [...build, [checker, 'check'], ...build.slice(0, spares)];
   } else jobs = [...names(build ?? '').map((app) => [app, 'build']), ...names(check ?? '').map((app) => [app, 'check'])];
   if (!jobs.length) throw new Refused('Say who builds and who checks: crew --build claude,codex --check grok');
   if (jobs.length > 12) throw new Refused('A crew has at most 12 agents.');
   const count = {};
-  return jobs.map(([said, job]) => {
+  return jobs.map(([said, job], at) => {
     const app = ALSO[said] ?? said;
     const own = /^[a-z][a-z0-9-]*$/.test(app) ? log.config(`agentboard.crew.${app}`) : null;
     const known = Object.hasOwn(APPS, app) ? APPS[app] : null;
@@ -109,7 +117,7 @@ export function crewOf({ build, check }, log, has = here) {
     count[app] = (count[app] ?? 0) + 1;
     const name = known?.name ?? app[0].toUpperCase() + app.slice(1);
     if (!isName(name)) throw new Refused(`${JSON.stringify(clean(said, 40))} can't be a name on the board.`);
-    return { app, job, name, number: count[app], own, known, strikes: 0, passed: new Set() };
+    return { app, job, name, number: count[app], own, known, strikes: 0, passed: new Set(), ...(at >= jobs.length - spares ? { spare: true } : {}) };
   });
 }
 
@@ -549,6 +557,11 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   /** What is left to do here, for a guess at how long it takes. */
   const ahead = () => views(board, log.now()).filter((task) => (isHeld(task) || allowed(board, task, scope)) && (task.state === 'to-check' || (['open', 'claimed'].includes(task.state) && !spent(task, again))))
     .map((task) => ({ ...task, part: task.state === 'to-check' ? 0 : task.sentBack || task.state === 'claimed' ? 0.5 : 1 })); // a fix is less than a build
+  // A second session of each only when it has something to do, or left something unfinished.
+  const first = members.filter((one) => one.job === 'build' && !one.spare).length;
+  const wide = enough(ahead(), members.filter((one) => one.job === 'build').length, paceOf(members)) > first;
+  const goesOn = (one) => views(board, log.now()).some((task) => task.state === 'claimed' && same(task.holder, one.me));
+  if (!wide) for (const one of members.filter((one) => one.spare && !goesOn(one))) members.splice(members.indexOf(one), 1);
   const builders = members.filter((one) => one.job === 'build');
   /**
    * How many have something to build at the same time. More would only wait for each other, so they check what is
@@ -557,19 +570,20 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const room = () => (options.build === undefined ? enough(ahead(), builders.length, paceOf(members)) : builders.length);
   // Building and checking take two for each task, and what is sent back takes two more. A second check adds its own.
   if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length)));
-  say(`Your crew: ${members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`).join(', ')}.
+  const who = members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`);
+  say(`Your crew: ${[...new Set(who)].map((one) => `${one}${who.filter((other) => other === one).length > 1 ? `, in ${who.filter((other) => other === one).length} sessions` : ''}`).join(', ')}.
 Work: ${toDo.length} to build${toDo.length ? ` (${toDo.slice(0, 6).map((task) => task.id).join(', ')}${toDo.length > 6 ? ', …' : ''})` : ''}, ${toCheck.length} to check${afterwards.length ? `, ${afterwards.length} once the tasks they come after are on the main branch` : ''}.${only ? '' : options.team ? ' From everyone on the team.' : ` Only what ${JSON.stringify(person.person)} put on the board or made. For everyone's: --team`}${theirs.length ? `\nLeft out, because someone else sent it back: ${theirs.slice(0, 6).map((task) => task.id).join(', ')}. Read why, then name it with --tasks.` : ''}
 It runs until that's done, for at most ${hours} ${hours === 1 ? 'hour' : 'hours'} and ${runs} starts${options.runs === undefined ? ', not counting a second check of something big' : ''}, on your own subscriptions.
 Each works in a folder of its own, in ${folder}. ${watches ? 'Pull requests are watched, and go back to a builder when a check fails or a reviewer asks for changes.' : 'Pull requests are not watched: that needs GitHub and its gh command.'}
 They push branches and open pull requests. They are told never to merge.${merges ? `\nThis program merges, as ${merges.as}: what another agent here or someone else tested, with every check on GitHub passed and this repository's rules met. ${allowedBy(board)}` : ''}`);
-  if (toDo.length && room() < builders.length) say(`${room() === 1 ? 'One of them builds' : `${room()} of them build`} at a time, as the work has no room for more. The others check. To choose yourself: --build ${builders.map((one) => one.app).join(',')}`);
+  if (toDo.length && room() < builders.length) say(`${room() === 1 ? 'One of them builds' : `${room()} of them build`} at a time, as the work has no room for more. The others check. To choose yourself: --build ${builders.filter((one) => !one.spare).map((one) => one.app).join(',')}`);
   const out = options.build === undefined && options.check === undefined ? Object.keys(APPS).filter((app) => APPS[app].named && here(APPS[app].bin) && !members.some((one) => one.app === app)).map((app) => APPS[app].name) : [];
   if (out.length) say(`${out.join(' and ')} ${out.length === 1 ? 'is' : 'are'} left out, as too many runs stopped halfway in our tests. To use ${out.length === 1 ? 'it' : 'them'} all the same, name everyone with --build and --check.`);
   const guessed = toDo.length + afterwards.length ? guess(ahead(), members, options.build === undefined ? room() : builders.length, `${preset ? ` --preset ${preset}` : ''}${options.team ? ' --team' : ''}${only ? ` --tasks ${[...only].join(',')}` : ''}`) : null;
   if (guessed) say(guessed);
   for (const note of new Set(members.filter((one) => !one.own).map((one) => one.known.note).filter(Boolean))) say(note);
   // Set in this computer's git settings, which an agent may be able to write too: nobody should start one unseen, or half seen.
-  for (const member of members.filter((one) => one.own)) say(`${member.name} is started with a command from your git settings: ${clean(member.own, Infinity)}`);
+  for (const line of new Set(members.filter((one) => one.own).map((one) => `${one.name} is started with a command from your git settings: ${clean(one.own, Infinity)}`))) say(line);
   /** What a crew gave up on is a person's to decide: another go, other words, or leaving it. */
   const worn = () => views(board, log.now()).filter((task) => (task.state === 'open' || (task.stale && !isHeld(task))) && spent(task, again) && allowed(board, task, scope));
   const gaveUp = (task) => `${task.id} needs you: ${task.tries} tries, and none that held. Why: ${TOOL} show ${task.id}  To give it another go, name it: ${TOOL} crew --tasks ${task.id}`;

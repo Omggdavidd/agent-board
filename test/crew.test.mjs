@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
 import { copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
@@ -17,13 +17,18 @@ const has = (...bins) => (bin) => bins.includes(bin);
 const jobs = (members) => members.map(({ name, number, job }) => `${name}${number} ${job}`);
 
 test('a crew is made from the apps on this computer, and the one that checks is never the only builder', () => {
-  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'agy'))), ['Claude1 build', 'Codex1 build', 'Antigravity1 check']);
-  assert.deepEqual(jobs(crewOf({}, settings(), has('claude'))), ['Claude1 build', 'Claude2 check']);
-  assert.throws(() => crewOf({}, settings(), has()), /None of these/);
+  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'agy'), 2)), ['Claude1 build', 'Codex1 build', 'Antigravity1 check']);
+  assert.deepEqual(jobs(crewOf({}, settings(), has('claude'), 2)), ['Claude1 build', 'Claude2 check']);
+  assert.throws(() => crewOf({}, settings(), has(), 2), /None of these/);
   // Grok only joins when it is named, or when there is nobody else to check.
-  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'grok', 'agy'))), ['Claude1 build', 'Codex1 build', 'Antigravity1 check']);
-  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'grok'))), ['Claude1 build', 'Grok1 check']);
+  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'grok', 'agy'), 2)), ['Claude1 build', 'Codex1 build', 'Antigravity1 check']);
+  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'grok'), 2)), ['Claude1 build', 'Grok1 check']);
   assert.deepEqual(jobs(crewOf({ build: 'grok', check: 'claude' }, settings(), has('claude', 'grok'))), ['Grok1 build', 'Claude1 check']);
+  // On a computer with room for it, a second session of each is there for when there is enough to do.
+  const many = crewOf({}, settings(), has('claude', 'codex', 'agy'), 8);
+  assert.deepEqual(jobs(many), ['Claude1 build', 'Codex1 build', 'Antigravity1 check', 'Claude2 build', 'Codex2 build']);
+  assert.deepEqual(many.map((one) => !!one.spare), [false, false, false, true, true]);
+  assert.ok(!crewOf({ build: 'claude', check: 'codex' }, settings(), has('claude', 'codex'), 8).some((one) => one.spare));
 });
 
 test('--build and --check name them, more than one of an app too, and an app this list lacks by its own command', () => {
@@ -591,6 +596,7 @@ it('only as many build at once as the work has room for, unless a person says wh
   await exec(clone, ['plan', '-', '--yes'], { input: row('row') + row('line'), env });
   const tasks = ['--tasks', 'row/a,row/b,row/c,line/a,line/b,line/c'];
   const look = async (...more) => (await exec(clone, ['crew', '--dry-run', ...tasks, ...more], { env })).out;
+  assert.doesNotMatch(await look(), /sessions/);
   assert.match(await look(), /One of them builds at a time[^]*To choose yourself: --build claude,/);
   assert.doesNotMatch(await look('--build', 'claude,codex', '--check', 'antigravity'), /at a time/);
   // Two could start here at once. The second one only does when the first is no longer building.
@@ -599,6 +605,22 @@ it('only as many build at once as the work has room for, unless a person says wh
   ran.child.kill('SIGINT');
   await ran.ended;
   assert.match(ran.out, / starts (?:row|line)\/a\n[^]* finished (?:row|line)\/a[^]* starts (?:row|line)\/a/);
+});
+
+it('with a lot of separate work a builder gets a second session, and both start', { skip: skip || availableParallelism() < 6 }, async () => {
+  const { dir, clone } = await set({ claude: 'slow', codex: 'works' });
+  // Only these two, whatever else is on this computer.
+  mkdirSync(path.join(dir, 'only'));
+  symlinkSync(process.execPath, path.join(dir, 'only/node'));
+  const alone = { PATH: `${path.join(dir, 'only')}:/usr/bin:/bin` };
+  const lots = Array.from({ length: 8 }, (_, n) => `lots/${n}`);
+  await exec(clone, ['plan', '-', '--yes'], { input: lots.map((id) => `## ${id}\nTask\nDone when: it runs\n`).join(''), env });
+  assert.match((await exec(clone, ['crew', '--dry-run', '--tasks', 'lots/0'], { env: { ...env, ...alone } })).out, /Your crew: Claude builds, Codex checks\./);
+  const ran = going(clone, ['--tasks', lots.join(',')], alone);
+  await ran.says(/Your crew: Claude builds, in 2 sessions, Codex checks\.[^]*Claude starts lots\/\d\n[^]*Claude starts lots\/\d\n/);
+  ran.child.kill('SIGINT');
+  await ran.ended;
+  assert.match(ran.out.split('Claude finished')[0], /Claude starts[^]*Claude starts/);
 });
 
 /** Both check, each after its own while. What each finds is its own name. */
