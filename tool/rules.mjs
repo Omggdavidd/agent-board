@@ -464,7 +464,7 @@ const RULES = {
   },
   check(task, event, config, _fresh, board) {
     notTakenBack(task, event);
-    if (isLate(task, event)) return; // they began before the answer, and may look on
+    if (isLate(task, event)) return void (event.late = true); // they began before the answer, and may look on
     if (task.state !== 'to-check') throw new Refused(`${task.id} isn't waiting for a check.`);
     mayCheck(task, event, config, 'check', board.deciding);
     if (!task.began.some((one) => same(one, event.who))) task.began = [...task.began, event.who];
@@ -480,6 +480,7 @@ const RULES = {
     if (event.ran?.length && event.ran.at(-1).code !== 0) throw new Refused('The last run did not pass. Reject the result, or check it again with a command that passes.');
     event.author = task.result.who;
     if (late) {
+      event.late = true;
       task.check = { ...task.check, also: [...(task.check.also ?? []), { who: event.who, at: event.at, checked: event.checked, where: event.where ?? '', ran: event.ran }] };
       return;
     }
@@ -495,6 +496,7 @@ const RULES = {
     need(event, 'why', 'Say what is wrong: reject <task> "<what you saw>".');
     event.author = task.result.who;
     if (late) {
+      event.late = true;
       // One more reason, and not one more try. A copy from before this skips it, and has the task in the same state.
       task.sentBack = { ...task.sentBack, also: [...(task.sentBack.also ?? []), { who: event.who, at: event.at, why: event.why, ran: event.ran }] };
       task.caught = [...task.caught, event.who];
@@ -530,7 +532,7 @@ export function replay(entries) {
       event.id = id;
       apply(board, event);
       if (event.settings?.skip) for (const one of newer.keys()) if (one.startsWith(event.settings.skip)) newer.delete(one);
-      if (!looks) last = event.at;
+      if (!looks && !event.late) last = event.at; // what an older copy skips can't move the clock here either
       events.push(event);
     } catch {
       // One entry must never stop the board for everyone: whatever is wrong with it, the rest still counts.
@@ -627,7 +629,7 @@ function apply(board, event) {
   if (event.type === 'claim' && task.outside && (!known?.holder || !same(known.holder, event.who) || isStale(known, event.at, board.config))) {
     event.outside = areaFor(board, event.task)?.doesFrom;
   }
-  task.changedAt = event.at;
+  if (!event.late) task.changedAt = event.at; // an older copy skips those, and sees all else the same
   board.tasks.set(event.task, task);
 }
 

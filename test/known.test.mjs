@@ -585,11 +585,14 @@ function entry({ pick, chance }, board, at) {
   const base = { v: 1, at, who };
   const extra = chance(0.3) ? { [pick(['from', 'leads', 'built', 'kind', 'author', 'caught', 'after', 'doneWhen'])]: chance(0.5) ? list() : pick(['schema', 'Not One', alex, 'x'.repeat(30)]) } : {};
   const type = !known ? pick(['claim', 'claim', 'add', 'finding', 'note']) : { open: pick(['claim', 'claim', 'claim', 'say', 'finding', 'reject']), claimed: pick(['done', 'done', 'note', 'stuck', 'release', 'claim', 'finding']), 'to-check': pick(['confirm', 'confirm', 'reject', 'check', 'claim', 'finding']), done: pick(['reject', 'say', 'finding', 'claim']) }[known.state];
+  // Two who check one result: the second one answers after the first, now and then about something that is over.
+  if (known?.state === 'to-check' && known.began.length < 2 && chance(0.6)) return { ...base, type: 'check', task, of: known.result.id };
+  if (known?.began.length > 1 && known.state !== 'to-check' && chance(0.6)) return { ...base, who: pick(known.began), type: pick(['reject', 'reject', 'confirm']), task, of, why: 'w', checked: 'c' };
   if (chance(0.04)) return { ...base, type: 'settings', settings: pick([{ check: 'off' }, { check: 'other-person' }, { check: 'other-agent' }, { staleMinutes: 5 }, { nope: 1 }]) };
   if (chance(0.04)) return { ...base, type: 'area', area: pick(['api', 'all']), ...pick([{ does: ['Sam'] }, { checks: ['Codex'] }, { clear: true }, { does: ['x/y/z'] }]) };
   if (chance(0.03)) return pick([null, 3, [], { ...base, type: 'later' }, { ...base, v: 3, type: 'done', task }, { ...base, type, task, who: null }, { ...base, type, task, at: -1 }]);
   const given = {
-    add: { title: 'new title', text: pick([undefined, 'about it']), doneWhen: pick([undefined, 7, 'it runs']), after: list() }, claim: { ...(chance(0.3) ? { take: true } : {}), ...(chance(0.3) ? { anyway: true } : {}) }, note: { text: 'n', ...(chance(0.5) ? { tried: 't' } : {}) }, stuck: { text: 's' }, say: { text: 'hi' },
+    add: { title: 'new title', text: pick([undefined, 'about it']), doneWhen: pick([undefined, 7, 'it runs']), after: list(), size: pick([undefined, 'big', 'huge', 7]) }, claim: { ...(chance(0.3) ? { take: true } : {}), ...(chance(0.3) ? { anyway: true } : {}) }, note: { text: 'n', ...(chance(0.5) ? { tried: 't' } : {}) }, stuck: { text: 's' }, say: { text: 'hi' },
     release: { tried: chance(0.9) ? 't' : '', next: 'n' }, check: { of }, confirm: { of, checked: 'c', ran: chance(0.5) ? [{ command: 'x', code: pick([0, 0, 1]) }] : [] }, reject: { of, why: 'w' },
     done: { text: 'd', proof: chance(0.9) ? 'p' : '', built: list(), tried: pick([undefined, 't']), next: pick([undefined, 7, 'n']) },
     finding: { name: pick(FOUND), text: chance(0.95) ? 'cookie session' : '', state: pick(['dead', 'untested', 'checked', 'checked', 'odd']), from: list(), leads: list(), kind: pick(['schema', 'X', undefined, null, 5]) },
@@ -598,15 +601,16 @@ function entry({ pick, chance }, board, at) {
   return { ...base, type, who: mine ? by : who, ...(type === 'finding' ? (chance(0.5) ? { task } : {}) : { task }), ...given, ...extra };
 }
 
-const NEW = ['merge', 'doneWhen', 'after', 'about', 'waits', 'kind', 'from', 'leads', 'built', 'author', 'caught'];
+const NEW = ['merge', 'doneWhen', 'after', 'about', 'waits', 'kind', 'from', 'leads', 'built', 'author', 'caught', 'size', 'began', 'also'];
 /** Everything about a board that an older copy knows too. */
-const old = (value) => JSON.stringify({ tasks: [...value.tasks], findings: [...value.findings].map(([name, f]) => [name, { ...f, firstAt: undefined }]), areas: [...value.areas], config: value.config, last: value.last, newer: value.newer, events: value.events }, (key, v) => (NEW.includes(key) ? undefined : v));
+const old = (value) => JSON.stringify({ tasks: [...value.tasks], findings: [...value.findings].map(([name, f]) => [name, { ...f, firstAt: undefined }]), areas: [...value.areas], config: value.config, last: value.last, newer: value.newer, events: value.events.filter((event) => !event.late) }, (key, v) => (NEW.includes(key) ? undefined : v));
 
 describe('any mix of entries', () => {
   it('gives every task the same state, holder and result in an older copy, and never breaks what is worked out from it', async (t) => {
     const before = await older();
     if (!before) t.diagnostic(`no commit ${OLD} in this clone, so only compared with the new parts left out`);
     let ended = 0;
+    let late = 0; // answers next to the first one
     const states = new Set();
     for (let seed = 1; seed <= 2500; seed += 1) {
       const r = random(seed);
@@ -632,9 +636,10 @@ describe('any mix of entries', () => {
         if (asked && !Array.isArray(asked) && typeof asked === 'object') {
           let stored;
           try { stored = decide(board, asked, at + MIN); } catch (error) { assert.ok(error instanceof Refused, error.stack); }
-          if (stored) assert.ok(before.replay([...log, { id: 'zz9', raw: stored }]).events.some((event) => event.id === 'zz9'), `seed ${seed}: an older copy drops ${JSON.stringify(stored)}`);
+          if (stored && !replay([...log, { id: 'zz9', raw: stored }]).events.at(-1).late) assert.ok(before.replay([...log, { id: 'zz9', raw: stored }]).events.some((event) => event.id === 'zz9'), `seed ${seed}: an older copy drops ${JSON.stringify(stored)}`);
         }
       }
+      late += board.events.filter((event) => event.late && event.type !== 'check').length;
       for (const task of board.tasks.values()) {
         states.add(task.state);
         const thanks = helpers(board, task);
@@ -653,6 +658,8 @@ describe('any mix of entries', () => {
       if (seed % 10 === 0) { status(board, at); peopleText(board); groups(board, at); for (const f of board.findings.values()) showFinding(board, f, at); for (const task of board.tasks.values()) show(board, task, at); }
     }
     assert.ok(ended > 300 && states.size === 4, `the mix gets everywhere: ${ended} done, ${[...states]}`);
+    t.diagnostic(`${late} second answers`);
+    assert.ok(late > 100, `and has second answers: ${late}`);
   });
 });
 
