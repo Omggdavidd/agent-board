@@ -4,8 +4,9 @@
 // What an app shows, and the app itself, come from whoever wrote it. So the browser has its own sandbox, an empty
 // profile that is thrown away, and no way off this computer, but for what the project's file names. And whatever comes
 // back from a page is a stranger's text.
-import { spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,18 +32,43 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // --- What must be gone afterwards ---
 
-/** Stops these processes with all they started, also what won't listen, and removes these folders. */
-async function clear({ pids, seen: known, dirs }) {
-  const seen = new Map(known);
-  const all = pids.length ? processes() : [];
+const MARK = 'AGENT_BOARD_EYES_RUN';
+/**
+ * Those that carry the mark of this run in their environment, also once whatever
+ * started them is gone. Not every one shows it: on a Mac the system's own programs don't.
+ */
+function marked(mark) {
+  const own = `${MARK}=${mark}`;
+  if (process.platform === 'linux') return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).filter((pid) => { try { return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(own); } catch { return false; } }).map(Number);
+  const { stdout } = spawnSync('ps', ['-Aww', '-E', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024 * 1024 });
+  return (stdout ?? '').split('\n').filter((line) => line.includes(own)).map((line) => Number(/^\s*(\d+)\s/.exec(line)?.[1])).filter(Boolean);
+}
+
+/** Adds what these started to what was seen, each with when: a number is given out again. */
+function trace({ pids, seen, mark }) {
+  if (!pids.length && !seen.size && !mark) return;
+  const all = processes();
+  const own = new Set(mark ? marked(mark) : []);
+  for (const [pid, , at] of all) if (own.has(pid)) seen.set(pid, at);
   for (const pid of [...pids, ...stillThere(seen, all)]) for (const [id, at] of family(pid, all)) seen.set(id, at);
+}
+
+/** Stops these processes with all they started, also what won't listen, and removes these folders. */
+async function clear({ pids, seen: known, dirs, mark }) {
+  const seen = new Map(known);
+  trace({ pids, seen, mark });
   const send = (signal) => {
     for (const pid of pids) try { process.kill(-pid, signal); } catch { /* it's gone */ }
     for (const pid of stillThere(seen)) try { process.kill(pid, signal); } catch { /* it's gone */ }
   };
   const left = () => pids.some((pid) => { try { process.kill(-pid, 0); return true; } catch { return false; } }) || stillThere(seen).length > 0;
-  if (pids.length) send('SIGTERM');
-  for (let n = 0; n < 60 && left(); n += 1) {
+  send('SIGTERM');
+  for (let n = 0; n < 60; n += 1) {
+    if (!left()) {
+      trace({ pids: [], seen, mark }); // what one of them started just before it ended
+      if (!left()) break;
+      send('SIGTERM');
+    }
     if (n >= 30) send('SIGKILL');
     await pause(100);
   }
@@ -54,7 +80,7 @@ async function clear({ pids, seen: known, dirs }) {
  * list: when this one is killed outright, as an app does with a command that takes too long, nothing here can run any more.
  */
 export async function safely(work) {
-  const held = { pids: [], seen: [], dirs: [] };
+  const held = { pids: [], seen: [], dirs: [], mark: null };
   const other = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: process.env.PATH } });
   other.on('error', () => {});
   other.stdin.on('error', () => {});
@@ -64,10 +90,17 @@ export async function safely(work) {
   const keep = {
     process(child) { if (child.pid) { held.pids.push(child.pid); tell(); } },
     dir(dir) { held.dirs.push(dir); tell(); },
+    /** What to start an app with, so that all it starts is known as ours, also once the app itself has ended. */
+    mark() {
+      held.mark ??= randomBytes(16).toString('hex');
+      tell();
+      return { [MARK]: held.mark };
+    },
     /** A package manager can give a server a group of its own, and then end. So look who belongs to whom while all are there. */
     look() {
-      const all = processes();
-      held.seen = [...new Map([...held.seen, ...held.pids.flatMap((pid) => [...family(pid, all)])])];
+      const seen = new Map(held.seen);
+      trace({ pids: held.pids, seen });
+      held.seen = [...seen];
       tell();
     },
     /** Stops all there is so far. More can come after it. */
@@ -95,6 +128,40 @@ export async function safely(work) {
 
 /** Whether an address is on this computer, by its name alone: another name could lead here today and elsewhere tomorrow. */
 export const isHere = (url) => /^https?:$/.test(url.protocol) && (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^[a-z0-9.-]+\.localhost$/i.test(url.hostname)) && !url.username && !url.password;
+
+// --- What a page says ---
+
+const SAYS = 200; // how much is shown of any one thing a page says
+const ROLES = ['button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'checkbox', 'radio', 'switch', 'option', 'treeitem'];
+const INPUTS = ['text', 'email', 'password', 'search', 'tel', 'url', 'number', 'date', 'time', 'datetime-local', 'month', 'week', 'color', 'range', 'file', 'textarea', 'submit', 'reset', 'image', 'checkbox', 'radio', 'button'];
+const EXAMPLES = { date: ', as in 2027-01-31', time: ', as in 14:30', color: ', as in #2f6fed' };
+/** Why a thing on a page can't be used. The page only gives which of these it is, and the names in it. */
+const WHY = {
+  off: ({ name }) => `${name} is there, but it's turned off.`,
+  file: ({ name }) => `${name} takes a file, which a step can't give it.`,
+  read: ({ name }) => `${name} can only be read.`,
+  outside: ({ name }) => `${name} is there, but outside of what can be seen.`,
+  covered: ({ name, by }) => `${name} is there, but something lies over it: ${by}.`,
+  gone: (_, { what }) => `${quote(what)} was there a moment ago, and is gone.`,
+  choice: ({ name, has }, { value }) => `${name} has no choice called ${quote(value, 60)}. It has: ${has.join(', ')}.`,
+  set: ({ name, type }) => `${name} doesn't take that. It's a field for a ${type}${EXAMPLES[type] ?? ''}.`,
+};
+/** The only words of a page that are shown without quotes, as they are ours. */
+const WORDS = { kind: [...ROLES, ...INPUTS, 'one of', 'opens and closes', 'choice', 'label'], type: INPUTS, how: ['select', 'set', 'file', 'text'], no: Object.keys(WHY) };
+
+/** What a page says, on one line. `safe` takes out what nobody should see, such as keys. */
+const lineOf = (text, safe) => clean(safe(text, SAYS), SAYS);
+/**
+ * All that comes back from a page goes through here. A word has to be one of ours, its text keeps its lines, and all
+ * else is put in quotes, also what someone adds later.
+ */
+function shown(value, safe, key = null) {
+  if (Object.hasOwn(WORDS, key)) return WORDS[key].includes(value) ? value : 'unknown';
+  if (typeof value === 'string') return key === 'text' ? safe(value, 100_000) : quote(lineOf(value, safe), SAYS);
+  if (Array.isArray(value)) return value.slice(0, 200).map((one) => shown(one, safe));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, shown(one, safe, name)]));
+  return value;
+}
 
 // --- The browser ---
 
@@ -128,8 +195,11 @@ function whyNot(said) {
   return `${last ? `its last words were ${quote(last)}` : 'it said nothing'}. If you are an agent in a sandbox, ask to run this same command outside it`;
 }
 
-/** Starts one with an empty profile, and gives a way to ask it things. `allow` names the hosts a page may load from. */
-export async function startBrowser(named, keep, { allow = [] } = {}) {
+/**
+ * Starts one with an empty profile, and gives a way to ask it things. `allow` names the hosts a page may load from, and
+ * `safe` makes what a page says fit to be shown.
+ */
+export async function startBrowser(named, keep, { allow = [], safe }) {
   const file = findBrowser(named);
   const profile = mkdtempSync(path.join(realpathSync(tmpdir()), 'agent-board-eyes-'));
   keep.dir(profile);
@@ -159,7 +229,7 @@ export async function startBrowser(named, keep, { allow = [] } = {}) {
   });
   const browser = await connect(address);
   await browser.send('Target.setDiscoverTargets', { discover: true });
-  return { ...browser, allow, port: new URL(address).port };
+  return { ...browser, allow, safe, port: new URL(address).port };
 }
 
 /** One connection for all tabs. `send` asks and waits for the answer; `hear` is told what happens. */
@@ -203,10 +273,10 @@ class Lost extends Error {}
 
 /**
  * A new tab that shares nothing with any other, not even a cookie. `seen` gathers what went wrong in it: { errors,
- * failed, blocked, said }.
+ * failed, blocked, said }, each on a line of its own and fit to be shown.
  */
 export async function openTab(browser, width = WIDE) {
-  const { send, hear, allow, port } = browser;
+  const { send, hear, allow, safe, port } = browser;
   const { browserContextId } = await send('Target.createBrowserContext', { disposeOnDetach: true });
   await send('Browser.setDownloadBehavior', { behavior: 'deny', browserContextId });
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
@@ -218,21 +288,29 @@ export async function openTab(browser, width = WIDE) {
   let busy = Date.now();
   let status = 0; // what the server answered for the page itself
   let away = null; // where the page itself wanted to go, off this computer
+  let top = null; // the last request for the page itself
+  let refused = null; // where that one went, when nothing answers there
 
-  const note = (list, text) => { if (list.length < 50 && !list.includes(text)) list.push(text); };
+  const says = (text) => shown(String(text), safe);
+  const note = (list, text, before = null) => { const one = before ? `${before}: ${says(text)}` : lineOf(text, safe); if (list.length < 50 && !list.includes(one)) list.push(one); };
   function request({ requestId, networkId, frameId, resourceType, request: { url: address } }, sessionId) {
     const url = new URL(address);
-    const top = sessionId === main && resourceType === 'Document' && frameId === targetId;
-    const ok = ['data:', 'blob:', 'about:'].includes(url.protocol) || (isHere(url) ? url.port !== port : !top && /^https?:$/.test(url.protocol) && allow.includes(url.hostname));
+    const itself = sessionId === main && resourceType === 'Document' && frameId === targetId;
+    const ok = ['data:', 'blob:', 'about:'].includes(url.protocol) || (isHere(url) ? url.port !== port : !itself && /^https?:$/.test(url.protocol) && allow.includes(url.hostname));
     if (ok) return send('Fetch.continueRequest', { requestId }, sessionId);
     if (networkId) stopped.add(networkId);
-    if (top) away = url;
-    seen.blocked.set(url.host, (seen.blocked.get(url.host) ?? 0) + 1);
+    if (itself) away = url;
+    const host = lineOf(url.host, safe);
+    seen.blocked.set(host, (seen.blocked.get(host) ?? 0) + 1);
     return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId);
   }
   const on = {
     'Fetch.requestPaused': (told, sessionId) => request(told, sessionId).catch(() => {}), // the page may be gone by now
-    'Network.requestWillBeSent': ({ requestId, type }) => { busy = Date.now(); if (type !== 'EventSource') going.set(requestId, Date.now()); },
+    'Network.requestWillBeSent': ({ requestId, type, frameId }, sessionId) => {
+      busy = Date.now();
+      if (type === 'Document' && frameId === targetId && sessionId === main) [top, refused] = [requestId, null];
+      if (type !== 'EventSource') going.set(requestId, Date.now());
+    },
     'Network.responseReceived': ({ requestId, response, type, frameId }, sessionId) => {
       if (type === 'Document' && frameId === targetId && sessionId === main) status = response.status;
       if (type === 'EventSource') going.delete(requestId);
@@ -242,6 +320,7 @@ export async function openTab(browser, width = WIDE) {
     'Network.loadingFailed': ({ requestId, errorText, canceled }) => {
       busy = Date.now();
       going.delete(requestId);
+      if (requestId === top && errorText === 'net::ERR_CONNECTION_REFUSED') refused = lineOf(new URL(addresses.get(requestId)).origin, safe);
       if (!canceled && !stopped.has(requestId)) note(seen.failed, `${errorText} ${addresses.get(requestId) ?? ''}`.trim());
     },
     'Runtime.consoleAPICalled': ({ type, args }) => { if (['error', 'assert'].includes(type)) note(seen.errors, args.map((one) => one.value ?? one.description ?? one.type).join(' ')); },
@@ -249,10 +328,10 @@ export async function openTab(browser, width = WIDE) {
     // What failed on the network has its own list.
     'Log.entryAdded': ({ entry }) => { if (entry.level === 'error' && entry.source !== 'network') note(seen.errors, entry.text); },
     'Page.javascriptDialogOpening': ({ message, type }, sessionId) => {
-      note(seen.said, `The page asked in a window of its own, and OK was pressed: ${quote(message || type)}`);
+      note(seen.said, message || type, 'The page asked in a window of its own, and OK was pressed');
       send('Page.handleJavaScriptDialog', { accept: true }, sessionId).catch(() => {});
     },
-    'Page.windowOpen': ({ url }) => note(seen.said, `Something opened a new tab, which isn't looked at: ${url}`),
+    'Page.windowOpen': ({ url }) => note(seen.said, url, "Something opened a new tab, which isn't looked at"),
     'Target.attachedToTarget': ({ sessionId, targetInfo }) => {
       if (targetInfo.type === 'page') return; // closed below, and not one that shares what this page is asked
       sessions.add(sessionId);
@@ -291,9 +370,9 @@ export async function openTab(browser, width = WIDE) {
   async function inside(what, ...args) {
     for (let n = 0; ; n += 1) {
       try {
-        const { result, exceptionDetails } = await ask('Runtime.evaluate', { expression: `(${page})(${JSON.stringify([what, ...args])})`, awaitPromise: true, returnByValue: true });
-        if (exceptionDetails) throw new BoardError(`The page couldn't be read: ${clean(exceptionDetails.exception?.description ?? exceptionDetails.text, 300)}`);
-        return result.value;
+        const { result, exceptionDetails } = await ask('Runtime.evaluate', { expression: `(${page})(${JSON.stringify([ROLES, what, ...args])})`, awaitPromise: true, returnByValue: true });
+        if (exceptionDetails) throw new BoardError(`The page couldn't be read: ${says(exceptionDetails.exception?.description ?? exceptionDetails.text)}`);
+        return shown(result.value, safe);
       } catch (error) {
         if (!(error instanceof Lost) || n >= 20) throw error;
         await pause(100);
@@ -327,11 +406,13 @@ export async function openTab(browser, width = WIDE) {
   }
 
   /** Where to press, once it stands still and nothing lies over it. */
-  async function place(kind, text) {
+  async function place(step) {
+    const { verb: kind, what: text } = step;
     let before = '';
     return until(async () => {
       const found = await inside('find', kind, text);
-      if (!found || found.why) return found?.why ?? null;
+      if (!found) return null;
+      if (found.no) return WHY[found.no]?.(found, step) ?? null;
       const at = `${found.x} ${found.y}`;
       const moved = at !== before;
       before = at;
@@ -352,25 +433,28 @@ export async function openTab(browser, width = WIDE) {
     seen,
     /** What the server answered for the page itself, such as 404. */
     get status() { return status; },
+    /** The address where nothing answered, when that is why there is no page. Chrome then shows one of its own. */
+    get refused() { return refused; },
     async go(address) {
       const { errorText } = await ask('Page.navigate', { url: address }, OPEN);
-      if (away) throw new Refused(`It leads to ${clean(away.origin, 200)}, which isn't on this computer, so it wasn't opened.`);
+      if (away) throw new Refused(`It leads to ${says(away.origin)}, which isn't on this computer, so it wasn't opened.`);
       if (errorText && errorText !== 'net::ERR_ABORTED') throw new Refused(`${clean(address, 200)} couldn't be opened: ${clean(errorText, 100)}.`);
       await settled();
-      if (away) throw new Refused(`It leads to ${clean(away.origin, 200)}, which isn't on this computer, so it wasn't opened.`);
+      if (away) throw new Refused(`It leads to ${says(away.origin)}, which isn't on this computer, so it wasn't opened.`);
     },
     /** Does one step, as stepOf reads it. Gives what there is to say about it, or nothing. */
-    async step({ verb, what, value, key: pressed }) {
+    async step(one) {
+      const { verb, what, value, key: pressed } = one;
       let more = null;
       if (verb === 'wait') await tab.shows(what);
       else if (verb === 'press') await key(pressed);
       else {
-        const found = await place(verb, what);
-        if (found.count > 1) more = `there are ${found.count} called ${quote(what)}, and this was ${found.first ? 'the first' : 'the one in the form where something was typed'}`;
+        const found = await place(one);
+        if (found.count > 1) more = `there are ${found.count} called ${quote(what)}, and this was ${found.first ? `the first. For another one, give its CSS selector, such as ${verb === 'type' ? '"type form input = …"' : '"click form button"'}` : 'the one in the form where something was typed'}`;
         if (verb === 'click' || found.how === 'text') await press(found.x, found.y);
         if (verb === 'type') {
           const why = await inside('fill', what, value);
-          if (why) throw new Refused(why);
+          if (why) throw new Refused(WHY[why.no](why, one));
           if (found.how === 'text') {
             if (value) await ask('Input.insertText', { text: value });
             else await key(KEYS.Delete);
@@ -378,24 +462,30 @@ export async function openTab(browser, width = WIDE) {
         }
       }
       await settled(verb === 'wait' ? 5_000 : OPEN);
-      if (away) throw new Refused(`This leads to ${clean(away.origin, 200)}, which isn't on this computer, so it wasn't opened.`);
+      if (away) throw new Refused(`This leads to ${says(away.origin)}, which isn't on this computer, so it wasn't opened.`);
       return more;
     },
     /** Waits until these words can be seen on the page. */
     async shows(text) { await until(() => inside('shows', text), `${quote(text)} can't be seen on the page.`); },
     describe: () => inside('describe'),
-    /** A picture of the whole page at this width, as { png, height, cut, sideways }. */
+    /**
+     * A picture of the whole page at this width, as { png, height, cut, sideways, small }. `small` is how wide a phone
+     * lays out a page that doesn't ask for the phone's own width. It then shrinks it until it fits, and so does this.
+     */
     async picture(wide = width) {
       if (wide !== width) { width = wide; await size(wide); await settled(5_000); }
       await inside('through', TALL); // what only loads or appears once someone scrolls to it
       await settled(10_000);
       const { cssContentSize: all } = await ask('Page.getLayoutMetrics');
-      const sideways = all.width > wide + 1 ? Math.ceil(all.width) : null;
+      const full = all.width > wide + 1 ? Math.ceil(all.width) : null;
+      const small = full && (await inside('wider', wide)) ? full : null;
+      const sideways = small ? null : full;
+      const scale = small ? wide / small : 1;
       // A phone shows a page that is too wide smaller, and the part below it then counts too. So go by what is there.
-      const long = sideways ? await inside('bottom') : all.height;
-      const height = Math.max(SIZES[wide].height, Math.min(Math.ceil(long), TALL));
-      const { data } = await ask('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: wide, height, scale: 1 } });
-      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways };
+      const long = full ? await inside('bottom') : all.height;
+      const height = Math.max(Math.round(SIZES[wide].height / scale), Math.min(Math.ceil(long), TALL));
+      const { data } = await ask('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: small ?? wide, height, scale } });
+      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways, small };
     },
     async close() {
       deaf();
@@ -446,8 +536,8 @@ export const sayStep = ({ verb, what }) => (verb === 'type' ? `type ${quote(what
  * label, and only then by a CSS selector.
  */
 /* c8 ignore start */
-function page([what, ...args]) {
-  const CLICK = 'a[href],button,summary,label,select,textarea,input:not([type=hidden]),[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"]),[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=checkbox],[role=radio],[role=switch],[role=option],[role=treeitem]';
+function page([roles, what, ...args]) {
+  const CLICK = 'a[href],button,summary,label,select,textarea,input:not([type=hidden]),[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"]),' + roles.map((role) => `[role=${role}]`).join();
   const TYPE = 'input:not([type=hidden],[type=button],[type=submit],[type=reset],[type=image],[type=checkbox],[type=radio]),textarea,select,[contenteditable=""],[contenteditable=true]';
   const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
   const all = (root = document) => [...root.querySelectorAll('*')].flatMap((node) => (node.shadowRoot ? [node, ...all(node.shadowRoot)] : [node]));
@@ -489,7 +579,8 @@ function page([what, ...args]) {
   const over = (node, hit) => { for (let one = hit; one; one = one.parentNode ?? one.host) if (one === node) return false; return !(hit?.closest('label')?.control === node) && !(node.matches('label') && hit === node.control); };
   const text = () => [document.body, ...all().filter((node) => node.shadowRoot).flatMap((node) => [...node.shadowRoot.children])].map((node) => node?.innerText ?? '').filter(Boolean).join('\n');
   const how = (node) => (node.matches('select') ? 'select' : ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'].includes(node.type) ? 'set' : node.type === 'file' ? 'file' : 'text');
-  const say = (node) => `"${names(node)[0]?.slice(0, 60) ?? node.tagName.toLowerCase()}"`;
+  const MOST = 1_000; // it's cut shorter outside, once no key can be in it
+  const say = (node) => (names(node)[0] ?? node.tagName.toLowerCase()).slice(0, MOST);
 
   const does = {
     ready: () => document.readyState === 'complete',
@@ -513,6 +604,8 @@ function page([what, ...args]) {
         document.adoptedStyleSheets.push(sheet);
       }
     },
+    /** Whether the page was given more room than this. What only sticks out of it doesn't count here. */
+    wider: (than) => matchMedia(`(min-width: ${than + 2}px)`).matches,
     bottom: () => all().filter(visible).reduce((most, node) => Math.max(most, node.getBoundingClientRect().bottom + scrollY), 0),
     shows: (wanted) => flat(text()).toLowerCase().includes(flat(wanted).toLowerCase()),
     find(kind, wanted) {
@@ -521,15 +614,15 @@ function page([what, ...args]) {
       const form = document.activeElement?.closest('form');
       const node = hits.find((one) => form?.contains(one)) ?? hits[0];
       if (!node) return null;
-      if (node.matches(':disabled')) return { why: `${say(node)} is there, but it's turned off.` };
-      if (kind === 'type' && how(node) === 'file') return { why: `${say(node)} takes a file, which a step can't give it.` };
-      if (kind === 'type' && node.readOnly && how(node) === 'text') return { why: `${say(node)} can only be read.` };
+      if (node.matches(':disabled')) return { no: 'off', name: say(node) };
+      if (kind === 'type' && how(node) === 'file') return { no: 'file', name: say(node) };
+      if (kind === 'type' && node.readOnly && how(node) === 'text') return { no: 'read', name: say(node) };
       node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       const box = [...node.getClientRects()].find((one) => one.width > 0 && one.height > 0) ?? node.getBoundingClientRect();
       const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
       const hit = at(x, y);
-      if (!hit) return { why: `${say(node)} is there, but outside of what can be seen.` };
-      if (over(node, hit)) return { why: `${say(node)} is there, but something lies over it: ${hit.tagName.toLowerCase()}${hit.id ? `#${hit.id}` : ''}.` };
+      if (!hit) return { no: 'outside', name: say(node) };
+      if (over(node, hit)) return { no: 'covered', name: say(node), by: `${hit.tagName.toLowerCase()}${hit.id ? `#${hit.id}` : ''}`.slice(0, MOST) };
       return { x, y, count: hits.length, first: node === hits[0], how: how(node) };
     },
     /** Gives why it can't be filled in, or nothing. Text is typed from outside, like a person's, over what was there. */
@@ -537,18 +630,18 @@ function page([what, ...args]) {
       const form = document.activeElement?.closest('form');
       const hits = found('type', wanted);
       const node = hits.find((one) => form?.contains(one)) ?? hits[0];
-      if (!node) return `"${wanted}" was there a moment ago, and is gone.`;
+      if (!node) return { no: 'gone' };
       const kind = how(node);
       const changed = () => { for (const type of ['input', 'change']) node.dispatchEvent(new Event(type, { bubbles: true })); return null; };
       if (kind === 'select') {
         const option = [...node.options].find((one) => flat(one.label) === flat(value)) ?? [...node.options].find((one) => one.value === value) ?? [...node.options].find((one) => flat(one.label).toLowerCase() === flat(value).toLowerCase());
-        if (!option) return `${say(node)} has no choice called "${value.slice(0, 60)}". It has: ${[...node.options].slice(0, 12).map((one) => flat(one.label)).join(', ')}.`;
+        if (!option) return { no: 'choice', name: say(node), has: [...node.options].slice(0, 12).map((one) => flat(one.label).slice(0, MOST)) };
         option.selected = true;
         return changed();
       }
       if (kind === 'set') {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, value);
-        return node.value === value ? changed() : `${say(node)} doesn't take that. It's a field for a ${node.type}${{ date: ', as in 2027-01-31', time: ', as in 14:30', color: ', as in #2f6fed' }[node.type] ?? ''}.`;
+        return node.value === value ? changed() : { no: 'set', name: say(node), type: node.type };
       }
       node.focus();
       if (node.select) node.select();
@@ -556,15 +649,15 @@ function page([what, ...args]) {
       return null;
     },
     describe() {
-      const css = (node) => { const one = `${node.tagName.toLowerCase()}${node.id ? `#${CSS.escape(node.id)}` : [...node.classList].slice(0, 2).map((name) => `.${CSS.escape(name)}`).join('')}`; return document.querySelectorAll(one).length === 1 ? one : null; };
+      const css = (node) => { const one = `${node.tagName.toLowerCase()}${node.id ? `#${CSS.escape(node.id)}` : [...node.classList].slice(0, 2).map((name) => `.${CSS.escape(name)}`).join('')}`; return one.length <= 100 && document.querySelectorAll(one).length === 1 ? { css: one } : {}; };
       const kinds = { A: 'link', SUMMARY: 'opens and closes', SELECT: 'choice', LABEL: 'label' };
       const seen = new Set();
       const once = (one) => { const key = JSON.stringify(one); return !seen.has(key) && seen.add(key); };
       const nodes = all().filter((node) => visible(node));
-      const row = (node) => ({ name: (names(node)[0] ?? '').slice(0, 80), ...(names(node).length ? {} : { css: css(node) }), ...(node.matches(':disabled') ? { off: true } : {}) });
-      const types = nodes.filter(isField).map((node) => ({ ...row(node), kind: node.matches('select') ? `one of: ${[...node.options].slice(0, 8).map((one) => flat(one.label)).join(', ')}${node.options.length > 8 ? ', …' : ''}` : (node.type ?? 'text') })).filter(once);
-      const clicks = nodes.filter((node) => node.matches(CLICK) && !isField(node) && !(node.matches('label') && node.control) && !node.parentElement?.closest('a[href],button')).map((node) => ({ ...row(node), kind: node.matches('input') ? node.type : (node.getAttribute('role') ?? kinds[node.tagName] ?? 'button'), ...(node.matches('a[href]') ? { to: node.origin === location.origin ? node.pathname + node.search + node.hash : node.href } : {}) })).filter(once);
-      return { title: document.title, address: location.href, text: text().split('\n').map(flat).filter(Boolean).join('\n').slice(0, 20_000), types: types.slice(0, 200), clicks: clicks.slice(0, 200) };
+      const row = (node) => ({ ...(names(node).length ? { name: say(node) } : css(node)), ...(node.matches(':disabled') ? { off: true } : {}) });
+      const types = nodes.filter(isField).map((node) => ({ ...row(node), ...(node.matches('select') ? { kind: 'one of', choices: [...node.options].slice(0, 9).map((one) => flat(one.label).slice(0, MOST)) } : { kind: node.type ?? 'text' }) })).filter(once);
+      const clicks = nodes.filter((node) => node.matches(CLICK) && !isField(node) && !(node.matches('label') && node.control) && !node.parentElement?.closest('a[href],button')).map((node) => ({ ...row(node), kind: node.matches('input') ? node.type : (roles.find((role) => role === node.getAttribute('role')) ?? kinds[node.tagName] ?? 'button'), ...(node.matches('a[href]') ? { to: (node.origin === location.origin ? node.pathname + node.search + node.hash : node.href).slice(0, MOST) } : {}) })).filter(once);
+      return { title: document.title.slice(0, MOST), address: location.href.slice(0, MOST), text: text().split('\n').map(flat).filter(Boolean).join('\n').slice(0, 20_000), types: types.slice(0, 200), clicks: clicks.slice(0, 200) };
     },
   };
   return does[what](...args);

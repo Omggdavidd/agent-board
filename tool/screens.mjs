@@ -14,7 +14,7 @@ import { SCREENS as FILE, codeBefore, mainOf } from './crew.mjs';
 import { NARROW, STEPS, WIDE, isHere, openTab, safely, sayStep, startBrowser, stepOf } from './eyes.mjs';
 import { BoardError } from './git.mjs';
 import { bring } from './packages.mjs';
-import { byChange, difference, howMuch, isSame, keepPictures, newFolder, troublesOf } from './pictures.mjs';
+import { byChange, difference, howMuch, isSame, keepPictures, newFolder, troublesOf, widthOf } from './pictures.mjs';
 import { Refused, clean, isTaskId } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
 import { block, quote } from './text.mjs';
@@ -120,27 +120,38 @@ const answers = (address, ms) => new Promise((resolve) => {
   asked.end();
 });
 
+const nothingAt = (address) => `Nothing answers at ${address}. Start the app first, or put the command that does in ${FILE}, as "start".`;
+
 /** Starts the app in a folder, and gives its address once it answers. `keep` stops it again. */
-async function startApp({ start, url }, folder, keep, { env, safe }) {
+async function startApp({ start, url }, folder, keep, { env, safe, say }) {
   const own = /\{port\}/.test(url) ? await freePort() : Number(new URL(url).port || (url.startsWith('https:') ? 443 : 80));
   const address = url.replaceAll('{port}', own);
   if (start === undefined) {
     if (await answers(address, 10_000)) return address;
-    throw new Refused(`Nothing answers at ${address}. Start the app first, or put the command that does in ${FILE}, as "start".`);
+    throw new Refused(nothingAt(address));
   }
   // It could be this app from another folder, with other code in it, and nobody would notice.
   if (await answers(address, 3_000)) throw new Refused(`Something answers at ${address} already, and it may be another copy of this app. Write "url": "http://localhost:{port}" in ${FILE}, so each start gets a port of its own. To look at the one that runs: look ${address}/`);
-  const child = spawn(start.replaceAll('{port}', own), { cwd: folder, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, PORT: String(own), BROWSER: 'none' } }); // the last one keeps some from opening a window
+  const child = spawn(start.replaceAll('{port}', own), { cwd: folder, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...keep.mark(), PORT: String(own), BROWSER: 'none' } }); // the last one keeps some from opening a window
   keep.process(child);
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => { said = (said + part).slice(-20_000); });
   let ended = null;
   child.once('error', (error) => { ended = `couldn't start: ${error.message}`; });
   child.once('exit', (code, signal) => { ended = `ended with ${signal ?? `exit code ${code}`} before it answered at ${address}. It has to go on running`; });
-  const words = () => `${safe(said.trimEnd().split('\n').slice(-15).join('\n'), 3_000).replace(/^/gm, '    | ') || '    | (nothing)'}`;
+  // All of it is made safe first: the last lines alone could hold a key without the line that says it's one.
+  const words = () => clean(safe(said, 20_000).split('\n').slice(-15).join('\n') || '(nothing)', 3_000, true).replace(/^/gm, '    | ');
+  const other = start.includes('{port}') ? '' : `. Does it listen on another port? It gets ${own} in PORT. If it doesn't read that, write {port} in "start", such as "npx vite --port {port} --strictPort"`;
+  let soon = Date.now() + Math.min(10_000, READY / 2);
   for (const end = Date.now() + READY; !ended; ) {
-    if (await answers(address, 15_000)) { keep.look(); return address; }
-    if (Date.now() >= end) ended = `runs, and nothing answers at ${address} after ${Math.round(READY / 1000)} seconds`;
+    const there = await answers(address, 15_000);
+    keep.look(); // also while it starts: what starts a server can end before the server answers
+    if (there) return address;
+    if (Date.now() >= soon) {
+      soon = Infinity;
+      say(`Still waiting for the app to answer at ${address}, for ${Math.round(READY / 1000)} seconds at most …`);
+    }
+    if (Date.now() >= end) ended = `runs, and nothing answers at ${address} after ${Math.round(READY / 1000)} seconds${other}`;
     else await new Promise((resolve) => setTimeout(resolve, 200));
   }
   await new Promise((resolve) => setTimeout(resolve, 100)); // its last words may still be on their way
@@ -173,20 +184,25 @@ const onlyHere = () => {
   if (process.platform === 'win32') throw new BoardError("This opens a browser, and that only works on a Mac or Linux so far. On Windows, look at the app yourself and say what you saw.");
 };
 
+const KEY = '(lines are left out: they look like they hold a private key)';
+/** A whole private key, and one without its start or its end: there its other lines look like nothing. */
+const withoutKeys = (text) => text.replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY[^]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g, KEY).replace(/^[^]*-----END [A-Z ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/, KEY);
+
 /** What every command here needs: words made safe to show, and an environment without keys. */
 function prepare(wanted, { say, secrets }, starts = true) {
   onlyHere();
   const { env, held } = guarded(wanted);
   if (starts && held.length) say(`This runs the project's own start command, without these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
   /** What an app says can hold a key from a file it reads, and an agent keeps what it reads. */
-  const safe = (text, max = 2_000) => clean(text, max, true).split('\n').map((line) => { const what = findSecret(line, secrets); return what ? `(a line is left out: it looks like it holds ${what})` : line; }).join('\n');
-  return { env, safe };
+  // It's cut only at the end: half a key looks like none.
+  const safe = (text, max = 2_000) => clean(withoutKeys(clean(text, 100_000, true)).split('\n').map((line) => { const what = findSecret(line, secrets); return what ? `(a line is left out: it looks like it holds ${what})` : line; }).join('\n'), max, true);
+  return { env, safe, say };
 }
 const few = (list, max, more = (n) => `and ${n} more`) => [...list.slice(0, max), ...(list.length > max ? [more(list.length - max)] : [])];
 
 /** What went wrong in a page, a line for each kind. */
-function troubles(seen, safe) {
-  const list = (items) => few(items.map((one) => safe(one, 400).replaceAll('\n', ' ')), 10).map((one) => `\n    | ${one}`).join('');
+function troubles(seen) {
+  const list = (items) => few(items, 10).map((one) => `\n    | ${one}`).join('');
   const blocked = [...seen.blocked];
   return [
     seen.errors.length ? `Errors in its console:${list(seen.errors)}` : 'No errors in its console.',
@@ -201,17 +217,17 @@ export async function screens({ log }, { env: wanted = [] }, deps) {
   const { say, tell, tool } = deps;
   const file = fileIn(log.root);
   if (!file) return say(howTo(tool));
-  const { env, safe } = prepare(wanted, deps, file.start !== undefined);
+  const app = prepare(wanted, deps, file.start !== undefined);
   let dir = null;
   const lines = await safely(async (keep) => {
-    const address = await startApp(file, log.root, keep, { env, safe });
-    const browser = await startBrowser(log.config('agentboard.browser'), keep, file);
+    const address = await startApp(file, log.root, keep, app);
+    const browser = await startBrowser(log.config('agentboard.browser'), keep, { allow: file.allow, safe: app.safe });
     const out = [];
     for (const screen of file.screens) {
       const tab = await openTab(browser);
       const why = await visit(tab, address, screen);
       const more = [tab.seen.errors.length && `${tab.seen.errors.length} in its console`, tab.seen.failed.length && `${tab.seen.failed.length} failed requests`].filter(Boolean);
-      let line = `${why ? 'needs' : 'ok   '} ${screen.name}${why ? `: ${safe(why)}` : ''}${more.length ? ` (also look at its errors: ${more.join(', ')})` : ''}`;
+      let line = `${why ? 'needs' : 'ok   '} ${screen.name}${why ? `: ${clean(app.safe(why))}` : ''}${more.length ? ` (also look at its errors: ${more.join(', ')})` : ''}`;
       if (!why && screen.expect === undefined) line += '. It has no "expect", so this only says that it opened';
       if (why) {
         process.exitCode = 1;
@@ -243,34 +259,36 @@ export async function look({ log }, { where = '/' }, { do: more = [], env: wante
   if (!file && !whole) throw new Refused(`There is no ${FILE} here yet, so this can't know how to start the app. How to write it: ${tool} screens\nDoes the app run already? Then give its whole address: ${tool} look http://localhost:3000/`);
   const known = whole ? { path: `${whole.pathname}${whole.search}${whole.hash}`, steps: [] } : isPath(where) ? { path: where, steps: [] } : file.screens.find(({ name }) => name === where);
   if (!known) throw new Refused(`${FILE} has no screen called ${quote(where)}. It has: ${file.screens.map(({ name }) => name).join(', ')}. A path starts with a /.`);
-  const { env, safe } = prepare(wanted, deps, !whole && file.start !== undefined);
+  const app = prepare(wanted, deps, !whole && file.start !== undefined);
   const dir = newFolder(log);
   const lines = await safely(async (keep) => {
-    const address = whole ? whole.origin : await startApp(file, log.root, keep, { env, safe });
-    const browser = await startBrowser(log.config('agentboard.browser'), keep, { allow: file?.allow });
+    const address = whole ? whole.origin : await startApp(file, log.root, keep, app);
+    const browser = await startBrowser(log.config('agentboard.browser'), keep, { allow: file?.allow, safe: app.safe });
     const tab = await openTab(browser);
     const out = [];
     const why = await visit(tab, address, { ...known, steps: [...known.steps, ...steps] }, { did: (step, note) => out.push(`Did: ${sayStep(step)}${note ? ` (${note})` : ''}`) });
+    // What is there then is the browser's own page about it, and says nothing about the app.
+    if (tab.refused) throw new Refused([...out, whole || file.start === undefined ? nothingAt(tab.refused) : `Nothing answers at ${tab.refused} any more. The app may have stopped.`].join('\n'));
     if (why) {
       process.exitCode = 1;
-      out.push(`This went wrong: ${safe(why)}\nWhat follows is how the page stood then.`);
+      out.push(`This went wrong: ${clean(app.safe(why))}\nWhat follows is how the page stood then.`);
     }
     try {
       const page = await tab.describe();
       const name = known.name ?? (known.path.replace(/[?#].*$/s, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'home');
-      const called = (one) => `${one.name ? quote(safe(one.name, 80)) : `(no name${one.css ? `: ${one.css}` : ''})`} (${one.kind}${one.to ? `, ${safe(one.to, 100)}` : ''}${one.off ? ', turned off' : ''})`;
-      const text = safe(page.text, 100_000);
-      out.push(`${safe(page.address, 300)}, called ${quote(safe(page.title, 100))}, at ${WIDE} wide:\n${block(text.slice(0, 2_500)) || '    | (no words)'}${text.length > 2_500 ? '\n    (and more)' : ''}`);
-      out.push(`To click: ${few(page.clicks.map(called), 40).join(', ') || 'nothing'}`, `To type in: ${few(page.types.map(called), 40).join(', ') || 'nothing'}`, ...troubles(tab.seen, safe));
+      const called = (one) => `${one.name ?? `(no name${one.css ? `: ${one.css}` : ''})`} (${one.kind}${one.choices ? `: ${few(one.choices, 8, () => '…').join(', ')}` : ''}${one.to ? `, ${one.to}` : ''}${one.off ? ', turned off' : ''})`;
+      const { text } = page;
+      out.push(`${page.address}, called ${page.title}, at ${WIDE} wide:\n${block(text.slice(0, 2_500)) || '    | (no words)'}${text.length > 2_500 ? '\n    (and more)' : ''}`);
+      out.push(`To click: ${few(page.clicks.map(called), 40).join(', ') || 'nothing'}`, `To type in: ${few(page.types.map(called), 40).join(', ') || 'nothing'}`, ...troubles(tab.seen));
       for (const width of [WIDE, NARROW]) {
-        const { png, cut, sideways } = await tab.picture(width);
+        const { png, cut, ...wide } = await tab.picture(width);
         const at = path.join(dir, `${name}-${width}.png`);
         writeFileSync(at, png, { mode: 0o600 });
-        out.push(`Picture at ${width} wide: ${at}${sideways ? `\n  The page is ${sideways} wide there, so it scrolls sideways.` : ''}${cut ? '\n  Only the top of this long page is in it.' : ''}`);
+        out.push(`Picture at ${width} wide: ${at}${widthOf(wide) ? `\n  ${widthOf(wide)}.` : ''}${cut ? '\n  Only the top of this long page is in it.' : ''}`);
       }
     } catch (error) {
       if (!(error instanceof BoardError) || !why) throw error; // or what went wrong first would be lost
-      out.push(safe(error.message));
+      out.push(clean(app.safe(error.message)));
     }
     return out;
   });
@@ -304,7 +322,7 @@ export async function shots(ctx, { task: id, env: wanted = [] }, deps) {
   const base = commitAt(codeBefore(log, mainOf(log), commit).base ?? `${commit}^1`);
   let own = null;
   try { own = base && fileAt(base); } catch { /* it was broken then: the one there is now has to do */ }
-  const { env, safe } = prepare(wanted, deps);
+  const app = prepare(wanted, deps);
   const dir = newFolder(log);
 
   /** All pictures of one commit, in a clean copy with its own server and its own browser. */
@@ -316,8 +334,8 @@ export async function shots(ctx, { task: id, env: wanted = [] }, deps) {
       await safely(async (keep) => {
         keep.dir(path.dirname(folder));
         for (const root of new Set([log.root, log.git(['worktree', 'list', '--porcelain'], { allow: true }).out.split('\n')[0].replace(/^worktree /, '')])) if (await bring(log, root, folder)) break;
-        const address = await startApp({ start, url }, folder, keep, { env, safe });
-        const browser = await startBrowser(log.config('agentboard.browser'), keep, { allow });
+        const address = await startApp({ start, url }, folder, keep, app);
+        const browser = await startBrowser(log.config('agentboard.browser'), keep, { allow, safe: app.safe });
         for (const screen of file.screens) for (const width of [WIDE, NARROW]) {
           const tab = await openTab(browser, width);
           const why = await visit(tab, address, screen);
@@ -347,8 +365,8 @@ export async function shots(ctx, { task: id, env: wanted = [] }, deps) {
   const rows = file.screens.flatMap(({ name }) => [WIDE, NARROW].map((width) => {
     const [a, b] = [before.get(`${name} ${width}`), after.get(`${name} ${width}`)];
     const fresh = a ? b.errors.filter((one) => !a.errors.includes(one)) : b.errors;
-    const why = [b.why && `After: ${safe(b.why, 600)}`, a?.why && `Before: ${safe(a.why, 600)}`, fresh.length && `${a ? 'New in' : 'In'} its console: ${few(fresh.map((one) => safe(one, 200)), 3).join('; ')}`].filter(Boolean).join(' ');
-    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.sideways && a?.sideways ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
+    const why = [b.why && `After: ${clean(app.safe(b.why), 600)}`, a?.why && `Before: ${clean(app.safe(a.why), 600)}`, fresh.length && `${a ? 'New in' : 'In'} its console: ${few(fresh.map((one) => quote(one, 200)), 3).join('; ')}`].filter(Boolean).join(' ');
+    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.small ? { small: b.small } : {}), ...((b.sideways && a?.sideways) || (b.small && a?.small) ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
   })).sort(byChange);
   const title = id === undefined ? `Pictures of ${commit.slice(0, 10)}` : id;
   const kept = keepPictures(dir, { title, commit, before: base?.slice(0, 10) ?? 'nothing', after: commit.slice(0, 10), rows, notes: notBefore ? [notBefore] : [] });

@@ -134,13 +134,14 @@ const fact = (label, text, tone = '') => (label ? el('p', label.endsWith(':') ? 
 
 /** What `shots` took of this result, on this computer: what changed, before and after. A click opens one in full. */
 function pictures({ at, rows }) {
-  const same = rows.filter((one) => one.changed === 0 && !one.why && (!one.sideways || one.asBefore));
+  const same = rows.filter((one) => one.changed === 0 && !one.why && (!(one.sideways || one.small) || one.asBefore));
   const box = el('div', 'pictures', el('p', 'by', el('b', '', 'Pictures'), el('span', '', 'on this computer only'), ago(at)));
   for (const one of rows.filter((row) => !same.includes(row))) {
     const much = one.changed === null ? '' : one.changed < 0.001 ? ', hardly changed' : `, ${(one.changed * 100).toFixed(1)}% changed`;
     box.append(el('p', 'text', `${one.name} at ${one.width} wide${much}`));
     if (one.why) box.append(el('p', 'text warn', one.why));
-    if (one.sideways) box.append(el('p', 'text warn', `${one.sideways} wide, so it scrolls sideways${one.asBefore ? ', as before' : ''}`));
+    if (one.small) box.append(el('p', 'text warn', `It has no <meta name="viewport" content="width=device-width"> in its head, so a phone shows it ${one.small} wide, very small${one.asBefore ? ', as before' : ''}`));
+    else if (one.sideways) box.append(el('p', 'text warn', `${one.sideways} wide, so it scrolls sideways${one.asBefore ? ', as before' : ''}`));
     for (const [label, file] of [['Before', one.before], ['After', one.after]]) {
       if (!file) { box.append(el('p', 'soft', `${label}: no picture`)); continue; }
       const image = el('img', '');

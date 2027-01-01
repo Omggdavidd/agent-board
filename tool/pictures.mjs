@@ -43,7 +43,7 @@ export function picturesOf(log) {
       const { commit, rows } = JSON.parse(readFileSync(path.join(home(log), name, 'shots.json'), 'utf8'));
       if (!/^[0-9a-f]{40,64}$/.test(commit)) continue;
       const file = (one) => (typeof one === 'string' && PICTURE.test(one) ? `shots/${name}/${one}` : null);
-      found.set(commit, { at: Number(FOLDER.exec(name)[1]), rows: rows.slice(0, 60).map((one) => ({ name: clean(one.name, 60), width: Number(one.width) || 0, changed: Number.isFinite(one.changed) ? one.changed : null, before: file(one.before), after: file(one.after), why: one.why ? clean(one.why, 300) : null, sideways: Number(one.sideways) || null, ...(one.asBefore === true ? { asBefore: true } : {}) })) });
+      found.set(commit, { at: Number(FOLDER.exec(name)[1]), rows: rows.slice(0, 60).map((one) => ({ name: clean(one.name, 60), width: Number(one.width) || 0, changed: Number.isFinite(one.changed) ? one.changed : null, before: file(one.before), after: file(one.after), why: one.why ? clean(one.why, 300) : null, sideways: Number(one.sideways) || null, ...(Number(one.small) ? { small: Number(one.small) } : {}), ...(one.asBefore === true ? { asBefore: true } : {}) })) });
     } catch { /* looks that weren't compared have no such file, and one that is broken shows nothing */ }
   }
   return found;
@@ -122,10 +122,13 @@ export function difference(before, after) {
 /** How much changed, in words. */
 export const howMuch = (changed) => (changed === null ? 'only one picture' : changed === 0 ? 'looks the same' : changed < 0.001 ? 'less than 0.1% changed' : `${(changed * 100).toFixed(1)}% changed`);
 
-/** What someone should know about one picture besides that. */
-export const troublesOf = (one) => [one.why, one.sideways && `The page is ${one.sideways} wide there, so it scrolls sideways${one.asBefore ? ', as it did before' : ''}`, one.cut && 'Only the top of this long page is in the picture'].filter(Boolean);
+/** What is wrong with how wide a page is, or null. */
+export const widthOf = ({ sideways, small }) => (small ? `It has no <meta name="viewport" content="width=device-width"> in its head, so a phone shows it as a page ${small} wide, very small` : sideways ? `The page is ${sideways} wide there, so it scrolls sideways` : null);
 
-const wrong = (one) => !!one.why || (!!one.sideways && !one.asBefore);
+/** What someone should know about one picture besides that. */
+export const troublesOf = (one) => [one.why, widthOf(one) && `${widthOf(one)}${one.asBefore ? ', as it did before' : ''}`, one.cut && 'Only the top of this long page is in the picture'].filter(Boolean);
+
+const wrong = (one) => !!one.why || (!!widthOf(one) && !one.asBefore);
 /** Whether there is nothing to look at: no change, and no trouble that wasn't there before. */
 export const isSame = (one) => one.changed === 0 && !wrong(one);
 /** First what has a problem or is new, then what changed the most. */

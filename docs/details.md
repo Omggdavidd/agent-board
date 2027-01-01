@@ -84,10 +84,10 @@ Put a `screens.json` in the top folder of your repository, or ask your agent to.
 }
 ```
 
-`start` gets a free port in `PORT`. Does your app not read that? Then write `{port}` in the command: `npx vite --port {port} --strictPort`. `expect` is words that can be seen when all went well; without it, a broken page can pass for a good one. The steps are `click`, `type`, `press` and `wait for`. They find a thing by the words or label someone sees, and by a CSS selector only when nothing is called that.
+`start` gets a free port in `PORT`. Does your app not read that? Then write `{port}` in the command: `npx vite --port {port} --strictPort`. `expect` is words that can be seen when all went well; without it, a broken page can pass for a good one. The steps are `click`, `type`, `press` and `wait for`. They find a thing by the words or label someone sees, and by a CSS selector only when nothing is called that. When two things have one name, the first is taken, and `look` says so: `click form button` then gets the one in the form.
 
 - **`screens`** opens each one and says what doesn't work.
-- **`look /login --do "click Sign in"`** opens one place. It says what the page says, what can be clicked or typed in, the errors in its console and the requests that failed, and keeps a picture at 1280 and at 390 wide. Does the app run already? `look http://localhost:3000/` needs no `screens.json`.
+- **`look /login --do "click Sign in"`** opens one place. It says what the page says, what can be clicked or typed in, the errors in its console and the requests that failed, and keeps a picture at 1280 and at 390 wide. A page without `<meta name="viewport" content="width=device-width">` is laid out 980 wide on a phone and shrunk, so the picture shows that, and `look` names the missing line. Does the app run already? `look http://localhost:3000/` needs no `screens.json`.
 - **`shots --task web/orders`** takes every screen at both widths, of that task's result and of the code before it, each in a clean copy with a server of its own. It makes one page with the pictures next to each other, what changed first. Without `--task` it goes by your last commit. The task on `page` shows them too.
 
 Once `screens.json` is on the main branch, a crew tells whoever builds or checks something people see to take these pictures, look at both widths and say what they saw.
@@ -95,6 +95,10 @@ Once `screens.json` is on the main branch, a crew tells whoever builds or checks
 **Where the pictures go.** Into `.git/agent-board/shots/` on this computer, for a week. They never go on the board. An agent that opens one does send it to the company behind its model, as with any file it reads. So use made-up data in the app.
 
 **What it can reach.** It only opens addresses on this computer: `localhost`, names that end in `.localhost`, `127.0.0.1` and `[::1]`. A page can't load anything from elsewhere either, or send anything there. Does yours need a font from another computer? `"allow": ["fonts.gstatic.com"]` lets pages load from that one, and nothing opens it as a page. That is for the browser. The app itself is code from your repository, run with your rights: like `check`, it gets no keys from your environment unless you name them with `--env`, and it can still read your files and use the network.
+
+**What comes back from a page** is someone else's text. It's in quotes or behind a `|`, without control characters, and a line that looks like it holds a key is left out, as is a whole private key. That goes by patterns, so it can miss one.
+
+**What it stops.** Everything it started, and nothing else. The app gets a mark in its environment, so a server that goes on after its start command ended is known by that. Only one that was started without this environment, in the last moment before the command ended, can be missed.
 
 **What it can't do:**
 
