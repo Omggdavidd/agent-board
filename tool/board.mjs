@@ -16,7 +16,7 @@ import { doubts, issueTasks, online, place, pushers, shareable, withLogins } fro
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, same, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
@@ -26,6 +26,7 @@ import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
+import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
 import { KNOWN, short, whoami } from './who.mjs';
@@ -45,6 +46,10 @@ Working on something
   done <task> "what changed" --run "npm test"
                                     runs your test in this folder and keeps the result as proof; may be repeated
                                     with no test to run: --proof "what you did and saw"
+       --proves "node --test test/limits.test.mjs"
+                                    in place of --run when you fixed a bug: runs it in clean copies, on the code before
+                                    with your new tests over it, where it has to fail, and on your commit, where it has
+                                    to pass. May be repeated
                                     --built-on <names> says which findings or tasks it uses. --tried and --next say
                                     what failed on the way and what is left
                                     commit tracked changes first; untracked files only get a warning
@@ -67,6 +72,8 @@ Checking someone else's work: show <task> gives the exact lines to use
                                     adds this worker's local runs; no run is allowed and shown as such
                                     a failed last run needs reject, or another check that passes
   reject <task> "what is wrong" --result <id>
+                                    an agent needs a check --run of its own on this result that failed, also on work
+                                    that is done already. For what no command can show: --cant-run "why not"
 
 Looking
   clash [--known] [--all]           which active branches yours would conflict with; --all looks at every pair of
@@ -169,11 +176,11 @@ const COMMANDS = {
   note: { args: ['task', 'text?'], options: { used: text, tried: text, next: text, where: text, form: text }, run: simple('note', { where: true }) },
   stuck: { args: ['task', 'text'], run: simple('stuck') },
   release: { args: ['task'], options: { used: text, tried: text, next: text, after: text, where: text, form: text }, run: simple('release', { where: true }) },
-  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
+  done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proves: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
   form: { args: ['task'], run: form },
   check: { args: ['task'], options: { run: { type: 'string', multiple: true }, env: { type: 'string', multiple: true }, here: flag }, run: check },
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
-  reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
+  reject: { args: ['task', 'why'], options: { result: text, 'cant-run': text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
   plan: { args: ['file?'], options: { yes: flag, issues: text, apart: flag }, run: planWork },
   add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
@@ -338,7 +345,8 @@ function here(log) {
 
 function simple(type, { where = false } = {}) {
   return (ctx, args, options) => {
-    const { result, form: page, after, ...rest } = options;
+    const { result, form: page, after, 'cant-run': cantRun, ...rest } = options;
+    if (cantRun !== undefined) args.why = notRun(cantRun, args.why);
     if (result !== undefined && !/^[0-9a-f]{7,64}$/.test(result)) throw new Refused(`--result takes the id that this gives: show ${args.task}`);
     const said = { ...args, ...rest };
     const entry = { type, ...(page === undefined ? {} : filled(page, { given: said, keep: type === 'release' ? ['tried', 'next'] : [] })), ...said, ...(result ? { of: result } : {}), ...(after === undefined ? {} : { after: named(after, 'after') }), task: task(args.task) };
@@ -363,6 +371,10 @@ function simple(type, { where = false } = {}) {
         // Check the result on each try, since another writer may have taken it back meanwhile.
         if (type === 'confirm' && found?.state === 'to-check' && result && work?.id.startsWith(result) && work.commit && !commitAt(ctx.log, work.commit)) {
           throw new Refused(`This clone does not have commit ${work.commit}. Get it with git fetch ${ctx.log.remote}, then check it and try again. If it was not pushed, ask its author to push it first.`);
+        }
+        if (type === 'reject' && cantRun === undefined) {
+          decide(board, { ...entry, used: undefined, who: ctx.me }, ctx.log.now()); // what the rules refuse goes first
+          mustShow(found, ctx.me, entry.ran, TOOL);
         }
       });
       local?.clear();
@@ -471,9 +483,19 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
   runnable(ctx, commands);
   if (inPlace && !commands.length) throw new Refused('--here goes with --run "<your own command>".');
   const look = (board) => {
-    const result = board.tasks.get(id)?.result;
-    decide(board, { type: 'check', task: id, of: result?.id, who: ctx.me }, ctx.log.now());
-    return { board, work: result };
+    const found = board.tasks.get(id);
+    const result = found?.result;
+    try {
+      decide(board, { type: 'check', task: id, of: result?.id, who: ctx.me }, ctx.log.now());
+      return { board, work: result };
+    } catch (error) {
+      // Who may still send it back, such as when it is done, can run what shows why. Their own unchecked work they take back.
+      const own = found?.state === 'to-check' && same(result.who, ctx.me);
+      if (!(error instanceof Refused) || !commands.length || !result || own) throw error;
+      try { decide(board, { type: 'reject', task: id, of: result.id, why: 'to come', who: ctx.me }, ctx.log.now()); } catch { throw error; }
+      fits(ctx, { type: 'check', task: id });
+      return { board, work: result, onlyShows: true };
+    }
   };
   let seen;
   try {
@@ -482,7 +504,7 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
   } catch (error) {
     if (!(error instanceof Refused)) throw error; // what this clone knows can be old, so ask before saying no
   }
-  const { board, work } = seen ?? look(current(ctx));
+  const { board, work, onlyShows } = seen ?? look(current(ctx));
   if (work.commit && !commitAt(ctx.log, work.commit)) throw new Refused(`This clone does not have commit ${work.commit}. Get it with git fetch ${ctx.log.remote}, then try check again. If it was not pushed, ask its author to push it first.`);
   if (!work.commit && commands.length) throw new Refused('This result names no commit, so there is no clean copy to run in. Use check without --run to review it.');
   if (inPlace && !exactly(ctx.log, work.commit)) throw new Refused(`--here needs this folder to be at the result's commit, with no changes in tracked files. Get there with: git switch --detach ${work.commit.slice(0, 10)}. Or leave --here out, for a clean copy.`);
@@ -490,10 +512,10 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
   const local = localCheck(ctx.log, ctx.me, work);
   try {
     if (local.saved.ran.length + commands.length > LIMITS.runs) throw new Refused(`A check can keep at most ${LIMITS.runs} runs. Reject this result if it needs more work.`);
-    const { before, board: written } = put(ctx, { type: 'check', task: id, of: work.id });
+    const { before, board: written } = onlyShows ? { before: board, board } : put(ctx, { type: 'check', task: id, of: work.id });
     const others = view(before.tasks.get(id), ctx.log.now(), before.config).checking.filter((one) => label(one.who).toLowerCase() !== label(ctx.me).toLowerCase());
     if (others.length) say(`Already being checked by ${others.map((one) => JSON.stringify(shown(one.who))).join(', ')}. This is a notice, not a lock; you may go on.`);
-    say(`${id} is being checked by ${JSON.stringify(shown(ctx.me))}.`);
+    say(onlyShows ? `You can't confirm ${id} now, so nothing is on the board yet. A run that fails lets you send it back.` : `${id} is being checked by ${JSON.stringify(shown(ctx.me))}.`);
     tell(ctx, show(written, written.tasks.get(id), ctx.log.now()));
     if (!work.commit) return say('There is no clean copy: this result names no commit.');
     sinceSentBack(ctx, written, id, work.commit);
@@ -605,12 +627,14 @@ async function done(ctx, args, options) {
   const built = options['built-on'] === undefined ? undefined : named(options['built-on'], 'built-on');
   const entry = { type: 'done', task: task(args.task), text: args.text, proof: options.proof, tried: options.tried, next: options.next, used: options.used, ...(built?.length ? { built } : {}), where, ...(commit ? { commit, pushed } : {}) };
   const commands = options.run ?? [];
-  if (commands.length) {
-    if (explicit) throw new Refused('--run tests the commit this folder is at, so leave out --where.');
-    runnable(ctx, commands);
+  const proves = options.proves ?? [];
+  if (commands.length || proves.length) {
+    if (commands.length && explicit) throw new Refused('--run tests the commit this folder is at, so leave out --where.');
+    if (!commit) throw new Refused('--proves needs a commit to try, and this work names none. Say what you did and saw with --proof.');
+    runnable(ctx, [...commands, ...proves]);
     // Anything that would be refused is better heard before a long test than after it.
     fits(ctx, entry);
-    const hidden = hiddenFrom(ctx.log);
+    const hidden = commands.length ? hiddenFrom(ctx.log) : null;
     if (hidden) throw new Refused(`Git was told to ignore changes to ${JSON.stringify(clean(hidden, 100))} here, so a run in this folder can't stand for the commit. Undo that with git update-index --no-assume-unchanged <file>, then git update-index --no-skip-worktree <file>. Or leave out --run and give --proof.`);
     checkFiles();
     const known = recent(ctx) ?? current(ctx);
@@ -621,7 +645,8 @@ async function done(ctx, args, options) {
       decide(current(ctx), { ...entry, ran: [], proof: 'to come', who: ctx.me }, ctx.log.now());
     }
     entry.ran = [];
-    if (!(await runAll({ ran: entry.ran, folder: ctx.log.root, commands, say, quiet: quiet(ctx), all: false, untracked, still: () => exactly(ctx.log, commit) }))) return say(`${args.task} is still yours. Nothing was written.`);
+    if (commands.length && !(await runAll({ ran: entry.ran, folder: ctx.log.root, commands, say, quiet: quiet(ctx), all: false, untracked, still: () => exactly(ctx.log, commit) }))) return say(`${args.task} is still yours. Nothing was written.`);
+    if (proves.length) entry.ran.push(...await prove(ctx.log, ctx.me, args.task, commit, proves, { say }));
     if (!clean(entry.proof)) entry.proof = proofOf(entry.ran);
   }
   const clash = lookForClashes(ctx.log, { commit, where: explicit ? options.where : undefined });

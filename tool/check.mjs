@@ -87,7 +87,8 @@ export function localCheck(log, me, result) {
       if (saved.ran.length) save();
       else rmSync(file, { force: true });
     },
-    copy() {
+    /** Of this result's commit, or of the one it names in `at`, with these files as the result has them. */
+    copy({ at = result.commit, over = [] } = {}) {
       removeCopy(saved.copy);
       const dir = mkdtempSync(path.join(realpathSync(tmpdir()), 'agent-board-check-'));
       const token = randomBytes(24).toString('hex');
@@ -98,12 +99,14 @@ export function localCheck(log, me, result) {
       try { save(); } catch (error) { removeCopy(saved.copy); throw error; }
       const folder = path.join(dir, 'work');
       const source = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
-      const git = (args) => {
-        const out = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', env: gitEnv() });
+      const git = (args, input) => {
+        const out = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], { encoding: 'utf8', input, env: gitEnv() });
         if (out.error || out.status !== 0) throw new BoardError(`The clean copy could not be made: ${out.error?.message ?? out.stderr.trim()}`);
       };
       git(['clone', '--shared', '--no-checkout', '--quiet', '--template=', '--', source, folder]);
-      git(['-C', folder, 'checkout', '--quiet', '--detach', result.commit]);
+      git(['-C', folder, 'checkout', '--quiet', '--detach', at]);
+      // One that the result took away goes here too.
+      if (over.length) git(['--literal-pathspecs', '-C', folder, 'restore', `--source=${result.commit}`, '--staged', '--worktree', '--pathspec-from-file=-', '--pathspec-file-nul'], over.join('\0'));
       git(['-C', folder, 'remote', 'remove', 'origin']); // it was this clone: a push from a test must not reach it
       return folder;
     },
@@ -130,19 +133,20 @@ export function sweepRuns(dir) {
   } catch { /* none kept, or another process is clearing them */ }
 }
 
-/** An agent pays for each line it reads, and a test can print thousands. The whole of it stays in a file; this is the end. */
-function output(dir) {
+/** An agent pays for each line it reads, and a test can print thousands. The whole of it stays in `file`; `end` gives the last of it. */
+export function output(dir) {
   try {
     mkdirSync(dir, { recursive: true });
     sweepRuns(dir);
     const file = path.join(dir, `${Date.now()}-${process.pid}-${randomBytes(3).toString('hex')}.txt`);
     const to = openSync(file, 'wx', 0o600);
     return {
+      file,
       stdio: ['ignore', to, to],
-      end(passed) {
+      end(passed, most = passed ? PASSED : FAILED) {
         closeSync(to);
         const all = readFileSync(file, 'utf8').trimEnd().split('\n');
-        const end = all.slice(passed ? -PASSED : -FAILED);
+        const end = all.slice(-most);
         // The end of a long line says more than its start: an error usually comes last.
         const last = end.map((line) => (line.length > WIDE ? `${line.slice(0, WIDE / 2)} … ${line.slice(-WIDE / 2)}` : line));
         const cut = last.length < all.length ? `the last ${last.length} of ${all.length} lines` : end.some((line) => line.length > WIDE) ? 'long lines are cut' : '';
@@ -159,6 +163,22 @@ const PASSED = 6;
 const FAILED = 60;
 const WIDE = 300;
 
+/** Runs one command, and gives how it ended: { code, signal }. What stops the board stops it too. */
+export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say }) => new Promise((resolve) => {
+  const child = spawn(command, { cwd: folder, shell: true, stdio, env });
+  const stop = (signal) => child.kill(signal);
+  const interrupt = () => stop('SIGINT');
+  const terminate = () => stop('SIGTERM');
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', terminate);
+  child.once('error', (error) => say(`Could not start: ${error.message}`));
+  child.once('close', (code, signal) => {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+    resolve({ code, signal });
+  });
+});
+
 /**
  * Runs what this worker typed, in order, and adds each to `ran`; true when all passed. `still` says whether the folder
  * holds what is being tested: in someone's own folder another agent can change it halfway, and then the run says nothing
@@ -174,20 +194,7 @@ export async function runAll({ env = runEnv(), ran, folder, commands, say, save 
     save();
     say(`Running your command: ${JSON.stringify(command)}`);
     const words = quiet && output(quiet);
-    const ended = await new Promise((resolve) => {
-      const child = spawn(command, { cwd: folder, shell: true, stdio: words?.stdio ?? 'inherit', env });
-      const stop = (signal) => child.kill(signal);
-      const interrupt = () => stop('SIGINT');
-      const terminate = () => stop('SIGTERM');
-      process.on('SIGINT', interrupt);
-      process.on('SIGTERM', terminate);
-      child.once('error', (error) => say(`Could not start: ${error.message}`));
-      child.once('close', (code, signal) => {
-        process.off('SIGINT', interrupt);
-        process.off('SIGTERM', terminate);
-        resolve({ code, signal });
-      });
-    });
+    const ended = await ends(command, { folder, stdio: words?.stdio, env, say });
     // A failure to start has an OS error number, not a command's exit code.
     const moved = still && !still();
     run.code = !moved && Number.isInteger(ended.code) && ended.code >= 0 ? ended.code : null;

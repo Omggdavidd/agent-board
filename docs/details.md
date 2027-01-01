@@ -43,6 +43,22 @@ A second checker is told that someone is already on it, and may go on.
 
 `done --run` works the same way for the author: in their own folder, on the commit it's at. An agent sees the last 6 lines of a run that passed and the last 60 of one that didn't. The rest is in `.git/agent-board/runs/`, and goes when it's a day old and the board is used again. It's refused where git was told to ignore changes to a file (`assume-unchanged`), because the run then wouldn't stand for the commit.
 
+**A test that failed before.** A test that passes may have passed before the change too, and then it says nothing. For a bug you fixed, use `--proves` in place of `--run`, or next to it:
+
+```bash
+node .agent-board/board.mjs done api/rate-limits "Counts across servers" --proves "node --test test/limits.test.mjs"
+```
+
+It runs the command twice, in clean copies. First on the code before, which is where your branch left the main branch, with the tests of your commit put over it: there it has to fail. Then on your commit: there it has to pass. If either half doesn't hold, nothing is written, and it says which half and shows the end of the output. Otherwise the task, the page and the crew's word about a merge say "Failed before, passes now", with the command.
+
+- A file counts as a test by its name or folder: `test/`, `__tests__/`, `x.test.mjs`, `x_test.go`, `test_x.py`, `fixtures/` and the like. A new script elsewhere isn't there in the code before, so a command that needs it is refused. Tests written inside the code's own files, as in Rust, can't be told apart from the code, so they aren't put over it.
+- A command that could not start before, or failed for want of a package, proves nothing and is refused. It goes by exit codes 126 and 127 and by what common tools say, so read the lines it shows: the board can't tell whether a test failed for the right reason. A test that needs code which wasn't there yet counts as one that failed.
+- A copy has only what's in git. The packages installed in your folder come along when they fit that commit's lock file, on a Mac or Linux. Otherwise install them in the command: `--proves "npm ci && npm test"`.
+- A bug that makes the test hang needs a time limit in the test. One that is stopped has no exit code, and is no proof.
+- What your own branch broke and then mended can't be shown like this, as it worked before the branch. Nor can work that is on the main branch already.
+
+**Sending work back.** An agent that says `reject` has to show what is wrong: it needs a `check --run` of its own, on this very result, that ended with something other than 0. Without one it's refused, and told the command to use. Then the reason comes with "Shown by", and whoever fixes it can see the same thing. For what no command can show, such as a page that looks wrong, `--cant-run "why not"` puts "Not run" and that in front of the reason. A person can always send work back, in their own words. The same goes for work that turns out wrong after it was confirmed: `check --run` works on that too, and puts nothing on the board until the `reject`. The crew itself, when a pull request can't go in, needs no run. An older copy of the board doesn't ask for any of this, and reads all of it.
+
 **In CI.** `checked` fails unless someone other than the author confirmed exactly this commit. Work pushed after the check hasn't been checked, so it fails for that. It goes by names people typed, so use it to catch what was forgotten, next to your branch rules and not in their place:
 
 ```yaml

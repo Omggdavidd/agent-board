@@ -594,14 +594,14 @@ function entry({ pick, chance }, board, at) {
   const given = {
     add: { title: 'new title', text: pick([undefined, 'about it']), doneWhen: pick([undefined, 7, 'it runs']), after: list(), size: pick([undefined, 'big', 'huge', 7]) }, claim: { ...(chance(0.3) ? { take: true } : {}), ...(chance(0.3) ? { anyway: true } : {}) }, note: { text: 'n', ...(chance(0.5) ? { tried: 't' } : {}) }, stuck: { text: 's' }, say: { text: 'hi' },
     release: { tried: chance(0.9) ? 't' : '', next: 'n' }, check: { of }, confirm: { of, checked: 'c', ran: chance(0.5) ? [{ command: 'x', code: pick([0, 0, 1]) }] : [] }, reject: { of, why: 'w' },
-    done: { text: 'd', proof: chance(0.9) ? 'p' : '', built: list(), tried: pick([undefined, 't']), next: pick([undefined, 7, 'n']) },
+    done: { text: 'd', proof: chance(0.9) ? 'p' : '', built: list(), tried: pick([undefined, 't']), next: pick([undefined, 7, 'n']), ran: pick([undefined, [{ command: 'x', code: 0, before: pick([1, 255, 0, 'x']) }]]) },
     finding: { name: pick(FOUND), text: chance(0.95) ? 'cookie session' : '', state: pick(['dead', 'untested', 'checked', 'checked', 'odd']), from: list(), leads: list(), kind: pick(['schema', 'X', undefined, null, 5]) },
   }[type];
   const mine = ['note', 'stuck', 'release', 'done'].includes(type);
   return { ...base, type, who: mine ? by : who, ...(type === 'finding' ? (chance(0.5) ? { task } : {}) : { task }), ...given, ...extra };
 }
 
-const NEW = ['merge', 'doneWhen', 'after', 'lacks', 'about', 'waits', 'kind', 'from', 'leads', 'built', 'author', 'caught', 'size', 'began', 'also'];
+const NEW = ['merge', 'doneWhen', 'after', 'lacks', 'about', 'waits', 'kind', 'from', 'leads', 'built', 'author', 'caught', 'size', 'began', 'also', 'before'];
 /** Everything about a board that an older copy knows too. */
 const old = (value) => JSON.stringify({ tasks: [...value.tasks], findings: [...value.findings].map(([name, f]) => [name, { ...f, firstAt: undefined }]), areas: [...value.areas], config: value.config, last: value.last, newer: value.newer, events: value.events.filter((event) => !event.late) }, (key, v) => (NEW.includes(key) ? undefined : v));
 

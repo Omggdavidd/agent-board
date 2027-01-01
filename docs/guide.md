@@ -96,7 +96,7 @@ Run ended with exit code 1.
 $ node .agent-board/board.mjs reject api/rate-limits "Two servers each allow 100, so a user gets 200" --result ab0b53c303
 ```
 
-The task is open again, with that reason on it, and whoever takes it next sees it first. If the check passes, `confirm` closes it. You can do either yourself, in your own terminal.
+The task is open again, with that reason on it, and whoever takes it next sees it first. If the check passes, `confirm` closes it. You can do either yourself, in your own terminal. An agent can only reject after a run of its own that failed, as here, or has to say why no command can show it.
 
 Afterwards the board shows both sides: who did it, who checked it, and what each of them ran.
 

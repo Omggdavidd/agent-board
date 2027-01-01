@@ -18,11 +18,14 @@ const MOST = 5; // in our test one agent got seven, and broke something while it
 const ROOM = 60_000; // characters of file names
 
 const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|go|rs|java|kts?|cs|fsx?|c|cc|cpp|cxx|h|hh|hpp|m|mm|swift|php|scala|clj[cs]?|exs?|erl|hs|ml|lua|dart|zig|nim|jl|r|sh|sql|css|scss|less|html?)$/i;
-const ASIDE = /(?:^|\/)(?:node_modules|vendor|dist|third[_-]?party|fixtures?|__snapshots__|(?:[\w-]+[-_.])?(?:tests?|specs?|e2e|examples?|playground|benchmarks?|benches)|\.[^/]+)(?:\/|$)|[._-](?:test|spec|bench|stories|snap|d)\.\w+$|(?:^|\/)test_[^/]*$|\.min\.\w+$/i;
+/** Tests, and what only they use. */
+export const TESTS = /(?:^|\/)(?:fixtures?|testdata|__(?:tests|mocks|snapshots)__|(?:[\w-]+[-_.])?(?:tests?|specs?|e2e))(?:\/|$)|[._-](?:test|spec|snap)\.\w+$|(?:^|\/)(?:test_[^/]*|conftest\.py)$/i;
+const ELSE = /(?:^|\/)(?:node_modules|vendor|dist|third[_-]?party|(?:[\w-]+[-_.])?(?:examples?|playground|benchmarks?|benches)|\.[^/]+)(?:\/|$)|[._-](?:bench|stories|d)\.\w+$|\.min\.\w+$/i;
+const isAside = (file) => TESTS.test(file) || ELSE.test(file);
 
 /** The code files as one list, or the folders they are in when there are too many of them. */
 function places(log) {
-  const files = log.git(['ls-tree', '-r', '--name-only', '-z', '--full-tree', 'HEAD'], { allow: true }).out.split('\0').filter((file) => CODE.test(file) && !ASIDE.test(file)).map((file) => clean(file, 300));
+  const files = log.git(['ls-tree', '-r', '--name-only', '-z', '--full-tree', 'HEAD'], { allow: true }).out.split('\0').filter((file) => CODE.test(file) && !isAside(file)).map((file) => clean(file, 300));
   const all = files.join('\n');
   if (all.length <= ROOM) return all;
   const folders = [...new Set(files.map((file) => path.posix.dirname(file)))].join('\n');

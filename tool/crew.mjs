@@ -10,7 +10,7 @@ import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.m
 import { BoardError } from './git.mjs';
 import { place, TEAM } from './github.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
-import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson } from './rules.mjs';
+import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson, shows } from './rules.mjs';
 import { bring } from './packages.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
@@ -233,12 +233,13 @@ export function orders({ job, task, result, why }, { main, tool = TOOL, begun = 
    - What was asked and is wrong or missing?
    - What worked before and doesn't now? List what the change newly refuses, removes or answers differently. Try cases close to those that nobody asked about${base ? `, and compare with the code before it, which is at ${base}: git show ${base}:<file>. When you can't run that, reading it is enough` : ''}. Only what was asked can allow one, by saying that this very case should stop working. That its author meant it, or has a test for it, can't, and neither can reading what was asked more broadly than it's written.
    Reject for what ordinary use runs into: one feature, used the way the docs, the tests or the examples here show it, with what people really give it. It's rare when it takes two unusual things together, or input that nobody sends on purpose. Rare is no reason to reject, for either question, unless it loses or leaks data: confirm, and name it there.
-   Run something of your own that would show it, not only what its author ran. Keep it to what this change touches: when the result says the whole test suite passed, don't run all of that again. Write that test once, straight into this command. When the test itself is wrong, correct it and run check again. When the work is wrong, reject it. ${tool} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
+   Run something of your own that fails when the work is wrong, not only what its author ran. Keep it to what this change touches: when the result says the whole test suite passed, don't run all of that again. Write that test once, straight into this command. When the test itself is wrong, correct it and run check again. ${tool} check ${task.id}${apart ? '' : ' --here'} --run "<your command>"${apart ? '\n   That makes a clean copy, so it may have to install first: --run "npm ci && npm test"' : ''}
 4. If it holds: ${tool} confirm ${task.id} "<what you ran and saw>" --result ${result.id.slice(0, 10)}${apart ? ` --where ${result.commit}` : ''}
-   If not: ${tool} reject ${task.id} "<everything that is wrong, and how to see it>" --result ${result.id.slice(0, 10)}
+   If not: ${tool} reject ${task.id} "<everything that is wrong>" --result ${result.id.slice(0, 10)}
+   That takes a run of yours that failed. Only for what no command can show, add --cant-run "<why not>".
 5. Once the board has your answer, stop at once and write nothing more: nobody reads it.
 ${pair ? '\nThere is a lot in this one, so someone else checks it at the same time. Go your own way. When they answer first, what you find still counts: reject all the same. If the board then says that there is nothing left for you to do, stop.\n' : ''}
-Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold each thing you say against the code before you write it down.${again}
+Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold what your run didn't show against the code before you write it down.${again}
 ${RULES}${hint}`;
   }
   return `Do one task from this repository's agent board, and then stop. Other agents are working on other tasks at the same time.
@@ -250,7 +251,7 @@ ${why === 'goes on with' ? `1. Read it: ${tool} show ${task.id}
 4. Do the whole task and nothing beside it. What worked before anyone began on it has to work afterwards too, unless the task says that this very thing should stop. When its words can be read in two ways, take the one that breaks less. If it says when it's done, whoever checks it goes by that. Run the checks this repository asks for. One that fails without your change too is no reason to give up: say so in the result. Commit, with the message on the command line.${helpers ? HELPERS : ''}
 5. Push your branch. If this repository uses pull requests, ${apart || theirs ? 'open a new one' : why === 'fixes' ? 'the one there is follows your branch, so only open one if there is none' : 'open one, or update the one there is'}. For a new one, gh pr create --fill is enough, unless this repository asks for more.
 6. ${tool} done ${task.id} "<what changed>" --run "<the test that shows it works>"
-   It runs that once, here, on your last commit.
+   It runs that once, here, on your last commit. ${why === 'fixes' ? 'For what was wrong before your branch too' : 'If this fixes a bug'}, write a test for it and use --proves in place of --run: in clean copies, it has to fail on the code before your branch and pass on your commit.
    If you can't finish: ${tool} release ${task.id} --tried "<what you did and what happened>" --next "<what you would do next>"
    When that is only because it needs the code of another task here, and ${main} doesn't have it: look at that first, before you write anything, and add --after <that task>. Then nobody starts this one before it's there. Commit what you have.
 
@@ -1086,8 +1087,9 @@ They push branches and open pull requests. They are told never to merge.${merges
     }
     const isMerged = pullRequest(place(log), task.result)?.state === 'MERGED';
     if (isMerged) arrived(task); // what comes after it can start
-    tell(`${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number} (${task.id})`);
-    put({ log, me: { ...person, agent: 'Crew' } }, { type: 'say', task: task.id, text: `${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number}: checked by ${label(task.check.who)}, and every check on it passed.` });
+    const shown = shows(task.result).slice(0, 3).map(([what, command]) => ` ${what}: ${JSON.stringify(command)}`).join('');
+    tell(`${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number} (${task.id})${shown && `.${shown}`}`);
+    put({ log, me: { ...person, agent: 'Crew' } }, { type: 'say', task: task.id, text: `${isMerged ? 'Merged' : 'Asked GitHub to merge'} pull request ${pr.number}: checked by ${label(task.check.who)}, and every check on it passed.${shown}` });
     look();
     return true;
   }
@@ -1318,7 +1320,7 @@ function guess(tasks, members, more, waits) {
   return out.join(' ');
 }
 
-function mainOf(log) {
+export function mainOf(log) {
   for (const ref of [`refs/remotes/${log.remote}/HEAD`, `refs/remotes/${log.remote}/main`, `refs/remotes/${log.remote}/master`, 'refs/heads/main', 'refs/heads/master']) {
     if (!log.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allow: true }).ok) continue;
     return log.git(['symbolic-ref', '--quiet', ref], { allow: true }).out.trim() || ref;

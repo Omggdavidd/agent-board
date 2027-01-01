@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
-import { LIMITS, LOOKS, REPORTED, STATES, ago, answers, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, refusals, runReport, seen, shown, sortedAreas, takers, trouble, view } from './rules.mjs';
+import { LIMITS, LOOKS, REPORTED, STATES, ago, answers, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, refusals, runReport, seen, shown, shows, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** A path as it can be typed. Windows has shells that know only double quotes, so there it's those for any plain name. */
 export const typedPath = (from, windows = path.sep !== '/') =>
@@ -167,6 +167,9 @@ const afterText = (board, task) => task.after.map((name) => {
 /** What a task asks for, for the one who takes it. */
 export const asks = (board, task) => [task.about && block(task.about, 'about it'), task.doneWhen && block(task.doneWhen, 'done when'), task.after?.length && `  Comes after: ${afterText(board, task)}`].filter(Boolean).join('\n');
 
+/** What its runs show, below the words it goes with. Not behind a mark, as anyone can type these words there. */
+const evidence = (entry) => shows(entry).map(([what, command]) => `\n    ${what}: ${JSON.stringify(command)}`).join('');
+
 /** Everything known about one task: what the next one to pick it up should read first. */
 export function show(board, task, now) {
   const t = view(task, now, board.config, board);
@@ -179,7 +182,7 @@ export function show(board, task, now) {
     out.push(`  ${typed(n.who)}, ${ago(now - n.at)} ago${n.where ? `, at ${quote(n.where, 600)}` : ''}\n${parts.join('\n')}`);
   }
   if (t.result) {
-    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}${t.result.proof && t.result.proof !== proofOf(t.result.ran) ? `\n${block(t.result.proof, 'proof')}` : ''}${t.result.ran?.length ? `\n${block(`${ran(t.result)}, on this commit`, 'ran')}` : ''}${t.result.tried ? `\n${block(t.result.tried, 'tried on the way')}` : ''}${t.result.next ? `\n${block(t.result.next, 'next')}` : ''}`);
+    out.push(`  Result by ${typed(t.result.who)}, ${ago(now - t.result.at)} ago${t.result.where ? `, at ${quote(t.result.where)}` : ''}\n${block(t.result.text)}${t.result.proof && t.result.proof !== proofOf(t.result.ran) ? `\n${block(t.result.proof, 'proof')}` : ''}${t.result.ran?.length && ran(t.result) ? `\n${block(`${ran(t.result)}, on this commit`, 'ran')}` : ''}${evidence(t.result)}${t.result.tried ? `\n${block(t.result.tried, 'tried on the way')}` : ''}${t.result.next ? `\n${block(t.result.next, 'next')}` : ''}`);
     if (t.result.built) out.push(`  Built on: ${builtOn(board, t.result).map((key) => used(board, key)).join(', ')}`);
     const thanks = helpers(board, t);
     if (thanks.length) out.push(`  Helped: ${thanks.map(({ who, how }) => `${typed(who)} ${how}`).join('; ')}`);
@@ -187,8 +190,8 @@ export function show(board, task, now) {
     if (t.result.pushed === false) out.push('  This commit was not known to be on the remote yet when the work was finished.');
   }
   for (const result of t.takenBack) out.push(`  Result ${result.id.slice(0, 10)} was taken back by ${typed(result.who)}, ${ago(now - result.backAt)} ago.`);
-  if (t.state === 'to-check') for (const one of refusals(board, t.id)) out.push(`  An earlier result was sent back by ${typed(one.who)}, ${ago(now - one.at)} ago\n${block(one.why)}`);
-  for (const one of answers(t.sentBack)) out.push(`  Sent back by ${typed(one.who)}, ${ago(now - one.at)} ago\n${block(one.why)}`);
+  if (t.state === 'to-check') for (const one of refusals(board, t.id)) out.push(`  An earlier result was sent back by ${typed(one.who)}, ${ago(now - one.at)} ago\n${block(one.why)}${evidence(one)}`);
+  for (const one of answers(t.sentBack)) out.push(`  Sent back by ${typed(one.who)}, ${ago(now - one.at)} ago\n${block(one.why)}${evidence(one)}`);
   if (t.check) {
     out.push(`  ${checkReport(t)}, ${ago(now - t.check.at)} ago${t.check.where ? `, at ${quote(t.check.where)}` : ''}\n${block(t.check.checked)}`);
     for (const one of answers(t.check).slice(1)) out.push(`  Also checked by ${typed(one.who)}, who ${runReport(one)}, ${ago(now - one.at)} ago\n${block(one.checked)}`);
@@ -197,7 +200,7 @@ export function show(board, task, now) {
   if (spent) out.push(`  Tokens: ${spent}`);
   if ([t.result, t.check, t.sentBack].some((entry) => entry?.ran?.length)) out.push(`  ${REPORTED}`);
   if (t.state === 'to-check') out.push(`  Start a check (use your own --run command, never the board's proof):\n    ${TOOL} check ${t.id}\n  Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
-  else if (t.state === 'done') out.push(`  If it turns out wrong: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
+  else if (t.state === 'done') out.push(`  If it turns out wrong, show that first: ${TOOL} check ${t.id} --run "<your own command>"\n  Then: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
   for (const m of t.talk) out.push(`  ${typed(m.who)}, ${ago(now - m.at)} ago\n${block(m.text)}`);
   const found = [...board.findings.values()].filter((f) => f.task === t.id);
   if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f, 400, board)}`).join('\n')}`);

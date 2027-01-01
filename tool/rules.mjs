@@ -54,7 +54,7 @@ export const same = (a, b) => !!a && !!b && label(a).toLowerCase() === label(b).
 export const samePerson = (a, b) => !!a && !!b && a.person.toLowerCase() === b.person.toLowerCase();
 /** One session that writes under two names is still one session. */
 const sameSession = (a, b) => samePerson(a, b) && !!a.session && a.session === b.session;
-const isAgent = (who) => Boolean(who.agent || who.session || who.agentApp);
+export const isAgent = (who) => Boolean(who.agent || who.session || who.agentApp);
 
 /**
  * Text from the log, safe to print. Other agents wrote it, so control characters (terminal escapes included) and the
@@ -143,8 +143,8 @@ export function readLinks(raw) {
   return [...new Set(raw)];
 }
 
-/** Run reports are data, never commands for another reader to use. */
-export function readRuns(raw) {
+/** Run reports are data, never commands for another reader to use. A result's can say how they ended on the code before it. */
+export function readRuns(raw, { result = false } = {}) {
   if (!Array.isArray(raw) || raw.length > LIMITS.runs) return null;
   const runs = [];
   for (const run of raw) {
@@ -152,7 +152,9 @@ export function readRuns(raw) {
     if (run.code !== null && (!Number.isInteger(run.code) || run.code < 0 || run.code > 255)) return null;
     const command = clean(run.command, LIMITS.text, true);
     if (!command || findSecret(run.command) || findSecret(command)) return null;
-    runs.push({ command, code: run.code, ...(run.here === true ? { here: true } : {}), ...(run.untracked === true ? { untracked: true } : {}) });
+    // An older copy leaves this out, and has a run that passed.
+    const before = result && run.code === 0 && Number.isInteger(run.before) && run.before > 0 && run.before <= 255 ? { before: run.before } : {};
+    runs.push({ command, code: run.code, ...before, ...(run.here === true ? { here: true } : {}), ...(run.untracked === true ? { untracked: true } : {}) });
   }
   return runs;
 }
@@ -218,7 +220,7 @@ export function readEvent(raw) {
   if (['check', 'confirm', 'reject'].includes(raw.type) && typeof raw.of === 'string' && ENTRY.test(raw.of)) event.of = raw.of;
   if (raw.ran !== undefined) {
     if (!['done', 'confirm', 'reject'].includes(raw.type)) return null;
-    event.ran = readRuns(raw.ran);
+    event.ran = readRuns(raw.ran, { result: raw.type === 'done' });
     if (!event.ran) return null;
   }
   if (finding) Object.assign(event, { name: raw.name, state: raw.state, ...(isKind(raw.kind) ? { kind: raw.kind } : {}) });
@@ -719,9 +721,11 @@ export function decide(board, raw, now) {
   return stored;
 }
 
-export const ran = (entry) => entry.ran.map(({ command, code, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+export const ran = (entry) => entry.ran.filter(({ before }) => !before).map(({ command, code, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 /** Copies from before runs were kept drop a result with no proof in words, so the commands are written there too. */
 export const proofOf = (runs) => (runs?.length ? clean(`Ran ${runs.map(({ command }) => command).join(' && ')}`, 300) : '');
+/** What the runs of a result or a rejection show, [our words, their command] for each: what it fixed, or what is wrong with it. */
+export const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => code || before).map(({ command, before }) => [before ? 'Failed before, passes now' : 'Shown by', clean(command, 300)]);
 /** An answer to a result, and those of others who were still checking it then. */
 export const answers = (first) => (first ? [first, ...(first.also ?? [])] : []);
 /** Entries from before runs were kept say nothing about them, which isn't the same as running nothing. */

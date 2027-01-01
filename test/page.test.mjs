@@ -221,6 +221,15 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     assert.match(render(board, T0 + MIN), /Sam since [^\n]*\. Written with a wrong clock, so \\-\\-take takes it\./);
   });
 
+  it('says what a test and a rejection showed, and once', async () => {
+    const claimed = (task, minute) => [minute, 'Ana/Codex', 'claim', task];
+    const did = (task, minute) => [minute, 'Ana/Codex', 'done', task, { text: 'x', proof: 'Ran npm test && node --test a.test.mjs', ran: [...RUN, { command: 'node --test a.test.mjs', code: 0, before: 1 }] }];
+    const back = [5, 'Kim/Claude', 'reject', 'b', { why: 'It loses a row', ran: [...RUN, { command: 'node rows.mjs', code: 3 }] }];
+    const p = await open(send(boardOf([claimed('a', 1), did('a', 2), claimed('b', 3), did('b', 4), back]), 9));
+    assert.match(p.find('#check details').textContent, /Ran npm test \(exit 0\)Failed before, passes now: node --test a\.test\.mjs$/);
+    assert.match(p.find('#open details').textContent, /It loses a rowShown by: node rows\.mjsRan npm test \(exit 0\)/);
+  });
+
   it('counts the dead ends it has no room for', async () => {
     const chain = Array.from({ length: 30 }, (_, i) => [i, 'Sam', 'finding', null, { name: `d${i}`, state: 'dead', text: 'x', ...(i ? { from: [`d${i - 1}`] } : {}) }]);
     const work = (task, built) => [[40, 'Sam', 'claim', task], [41, 'Sam', 'done', task, { text: 'x', proof: 'y', built }]];

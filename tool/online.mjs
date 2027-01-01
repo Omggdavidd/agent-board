@@ -2,7 +2,7 @@
 // on a phone too, and nobody has to host anything or hand out a token. Each entry carries a fresh one, so times are
 // written as times: nothing here can count up after it was written.
 import { MOST, apps, asTask, deadBelow, links, map, nameOf, notesOf, people, tokens } from './known.mjs';
-import { SKEW, answers, areaFor, buildsHere, checkReport, clean, proofOf, ran, seen, shown, sortedAreas, takers } from './rules.mjs';
+import { SKEW, answers, areaFor, buildsHere, checkReport, clean, proofOf, ran, seen, shown, shows, sortedAreas, takers } from './rules.mjs';
 import { change, groups, tokensText, took } from './text.mjs';
 
 const MINUTE = 60_000;
@@ -150,7 +150,7 @@ function item(board, task, line, notes) {
     const parts = [n.text && plain(n.text, 600), n.tried && `**Tried:** ${plain(n.tried, 600)}`, n.next && `**Next:** ${plain(n.next, 600)}`, n.need && `**Asked for:** ${plain(n.need, 600)}`].filter(Boolean);
     if (parts.length) more.push(`${by(n)}<br>${parts.join('<br>')}`);
   }
-  if (task.result) more.push(`Result by ${by(task.result)}<br>${plain(task.result.text, 600)}${task.result.proof && task.result.proof !== proofOf(task.result.ran) ? `<br>**Proof:** ${plain(task.result.proof, 600)}` : ''}${task.result.ran?.length ? `<br>**Ran:** ${plain(ran(task.result), 2500)}` : ''}${task.result.tried ? `<br>**Tried:** ${plain(task.result.tried, 600)}` : ''}${task.result.next ? `<br>**Next:** ${plain(task.result.next, 600)}` : ''}`);
+  if (task.result) more.push(`Result by ${by(task.result)}<br>${plain(task.result.text, 600)}${task.result.proof && task.result.proof !== proofOf(task.result.ran) ? `<br>**Proof:** ${plain(task.result.proof, 600)}` : ''}${task.result.ran?.length && ran(task.result) ? `<br>**Ran:** ${plain(ran(task.result), 2500)}` : ''}${shows(task.result).map(([what, command]) => `<br>**${what}:** ${plain(command, 300)}`).join('')}${task.result.tried ? `<br>**Tried:** ${plain(task.result.tried, 600)}` : ''}${task.result.next ? `<br>**Next:** ${plain(task.result.next, 600)}` : ''}`);
   const spent = tokensText(board, task, (who) => plain(shown(who)));
   if (spent) more.push(`**Tokens:** ${spent}`);
   if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${plain(task.check.checked, 600)}`);

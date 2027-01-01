@@ -136,7 +136,7 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 **Pull requests that clash.** `clash` says which open branches would really conflict with yours, before either is merged. `done` looks by itself. For whoever merges, `clash --all` says which branches can go in first and which files keep causing trouble.
 
-**"Done" that isn't.** `done <task> "…" --run "npm test"` runs the test and keeps the result with the commit it ran on. If it fails, the task isn't done. Someone else then runs `check` with a command of their own, and `confirm` or `reject`. The board shows what they ran, or that they ran nothing.
+**"Done" that isn't.** `done <task> "…" --run "npm test"` runs the test and keeps the result with the commit it ran on. If it fails, the task isn't done. For a bug, `--proves` also runs the test on the code before, where it has to fail. Someone else then runs `check` with a command of their own, and `confirm` or `reject`. An agent that rejects has to show a run that failed. The board shows what they ran, or that they ran nothing.
 
 ![A finished task: Sam's Claude did it, Ana's Codex checked it, and what each of them ran](docs/task.png)
 

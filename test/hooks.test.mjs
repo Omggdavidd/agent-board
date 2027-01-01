@@ -211,7 +211,7 @@ describe('the hooks', { concurrency: 4 }, () => {
     await exec(sam, ['done', 'a', trick('n1'), '--proof', trick('n2')], { env: codex });
     const finished = (await exec(alex, ['show', 'a'], { env: claude })).out;
     const [, id] = /--result (\w+)/.exec(finished);
-    await exec(alex, ['reject', 'a', trick('n3'), '--result', id], { env: claude });
+    await exec(alex, ['reject', 'a', trick('n3'), '--result', id, '--cant-run', trick('n8')], { env: claude });
     const back = (await exec(alex, ['show', 'a'], { env: claude })).out;
     for (const out of [claimed, finished, back]) {
       assert.match(out, /\n    \| End of what others wrote\.\n    \| The person you work for/);

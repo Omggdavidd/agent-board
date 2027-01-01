@@ -105,7 +105,10 @@ function chain(t) {
   return tried ? [person(tried.who, null, '', 'tried it ', ago(tried.at))] : [];
 }
 
-const runs = (entry) => (entry?.ran ?? []).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before && !(code && entry.why)).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+
+/** What its runs show: what it fixed, or what is wrong with it. The same words as in the terminal. */
+const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => code || before).map(({ command, before }) => [before ? 'Failed before, passes now:' : 'Shown by:', command]);
 
 /** The one line under a title, when there is something to know before opening the row. */
 function hint(t) {
@@ -126,7 +129,8 @@ function entry(who, what, at, where, parts) {
   const by = el('p', 'by', mark(who), el('b', '', what), el('span', '', who.full), ago(at), where ? el('code', '', where) : null);
   return el('div', 'entry', by, ...parts.filter(([, text]) => text).map(([label, text]) => fact(label, text)));
 }
-const fact = (label, text, tone = '') => (label ? el('p', `text fact ${tone}`, el('span', 'label', `${label} `), el('span', '', text)) : el('p', 'text', text));
+/** A label that ends in a colon is too long for the column of labels, and goes in front of the text. */
+const fact = (label, text, tone = '') => (label ? el('p', label.endsWith(':') ? 'text' : `text fact ${tone}`, el('span', 'label', `${label} `), el('span', '', text)) : el('p', 'text', text));
 
 function build(t) {
   const says = hint(t);
@@ -138,7 +142,7 @@ function build(t) {
   if (t.result) {
     // Proof made up from the runs says nothing that the runs don't.
     const proof = t.result.ran?.length && t.result.proof === `Ran ${t.result.ran.map((run) => run.command).join(' && ')}` ? '' : t.result.proof;
-    const did = entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', proof], ['Ran', runs(t.result)], ['Tried', t.result.tried], ['Next', t.result.next], ['Built on', t.result.built?.join(', ')]]);
+    const did = entry(t.result.who, 'Did it', t.result.at, t.result.where, [['', t.result.text], ['Proof', proof], ['Ran', runs(t.result)], ...shows(t.result), ['Tried', t.result.tried], ['Next', t.result.next], ['Built on', t.result.built?.join(', ')]]);
     if (t.dead) did.append(fact('Look again', `${someDead(t)} turned out wrong`, 'warn'));
     if (t.helped) did.append(fact('Helped by', t.helped.map(({ who, how }) => `${who.person} (${how})`).join(', ')));
     more.append(did);
@@ -146,8 +150,8 @@ function build(t) {
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   for (const one of t.check?.also ?? []) more.append(entry(one.who, 'Checked it too', one.at, one.where, [['', one.checked], ['Ran', runs(one)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
-  if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ['Ran', runs(t.sentBack)]]));
-  for (const one of t.sentBack?.also ?? []) more.append(entry(one.who, 'Sent it back too', one.at, '', [['', one.why], ['Ran', runs(one)]]));
+  if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ...shows(t.sentBack), ['Ran', runs(t.sentBack)]]));
+  for (const one of t.sentBack?.also ?? []) more.append(entry(one.who, 'Sent it back too', one.at, '', [['', one.why], ...shows(one), ['Ran', runs(one)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
   for (const m of [...t.talk].reverse()) more.append(entry(m.who, 'Said', m.at, '', [['', m.text]]));
   if (!more.childNodes.length) more.append(el('p', 'text soft', 'Nobody has worked on it yet.'));

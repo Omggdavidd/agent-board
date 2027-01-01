@@ -24,6 +24,7 @@ describe('work that was sent back', () => {
       await exec(alex, ['done', 'a', text, '--proof', 'y'], { env: claude });
       if (text === 'x') {
         assert.doesNotMatch(await first(), /sent back/);
+        await exec(sam, ['check', 'a', '--run', 'exit 1'], { env: codex }); // an agent has to show it
         await exec(sam, ['reject', 'a', LONG, '--result', await idOf(sam)], { env: codex });
       }
     }
@@ -38,6 +39,7 @@ describe('work that was sent back', () => {
     await exec(alex, ['done', 'a', 'x', '--proof', 'y'], { env: claude });
     await exec(alex, ['unread'], { env: claude });
     await exec(sam, ['say', 'a', `${LONG} And a question.`], { env: codex });
+    await exec(sam, ['check', 'a', '--run', 'exit 1'], { env: codex }); // an agent has to show it
     assert.equal((await exec(sam, ['reject', 'a', LONG, '--result', await idOf(sam)], { env: codex })).code, 0);
     const { out } = await exec(alex, ['unread'], { env: claude });
     assert.equal(out.match(/SECOND: sums overflow/g).length, 2, out);
@@ -60,6 +62,7 @@ describe('work that was sent back', () => {
     git(sam, 'pull', '-q', 'origin', 'main');
     const first = await exec(sam, ['check', 'a'], { env: codex });
     assert.ok(!first.out.includes('Changed since'));
+    await exec(sam, ['check', 'a', '--run', 'exit 1'], { env: codex }); // an agent has to show it
     await exec(sam, ['reject', 'a', 'no', '--result', await idOf(sam)], { env: codex });
     const old = git(alex, 'rev-parse', '--short=10', 'HEAD');
     work(alex, 'two');
@@ -79,7 +82,7 @@ describe('work that was sent back', () => {
       await exec(alex, ['done', name, 'x', '--proof', 'y'], { env: claude });
     }
     const { tasks } = JSON.parse((await exec(sam, ['status', '--json'])).out);
-    for (const { id, result } of tasks) assert.equal((await exec(sam, ['reject', id, why, '--result', result.id.slice(0, 10)], { env: codex })).code, 0);
+    for (const { id, result } of tasks) assert.equal((await exec(sam, ['reject', id, why, '--result', result.id.slice(0, 10), '--cant-run', 'made up'], { env: codex })).code, 0);
     const { update } = await import('../tool/text.mjs');
     const { openLog } = await import('../tool/git.mjs');
     const log = openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' });

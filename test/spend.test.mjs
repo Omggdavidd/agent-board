@@ -220,9 +220,9 @@ describe('a count stays honest', { concurrency: 4 }, () => {
     await ok(alex, ['check', 'b'], me);
     const [, id] = /--result (\w+)/.exec(await ok(sam, ['show', 'b'], codex));
     use(80_000);
-    await ok(sam, ['reject', 'b', 'One fault', '--result', id], codex);
+    await ok(sam, ['reject', 'b', 'One fault', '--result', id, '--cant-run', 'made up'], codex);
     await ok(sam, ['claim', 'b'], cursor);
-    const said = await ok(alex, ['reject', 'b', 'Another fault', '--result', id], me);
+    const said = await ok(alex, ['reject', 'b', 'Another fault', '--result', id, '--cant-run', 'made up'], me);
     assert.match(said, /Your reason is added to that of "Sam\/Codex"\. "Sam\/Cursor[^"]*" is on it already/);
     assert.doesNotMatch(said, /is open again/);
     assert.deepEqual(reads(), ['reject b Claude check 80000']);

@@ -726,7 +726,7 @@ it('with a lot of separate work a builder gets a second session, and both start'
 });
 
 /** Both check, each after its own while. What each finds is its own name. */
-const FINDS = (ms) => `  if (!existsSync('fixed.txt')) { await new Promise((resolve) => setTimeout(resolve, process.env.AGENT_BOARD_AS.startsWith('Cleo') ? 500 : ${ms})); board('check', task, '--run', 'true'); try { board('reject', task, 'FOUND BY ' + process.env.AGENT_BOARD_AS, '--result', id); } catch {} process.exit(0); }\n  const where = /--where`;
+const FINDS = (ms) => `  if (!existsSync('fixed.txt')) { await new Promise((resolve) => setTimeout(resolve, process.env.AGENT_BOARD_AS.startsWith('Cleo') ? 500 : ${ms})); board('check', task, '--run', 'true'); try { board('reject', task, 'FOUND BY ' + process.env.AGENT_BOARD_AS, '--result', id, '--cant-run', 'made up'); } catch {} process.exit(0); }\n  const where = /--where`;
 const big = (clone) => exec(clone, ['plan', '-', '--yes'], { input: '## web/huge\nHuge\nDone when: it runs\nSize: big\n', env });
 
 it('two check a big result at once, and one fix has what both of them found', { skip }, async () => {
@@ -1041,11 +1041,21 @@ it('what is still found in work that was sent back twice is a task of its own, a
   await exec(clone, ['settings', 'merge=crew'], { env });
   teach(path.dirname(bin), ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  const rest = /add (\\S+-rest)/.exec(orders)?.[1];
   if (rest) board('add', rest, '--title', 'One more', '--done-when', 'it runs', '--after', task);
-  else if (task === 'web/one') { board('reject', task, 'Not yet ' + Date.now(), '--result', id); process.exit(0); }
+  else if (task === 'web/one') { board('reject', task, 'Not yet ' + Date.now(), '--result', id, '--cant-run', 'made up'); process.exit(0); }
   board('confirm'`]);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--hours', '0.02', '--yes'], { env });
   assert.equal(ran.out.match(/Cleo sent back web\/one/g).length, 2);
   assert.match(ran.out, /What Cleo still found in web\/one is a task of its own now: web\/one-rest[^]*Cleo confirmed web\/one[^]*Merged pull request 1[^]*Cleo confirmed web\/one-rest/);
+});
+
+it('a test that failed before goes with the word about a merge', { skip }, async () => {
+  const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
+  await exec(clone, ['settings', 'merge=crew'], { env });
+  teach(path.dirname(bin), ["'--run', 'test -s work.txt');\n}", "'--proves', 'test -s $(echo work).txt');\n}"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--hours', '0.02', '--yes'], { env });
+  const said = 'Failed before, passes now: "test -s $(echo work).txt"';
+  assert.match(ran.out, /Merged pull request 1 \(web\/one\)\. Failed before/, ran.out);
+  assert.ok((await exec(clone, ['show', 'web/one'], { env })).out.includes(`checked by Alex/Cleo#crew1, and every check on it passed. ${said}`));
 });
 
 it('a crew merges by itself only when a person on the team allowed that, and this one asked for it', { skip }, async () => {
@@ -1368,7 +1378,7 @@ it('a crew says what it gave up on, stops when all else waits for that, and trie
   await three(clone);
   const never = path.join(dir, 'never');
   writeFileSync(never, '');
-  teach(dir, ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id);\n  else board('confirm'`]);
+  teach(dir, ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id, '--cant-run', 'made up');\n  else board('confirm'`]);
   const from = Date.now();
   const ran = await exec(clone, quick('web/one,web/three'), { env });
   assert.equal(ran.out.match(/Cleo sent back web\/one/g)?.length, 4, ran.out);
@@ -1504,7 +1514,7 @@ it('trouble with a pull request is told when a crew has had its tries', { skip }
   const { bin, clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
   const never = path.join(bin, 'never');
   writeFileSync(never, '');
-  teach(path.dirname(bin), ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id);\n  else board('confirm'`]);
+  teach(path.dirname(bin), ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"], ["  board('confirm'", `  if (existsSync(${JSON.stringify(never)})) board('reject', task, 'Not yet', '--result', id, '--cant-run', 'made up');\n  else board('confirm'`]);
   assert.match((await exec(clone, quick('web/one'), { env })).out, /web\/one needs you: 4 tries/);
   rmSync(never);
   assert.match((await exec(clone, quick('web/one'), { env })).out, /Cleo confirmed web\/one/);
