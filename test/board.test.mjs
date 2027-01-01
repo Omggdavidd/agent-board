@@ -44,6 +44,35 @@ describe('the commands', { concurrency: 4 }, () => {
     assert.equal(status.tasks[0].result.pushed, true);
   });
 
+  it('say in one line what was wrong, and why nothing was run only where there is room', async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'web/a'], { env: claude });
+    await exec(alex, ['done', 'web/a', 'Did it', '--proof', 'looked'], { env: claude });
+    await exec(alex, ['unread'], { env: claude });
+    const why = 'It is how the page looks on a phone, where the button sits under the keyboard and nobody can reach it, '.repeat(2);
+    assert.equal((await exec(sam, ['reject', 'web/a', 'An empty list throws', ...await result(sam, 'web/a'), '--cant-run', why], { env: codex })).code, 0);
+    for (const [args, short] of [[['status'], /sent back by "Sam\/Codex#\w+": "An empty list throws"/], [['log'], /sent back "web\/a", ran nothing: "An empty list throws"/], [['form', 'web/a'], /sent it back: "An empty list throws"/]]) {
+      const { out } = await exec(alex, args);
+      assert.match(out, short);
+      assert.doesNotMatch(out, /Not run/, args[0]);
+    }
+    assert.match((await exec(alex, ['unread'], { env: claude })).out, /Not run: It is how[^]*An empty list throws/, 'its author gets all of it');
+    assert.match((await exec(alex, ['show', 'web/a'])).out, /\| Not run: It is how[^\n]*\n\s+\| An empty list throws/);
+  });
+
+  it('name only commands that work for a result without a commit', async () => {
+    const { clones: [alex, sam] } = await team();
+    await exec(alex, ['claim', 'docs/c'], { env: claude });
+    await exec(alex, ['done', 'docs/c', 'Wrote it', '--proof', 'read it', '--where', 'https://example.test/d'], { env: claude });
+    const shown = async () => (await exec(sam, ['show', 'docs/c'])).out;
+    assert.match(await shown(), /Start a check:\n[^]*reject docs\/c "<what is wrong>" --result \w+ --cant-run "<why no command can show it>"/);
+    assert.equal((await exec(sam, ['confirm', 'docs/c', 'read it', ...await result(sam, 'docs/c')], { env: codex })).code, 0);
+    const done = await shown();
+    assert.match(done, /If it turns out wrong: node \S+ reject docs\/c "<what is wrong>" --result \w+ --cant-run "<why no command can show it>"/);
+    assert.doesNotMatch(done, / check docs\/c/);
+    assert.equal((await exec(sam, ['reject', 'docs/c', 'It names the wrong port', ...await result(sam, 'docs/c'), '--cant-run', 'it is a text'], { env: codex })).code, 0);
+  });
+
   it("tell two sessions of one app apart, and move a claim only when asked", async () => {
     const { clones: [alex] } = await team({ people: ['Alex'] });
     await exec(alex, ['claim', 'a'], { env: claude });

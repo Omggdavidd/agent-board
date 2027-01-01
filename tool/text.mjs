@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { MOST, about, apps, asTask, builtOn, deadBelow, helpers, links, nameOf, notesOf, people, restingOn, taskAt, tokens } from './known.mjs';
+import { wrong } from './mistakes.mjs';
 import { LIMITS, LOOKS, REPORTED, STATES, ago, answers, areaFor, areaOf, buildsHere, canCheck, checkReport, checksHere, clean, label, proofOf, ran, refusals, runReport, seen, shown, shows, sortedAreas, takers, trouble, view } from './rules.mjs';
 
 /** A path as it can be typed. Windows has shells that know only double quotes, so there it's those for any plain name. */
@@ -100,7 +101,7 @@ export function line(task, now, board = null) {
   }
   if (task.state === 'to-check' && area?.checks.length) marks.push(`usually checked by ${quotedNames(area.checks)}`);
   if (task.checking?.length) marks.push(`being checked by ${task.checking.map((one) => typed(one.who)).join(', ')}`);
-  if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${typed(task.sentBack.who)}: ${quote(task.sentBack.why, 120)}`);
+  if (task.state === 'open' && task.sentBack) marks.push(`sent back by ${typed(task.sentBack.who)}: ${quote(wrong(task.sentBack.why), 120)}`);
   if (task.state === 'open' && task.sentBack) marks.push(checkReport(task));
   if (!task.result && task.takenBack.length) marks.push('the last result was taken back by its author');
   // The notes are where a try is written down, so without this a task handed back once would look untouched.
@@ -199,8 +200,10 @@ export function show(board, task, now) {
   const spent = tokensText(board, t, typed);
   if (spent) out.push(`  Tokens: ${spent}`);
   if ([t.result, t.check, t.sentBack].some((entry) => entry?.ran?.length)) out.push(`  ${REPORTED}`);
-  if (t.state === 'to-check') out.push(`  Start a check (use your own --run command, never the board's proof):\n    ${TOOL} check ${t.id}\n  Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
-  else if (t.state === 'done') out.push(`  If it turns out wrong, show that first: ${TOOL} check ${t.id} --run "<your own command>"\n  Then: ${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}`);
+  // Without a commit there's nothing to run a command on, so the reason comes with why nothing was.
+  const back = t.result && `${TOOL} reject ${t.id} "<what is wrong>" --result ${t.result.id.slice(0, 10)}${t.result.commit ? '' : ' --cant-run "<why no command can show it>"'}`;
+  if (t.state === 'to-check') out.push(`  Start a check${t.result.commit ? " (use your own --run command, never the board's proof)" : ''}:\n    ${TOOL} check ${t.id}\n  Then one of these:\n    ${TOOL} confirm ${t.id} "<what you ran and saw>" --result ${t.result.id.slice(0, 10)}\n    ${back}`);
+  else if (t.state === 'done') out.push(t.result.commit ? `  If it turns out wrong, show that first: ${TOOL} check ${t.id} --run "<your own command>"\n  Then: ${back}` : `  If it turns out wrong: ${back}`);
   for (const m of t.talk) out.push(`  ${typed(m.who)}, ${ago(now - m.at)} ago\n${block(m.text)}`);
   const found = [...board.findings.values()].filter((f) => f.task === t.id);
   if (found.length) out.push(`  Findings\n${found.map((f) => `    ${finding(f, 400, board)}`).join('\n')}`);
@@ -277,7 +280,7 @@ export function change(event, { bare = false, board = null, me = null } = {}) {
     }
     case 'check': return `${who} is checking ${task}`;
     case 'confirm': return `${who} ${event.ran?.length ? 'checked' : 'said yes to'} ${task}, ${runReport(event)}: ${quote(event.checked)}`;
-    case 'reject': return `${who} sent back ${task}, ${runReport(event)}: ${quote(event.why, whole)}`;
+    case 'reject': return `${who} sent back ${task}, ${runReport(event)}: ${whole ? quote(event.why, whole) : quote(wrong(event.why))}`;
     case 'finding': return `${who} found ${id(event.name)} (${STATE[event.state]}): ${quote(event.text)}`;
     case 'area': {
       if (event.clear) return `${who} cleared area ${id(event.area)}`;

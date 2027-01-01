@@ -25,7 +25,7 @@ import * as app from './screens.mjs';
 import { sweepPictures } from './pictures.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
 import { goals, onMain, readIt } from './goals.mjs';
-import { mistakes } from './mistakes.mjs';
+import { mistakes, wrong } from './mistakes.mjs';
 import { hasRoom, howTo, readPlan, rounds, withGoal } from './plan.mjs';
 import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
@@ -462,7 +462,7 @@ function form(ctx, { task: id }) {
   const looks = [['diff', '--name-only', '-z', ...(base ? ['--merge-base', base] : ['HEAD'])], ['ls-files', '--others', '--exclude-standard', '--directory', '--no-empty-directory', '--full-name', '-z', '--', ':/']];
   const files = looks.flatMap((args) => ctx.log.git(args, { allow: true }).out.split('\0').filter((file) => file && !(own && fileId(path.resolve(ctx.log.root, file)) === own)));
   const before = (found ? notesOf(board, found) : []).filter((note) => note.tried).slice(-3).map((note) => `${quote(shown(note.who))} tried: ${quote(note.tried)}`);
-  for (const one of answers(found?.sentBack)) before.push(`${quote(shown(one.who))} sent it back: ${quote(one.why)}`);
+  for (const one of answers(found?.sentBack)) before.push(`${quote(shown(one.who))} sent it back: ${quote(wrong(one.why))}`);
   const some = files.slice(0, 12).map((file) => clean(file, 120)); // with the branch, this has to fit in one part
   say(blank(id, { where: here(ctx.log), files: files.length > some.length ? [...some, `and ${files.length - some.length} more`] : some, before }));
 }

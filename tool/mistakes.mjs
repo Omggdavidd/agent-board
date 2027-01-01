@@ -21,7 +21,7 @@ export const KINDS = {
 };
 
 /** What was wrong, without the line above it that says why nothing was run (notRun in proof.mjs): that is no mistake, and two that share it would look alike. */
-const wrong = (why) => why.replace(/^Not run: [^\n]*\n\s*(?=\S)/, '');
+export const wrong = (why) => why.replace(/^Not run: [^\n]*\n\s*(?=\S)/, '');
 
 /** Every time work was sent back and why, oldest first: by a checker, by a second one, or by a crew for what GitHub said. */
 export const sentBack = (board) => board.events.filter((event) => event.type === 'reject').map(({ id, task, why, at, of, who, author }) => ({
