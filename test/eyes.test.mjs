@@ -357,6 +357,24 @@ describe('with a browser', { skip, concurrency: 2 }, () => {
     assert.match((await exec(root, ['look'])).err, /ls didn't start: its last words were/);
   });
 
+  for (const [how, ms] of [['at once', 0], ['while it starts', 1_500]]) test(`a start command that starts a server and ends ${how} leaves nothing behind, and nothing else is stopped`, async () => {
+    const root = await project({
+      'server.mjs': "import { writeFileSync } from 'node:fs'; writeFileSync(process.argv[2], String(process.pid)); process.on('SIGTERM', () => {}); setTimeout(() => process.exit(), 60_000);",
+      'launch.mjs': `import { spawn } from 'node:child_process'; spawn(process.execPath, ['server.mjs', 'pid'], { detached: true, stdio: 'ignore'${ms ? ', env: {}' : ''} }).unref(); setTimeout(() => {}, ${ms});`, // the slow one's server carries no mark: it has to be seen in time
+    }, { ...good, start: 'node launch.mjs' });
+    // The same program, that someone else started.
+    const other = spawn(process.execPath, ['server.mjs', 'other'], { cwd: root, stdio: 'ignore' });
+    try {
+      assert.match((await exec(root, ['look'])).err, /ended with exit code 0 before it answered/);
+      await new Promise((resolve) => setTimeout(resolve, 1_000)); // one that was missed says its number by then
+      if (existsSync(path.join(root, 'pid'))) assert.throws(() => process.kill(Number(readFileSync(path.join(root, 'pid'), 'utf8')), 0), /ESRCH/);
+      else assert.equal(ms, 0);
+      assert.equal(other.exitCode ?? other.signalCode, null);
+    } finally {
+      other.kill('SIGKILL');
+    }
+  });
+
   test('the app gets no keys, but for one that is named', async () => {
     const root = await project();
     const env = { ...QUICK, SHOP_API_KEY: 'made-up' };

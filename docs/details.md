@@ -96,6 +96,8 @@ Once `screens.json` is on the main branch, a crew tells whoever builds or checks
 
 **What it can reach.** It only opens addresses on this computer: `localhost`, names that end in `.localhost`, `127.0.0.1` and `[::1]`. A page can't load anything from elsewhere either, or send anything there. Does yours need a font from another computer? `"allow": ["fonts.gstatic.com"]` lets pages load from that one, and nothing opens it as a page. That is for the browser. The app itself is code from your repository, run with your rights: like `check`, it gets no keys from your environment unless you name them with `--env`, and it can still read your files and use the network.
 
+**What it stops.** Everything it started, and nothing else. The app gets a mark in its environment, so a server that goes on after its start command ended is known by that. Only one that was started without this environment, in the last moment before the command ended, can be missed.
+
 **What it can't do:**
 
 - A clean copy has only what's in git, and the packages of this checkout when the lockfile is the same. So an app that needs a `.env` file doesn't start there, or starts without it. Give it values that work without one.

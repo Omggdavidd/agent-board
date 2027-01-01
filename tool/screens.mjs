@@ -130,7 +130,7 @@ async function startApp({ start, url }, folder, keep, { env, safe }) {
   }
   // It could be this app from another folder, with other code in it, and nobody would notice.
   if (await answers(address, 3_000)) throw new Refused(`Something answers at ${address} already, and it may be another copy of this app. Write "url": "http://localhost:{port}" in ${FILE}, so each start gets a port of its own. To look at the one that runs: look ${address}/`);
-  const child = spawn(start.replaceAll('{port}', own), { cwd: folder, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, PORT: String(own), BROWSER: 'none' } }); // the last one keeps some from opening a window
+  const child = spawn(start.replaceAll('{port}', own), { cwd: folder, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...keep.mark(), PORT: String(own), BROWSER: 'none' } }); // the last one keeps some from opening a window
   keep.process(child);
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => { said = (said + part).slice(-20_000); });
@@ -139,7 +139,9 @@ async function startApp({ start, url }, folder, keep, { env, safe }) {
   child.once('exit', (code, signal) => { ended = `ended with ${signal ?? `exit code ${code}`} before it answered at ${address}. It has to go on running`; });
   const words = () => `${safe(said.trimEnd().split('\n').slice(-15).join('\n'), 3_000).replace(/^/gm, '    | ') || '    | (nothing)'}`;
   for (const end = Date.now() + READY; !ended; ) {
-    if (await answers(address, 15_000)) { keep.look(); return address; }
+    const there = await answers(address, 15_000);
+    keep.look(); // also while it starts: what starts a server can end before the server answers
+    if (there) return address;
     if (Date.now() >= end) ended = `runs, and nothing answers at ${address} after ${Math.round(READY / 1000)} seconds`;
     else await new Promise((resolve) => setTimeout(resolve, 200));
   }

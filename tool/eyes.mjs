@@ -4,8 +4,9 @@
 // What an app shows, and the app itself, come from whoever wrote it. So the browser has its own sandbox, an empty
 // profile that is thrown away, and no way off this computer, but for what the project's file names. And whatever comes
 // back from a page is a stranger's text.
-import { spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,18 +32,43 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // --- What must be gone afterwards ---
 
-/** Stops these processes with all they started, also what won't listen, and removes these folders. */
-async function clear({ pids, seen: known, dirs }) {
-  const seen = new Map(known);
-  const all = pids.length ? processes() : [];
+const MARK = 'AGENT_BOARD_EYES_RUN';
+/**
+ * Those that carry the mark of this run in their environment, also once whatever
+ * started them is gone. Not every one shows it: on a Mac the system's own programs don't.
+ */
+function marked(mark) {
+  const own = `${MARK}=${mark}`;
+  if (process.platform === 'linux') return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).filter((pid) => { try { return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(own); } catch { return false; } }).map(Number);
+  const { stdout } = spawnSync('ps', ['-Aww', '-E', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024 * 1024 });
+  return (stdout ?? '').split('\n').filter((line) => line.includes(own)).map((line) => Number(/^\s*(\d+)\s/.exec(line)?.[1])).filter(Boolean);
+}
+
+/** Adds what these started to what was seen, each with when: a number is given out again. */
+function trace({ pids, seen, mark }) {
+  if (!pids.length && !seen.size && !mark) return;
+  const all = processes();
+  const own = new Set(mark ? marked(mark) : []);
+  for (const [pid, , at] of all) if (own.has(pid)) seen.set(pid, at);
   for (const pid of [...pids, ...stillThere(seen, all)]) for (const [id, at] of family(pid, all)) seen.set(id, at);
+}
+
+/** Stops these processes with all they started, also what won't listen, and removes these folders. */
+async function clear({ pids, seen: known, dirs, mark }) {
+  const seen = new Map(known);
+  trace({ pids, seen, mark });
   const send = (signal) => {
     for (const pid of pids) try { process.kill(-pid, signal); } catch { /* it's gone */ }
     for (const pid of stillThere(seen)) try { process.kill(pid, signal); } catch { /* it's gone */ }
   };
   const left = () => pids.some((pid) => { try { process.kill(-pid, 0); return true; } catch { return false; } }) || stillThere(seen).length > 0;
-  if (pids.length) send('SIGTERM');
-  for (let n = 0; n < 60 && left(); n += 1) {
+  send('SIGTERM');
+  for (let n = 0; n < 60; n += 1) {
+    if (!left()) {
+      trace({ pids: [], seen, mark }); // what one of them started just before it ended
+      if (!left()) break;
+      send('SIGTERM');
+    }
     if (n >= 30) send('SIGKILL');
     await pause(100);
   }
@@ -54,7 +80,7 @@ async function clear({ pids, seen: known, dirs }) {
  * list: when this one is killed outright, as an app does with a command that takes too long, nothing here can run any more.
  */
 export async function safely(work) {
-  const held = { pids: [], seen: [], dirs: [] };
+  const held = { pids: [], seen: [], dirs: [], mark: null };
   const other = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: process.env.PATH } });
   other.on('error', () => {});
   other.stdin.on('error', () => {});
@@ -64,10 +90,17 @@ export async function safely(work) {
   const keep = {
     process(child) { if (child.pid) { held.pids.push(child.pid); tell(); } },
     dir(dir) { held.dirs.push(dir); tell(); },
+    /** What to start an app with, so that all it starts is known as ours, also once the app itself has ended. */
+    mark() {
+      held.mark ??= randomBytes(16).toString('hex');
+      tell();
+      return { [MARK]: held.mark };
+    },
     /** A package manager can give a server a group of its own, and then end. So look who belongs to whom while all are there. */
     look() {
-      const all = processes();
-      held.seen = [...new Map([...held.seen, ...held.pids.flatMap((pid) => [...family(pid, all)])])];
+      const seen = new Map(held.seen);
+      trace({ pids: held.pids, seen });
+      held.seen = [...seen];
       tell();
     },
     /** Stops all there is so far. More can come after it. */
