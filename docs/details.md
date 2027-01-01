@@ -61,6 +61,27 @@ It runs the command twice, in clean copies. First on the code before, which is w
 - What the command started is stopped after each half, and when the board itself is stopped or killed. On Windows that is left to you.
 - What your own branch broke and then mended can't be shown like this, as it worked before the branch. Nor can work that is on the main branch already.
 
+- A new file that the change brought isn't there before. So when the command failed only because it couldn't import that, nothing ran and it's refused too.
+
+<a id="compare"></a>**The same for whoever checks.** A checker's command that passes may have passed before the change as well. `--compare` runs it on both, in clean copies, and says what the two runs say together:
+
+```bash
+node .agent-board/board.mjs check api/rate-limits --compare "node --test test/limits.test.mjs"
+```
+
+| On the code before | On this work | What it says |
+| --- | --- | --- |
+| fails | passes | this is what the change does |
+| passes | fails | the change broke this |
+| fails | fails | not fixed, or the command is wrong |
+| passes | passes, and prints something else | it answers differently: was that asked for? |
+| passes | passes, and prints the same | nothing about the change |
+| couldn't start, in one of them | | can't tell |
+
+The fourth row finds what nobody wrote a test for. Let the command print the answer for twenty inputs near the change, and every one that changed is shown, before and now. Times, ports, temporary folders and the like are left out of that, and so is another order of the lines. When an answer changed and nobody asked for it, send the work back with a command that says what the answer has to be.
+
+What the runs said stays on the board with the answer: "Passed before, fails now".
+
 **Sending work back.** An agent that says `reject` has to show what is wrong: it needs a `check --run` of its own, on this very result, that ended with something other than 0. One that could not start, or that was stopped, is noted as "exit unknown" and doesn't count, by the same rules as above. Without one it's refused, and told the command to use. Then the reason comes with "Shown by", and whoever fixes it can see the same thing. For what no command can show, such as a page that looks wrong, `--cant-run "why not"` puts "Not run" and that in front of the reason. Short lines, as in `status`, show the reason alone. A person can always send work back, in their own words. The same goes for work that turns out wrong after it was confirmed: `check --run` works on that too, and puts nothing on the board until the `reject`. The crew itself, when a pull request can't go in, needs no run. An older copy of the board doesn't ask for any of this, and reads all of it.
 
 **In CI.** `checked` fails unless someone other than the author confirmed exactly this commit. Work pushed after the check hasn't been checked, so it fails for that. It goes by names people typed, so use it to catch what was forgotten, next to your branch rules and not in their place:

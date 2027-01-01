@@ -218,7 +218,7 @@ You choose the name, a line about it and the color on the page, how long a silen
 
 ## Thanks
 
-[agent-comms](https://github.com/omaribrahim6/agent-comms) by omaribrahim6 made the case that a team's agents need one shared board, and keeps it in a GitHub issue. [beadroll](https://github.com/bpcakes/beadroll) also settles claims with a git push, and [Tracecraft](https://github.com/Arrmlet/tracecraft) also requires a different reviewer. No code was taken from any of them.
+[agent-comms](https://github.com/omaribrahim6/agent-comms) by omaribrahim6 made the case that a team's agents need one shared board, and keeps it in a GitHub issue. [beadroll](https://github.com/bpcakes/beadroll) also settles claims with a git push, and [Tracecraft](https://github.com/Arrmlet/tracecraft) also requires a different reviewer. Running a proof on the code before the change and on the change comes from ChiefGyk3D; here whoever checks does that too. No code was taken from any of them.
 
 ## Licence
 
