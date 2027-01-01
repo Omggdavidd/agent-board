@@ -78,6 +78,17 @@ node .agent-board/board.mjs check api/rate-limits --compare "node --test test/li
 | passes | passes, and prints the same | nothing about the change |
 | couldn't start, in one of them | | can't tell |
 
+<a id="first-look"></a>**What to look at first.** Before anything else, `check` points at things in the change that are easy to miss. A program finds them, without a model, in well under a second:
+
+- text that looks like a key or password. Only the file and line are shown, never the text itself
+- a package that is new or has another version, and a command that runs by itself at every install
+- a test that is gone, skipped, or that leaves out all others
+- changes to CI, hooks, and files that tell agents what to do
+
+Nothing is refused because of it: each can be just what was asked for. That is for whoever checks to say. When the change touches logins, permissions, payments, what users type, file paths, shell commands, secrets or the network, an agent is asked one thing more, and writes down what it looked at and what it didn't.
+
+This is no security review and no scanner, and it never calls work safe. It goes by words in the code, so it misses what is written in another way.
+
 The fourth row finds what nobody wrote a test for. Let the command print the answer for twenty inputs near the change, and every one that changed is shown, before and now. Times, ports, temporary folders and the like are left out of that, and so is another order of the lines. When an answer changed and nobody asked for it, send the work back with a command that says what the answer has to be.
 
 What the runs said stays on the board with the answer: "Passed before, fails now".
