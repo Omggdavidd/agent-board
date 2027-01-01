@@ -469,10 +469,11 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const quick = []; // and take no time, such as a linter. Each piece has to pass those before it goes along
   const ready = suite ? room('tests', base).then(async (dir) => {
     // Each part by itself: one that fails before anyone changed anything says nothing about what is done here.
+    let bare = false;
     const passes = async (command) => {
       const began = Date.now();
       const { code } = await shell(quietly(command), dir);
-      if (code === 0 && Date.now() - began < QUICK) quick.push(command);
+      if (code === 0 && !bare && Date.now() - began < QUICK) quick.push(command); // the folder of a builder has this tool in it
       return code === 0;
     };
     let { build } = options.test ? {} : found;
@@ -480,9 +481,10 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       if (stopping) break;
       if (await passes(part)) { good.push(part); continue; }
       // A linter that reads the whole project also reads this tool, and says no to it. Then it runs without.
-      const before = quick.length;
-      if (!onlyBare && !stopping && withoutUs(dir)) {
-        if (await passes(part)) { onlyBare = part; good.push(part); quick.length = before; continue; }
+      if (!bare && !stopping && withoutUs(dir)) {
+        bare = true;
+        if (await passes(part)) { onlyBare = part; good.push(part); continue; }
+        bare = false;
         must(dir, 'checkout', '-q', '-f', '--detach', base);
       }
       if (stopping) break;
