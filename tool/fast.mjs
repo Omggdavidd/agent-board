@@ -284,7 +284,10 @@ export async function fast(ctx, options, { say, current, putAll, agreed }) {
   const count = (list) => [...Map.groupBy(list, (one) => one.name)].map(([name, those]) => `${name} in ${those.length} ${those.length === 1 ? 'session' : 'sessions'}`).join(', ');
   const apart = new Set(checks.map((one) => kin(one.app))).size > 1 || kin(seats[0].app) !== kin(checks[0].app);
   const atHub = place(log) && here('gh');
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+  // A second crew in the same minute gets a letter: a number would be one task's own branch.
+  const minute = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+  const used = (one) => existsSync(path.join(log.local, 'crew', `fast-${one}`)) || !!log.git(['for-each-ref', `refs/heads/crew/${one}`, `refs/remotes/${log.remote}/crew/${one}`], { allow: true }).out.trim();
+  const stamp = ['', ...'bcdefghijklmnopqrstuvwxyz'].map((letter) => minute + letter).find((one) => !used(one)) ?? `${minute}${randomUUID().slice(0, 8)}`;
   const branch = `crew/${stamp}`;
   const shared = log.remote !== '.' && main.startsWith('refs/remotes/');
   const folder = path.join(path.dirname(topOf(log, log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim())), `${path.basename(log.root)}-crew`, `fast-${stamp}.noindex`); // a Mac would read every file in it for its search, and that took most of one core
@@ -356,7 +359,6 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       writes.unshift(...all); // the connection dropped. It may be back the next time
     }
   };
-  const writing = setInterval(flush, WRITE);
   const usedFor = (task, check = false) => {
     const of = (one) => one.task === task.id && !!one.check === check;
     const mine = spent.filter(of);
@@ -421,7 +423,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
   const all = path.join(folder, 'all');
   const blob = (commit, file) => { const got = git(all, 'cat-file', 'blob', `${commit}:${file}`); return got.ok ? got.out : null; };
-  must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base);
+  try { must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base); } catch (error) { lock.free(); throw error; }
   const head = () => must(all, 'rev-parse', 'HEAD');
 
   let left = tasks.length;
@@ -902,6 +904,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
   const repairs = [];
 
+  const writing = setInterval(flush, WRITE); // last before the try, as it keeps the program alive until it is cleared
   try {
     suiteSoon();
     // A few begin at once. The others wait the ten seconds until it's known what is hardest, as that decides when all of it is over.
