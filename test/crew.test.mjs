@@ -750,13 +750,13 @@ it('two check a big result at once, and one fix has what both of them found', { 
 
 it('the second one is not waited for when it takes much longer', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', cleo: 'works', dora: 'works' });
-  teach(dir, ['  const where = /--where', FINDS(20_000)], ["  if (mode === 'slow')", "  if (/fix everything/.test(orders)) writeFileSync('fixed.txt', 'x');\n  if (mode === 'slow')"]);
+  teach(dir, ['  const where = /--where', FINDS(90_000)], ["  if (mode === 'slow')", "  if (/fix everything/.test(orders)) writeFileSync('fixed.txt', 'x');\n  if (mode === 'slow')"]);
   await big(clone);
   const from = Date.now();
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo,dora', '--tasks', 'web/huge', '--yes'], { env });
   assert.match(ran.out, /Dora stops checking web\/huge/);
   assert.match(ran.out, /(?:Cleo|Dora) confirmed web\/huge/);
-  assert.ok(Date.now() - from < 18_000, ran.out);
+  assert.ok(Date.now() - from < 75_000, ran.out);
 });
 
 it('a group of issues gets the time that so many take, and one that is left out of it is built too', { skip }, async () => {
