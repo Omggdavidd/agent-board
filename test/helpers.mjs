@@ -129,3 +129,32 @@ export async function team({ people = ['Alex', 'Sam'] } = {}) {
   );
   return { dir, remote, clones };
 }
+
+const until = async (true_, why) => {
+  for (let n = 0; n < 600; n += 1) { if (true_()) return; await new Promise((resolve) => setTimeout(resolve, 50)); }
+  throw new Error(why);
+};
+const runs = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/**
+ * Starts the board with a command that writes the process ids of all it started into `file`, stops the board itself once
+ * they are there, and waits until they are gone too. Gives how the board ended.
+ */
+export async function stopped(cwd, args, { file, signal, env = {} }) {
+  const child = spawn(process.execPath, [BOARD, ...args], { cwd, env: { ...bare, ...env } });
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (said += chunk));
+  const ended = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+  const pids = () => { try { return readFileSync(file, 'utf8').split('\n').slice(0, -1).map(Number); } catch { return []; } };
+  await until(() => pids().length === 2 || child.exitCode !== null, 'it never began');
+  if (child.exitCode !== null) throw new Error(said);
+  child.kill(signal);
+  const code = await ended;
+  try {
+    await until(() => !pids().some(runs), 'what it started goes on');
+  } finally {
+    for (const pid of pids()) try { process.kill(pid, 'SIGKILL'); } catch { /* it's gone, as it should be */ }
+  }
+  return { code, said };
+}
+/** What `stopped` starts: a shell, and a program that it started. */
+export const LASTING = (file) => `echo $$ > '${file}'; sleep 873 & echo $! >> '${file}'; wait`;

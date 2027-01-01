@@ -3,13 +3,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { localCheck, sweepChecks } from '../tool/check.mjs';
+import { localCheck, neverBegan, sweepChecks } from '../tool/check.mjs';
 import { openLog } from '../tool/git.mjs';
 import { plain, render } from '../tool/online.mjs';
 import { forPage } from '../tool/page.mjs';
 import { DEFAULTS, LIMITS, decide, readEvent, replay, view } from '../tool/rules.mjs';
 import { show, status } from '../tool/text.mjs';
-import { bare, BOARD, exec, git, SIGNALS, team, WINDOWS } from './helpers.mjs';
+import { bare, BOARD, exec, git, LASTING, SIGNALS, stopped, team, WINDOWS } from './helpers.mjs';
 
 const logAt = (cwd) => openLog({ cwd, ref: 'refs/agent-board/log', remote: 'origin' });
 const state = async (cwd) => JSON.parse((await exec(cwd, ['status', '--json'])).out);
@@ -146,17 +146,31 @@ describe('check command', { concurrency: 3 }, () => {
     assert.equal(existsSync(third), false);
   });
 
-  it('reject attaches failed runs and removes the copy; a stopped run has no exit code', { skip: SIGNALS }, async (t) => {
+  it('reject attaches failed runs and removes the copy; a command that a signal ended has the code a shell gives it', { skip: SIGNALS }, async (t) => {
     const { clones: [alex, sam] } = await team();
     const result = await finish(alex);
     const answer = await exec(sam, ['check', 'a', '--run', 'kill -TERM $$']);
-    assert.equal(answer.code, 1);
-    assert.match(answer.out, /Run stopped by SIGTERM; no exit code/);
+    assert.equal(answer.code, 143);
+    assert.match(answer.out, /Run ended by SIGTERM, which counts as exit code 143/);
     const folder = copyFrom(answer, t);
     assert.equal((await exec(sam, ['confirm', 'a', 'ok', '--result', result])).code, 2);
     ok(await exec(sam, ['reject', 'a', 'Stopped', '--result', result]));
-    assert.deepEqual((await taskAt(sam)).sentBack.ran, [{ command: 'kill -TERM $$', code: null }]);
+    assert.deepEqual((await taskAt(sam)).sentBack.ran, [{ command: 'kill -TERM $$', code: 143 }]);
     assert.equal(existsSync(folder), false);
+  });
+
+  it('a run that the board stopped counts as nothing, and what an agent started stops with the board', { skip: SIGNALS }, async (t) => {
+    const { clones: [alex, sam] } = await team();
+    await finish(alex);
+    for (const [signal, as, ends] of [['SIGTERM', 'Codex#1', 143], ['SIGKILL', 'Codex#1', null]]) {
+      const file = path.join(sam, '.git', `pids-${signal}`);
+      const { code, said } = await stopped(sam, ['check', 'a', '--as', as, '--run', LASTING(file), '--run', 'exit 3'], { file, signal });
+      copyFrom({ out: said }, t);
+      assert.equal(code, ends);
+      assert.doesNotMatch(said, /Running your command: "exit 3"/);
+    }
+    const saved = JSON.parse(readFileSync(localFiles(sam)[0], 'utf8'));
+    assert.deepEqual(saved.ran.map((run) => run.code), [null, null]);
   });
 
   it('keeps a failed start as an unknown exit, so an earlier pass cannot stand in for it', { skip: WINDOWS && "Windows doesn't let a program delete the folder it runs in" }, async (t) => {
@@ -279,6 +293,65 @@ function finished() {
   ];
 }
 const answer = (fields = {}) => ({ v: 1, type: 'confirm', task: 'a', of: 'd1', who: checker, at: 1002, checked: 'ok', ...fields });
+
+describe('a command that never began', () => {
+  const began = (command, text, code = 1) => assert.equal(neverBegan(command, { code, text }), null, `${command}: ${text}`);
+  const never = (command, text, code = 1) => { const found = neverBegan(command, { code, text }); assert.ok(found, `${command}: ${text}`); return found.tip; };
+
+  it('is known by its exit code, or by what shells, package managers and runners say of a name in it', () => {
+    for (const code of [126, 127]) assert.match(neverBegan('x', { code }).why, new RegExp(`^could not start \\(exit code ${code}\\)$`));
+    for (const [command, text] of [
+      ['npm run lint', 'npm error Missing script: "lint"\nnpm error\nnpm error To see a list of scripts, run:\nnpm error   npm run'],
+      ['npm t', 'npm ERR! Missing script: "test"'],
+      ['npm run lint', '\u001b[31mnpm error\u001b[39m Missing script: "lint"'],
+      ['pnpm run lint', ' ERR_PNPM_NO_SCRIPT  Missing script: lint\n\nCommand "lint" not found.'],
+      ['pnpm run lint', 'Error: ERR_PNPM_NO_SCRIPT\n\n  × Missing script: lint\n  help: Command "lint" not found.'],
+      ['pnpm lint', 'Error: ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL\n\n  × Command "lint" not found\n'],
+      ['yarn lint', 'yarn run v1.22.22\nerror Command "lint" not found.\n'],
+      ['node --run lint', 'Missing script: "lint" for /x/package.json\n\nAvailable scripts are:\n'],
+      ['node --test test/a.test.mjs', "Could not find 'test/a.test.mjs'"],
+      ['npm run lint', 'npm error code ENOENT\nnpm error syscall open\nnpm error enoent Could not read package.json: Error: ENOENT', 254],
+      ['npx mocha test/a.js', 'Error: No test files found: "test/a.js"'],
+      ['npx vitest run nope', 'filter:  nope\n\nNo test files found, exiting with code 1'],
+      ['npx jest nope', 'No tests found, exiting with code 1\nRun with `--passWithNoTests`'],
+      ['pytest tests/a.py', '=== no tests ran in 0.00s ===\nERROR: file or directory not found: tests/a.py\n'],
+      ['node src/a', "node:internal/modules/cjs/loader:1568\n  throw err;\n  ^\n\nError: Cannot find module '/tmp/copy/src/a'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)"],
+      ["node -e 'require(\"./src/a.js\")'", "Error: Cannot find module './src/a.js'\nRequire stack:\n- /tmp/copy/[eval]\n    at Module._resolveFilename"],
+      ["node --input-type=module -e 'import \"./src/a.mjs\"'", "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/tmp/copy/src/a.mjs' imported from /tmp/copy/[eval1]\n    at"],
+      ['python3 tools/a.py', "/usr/lib/Python.app/Contents/MacOS/Python: can't open file '/tmp/copy/tools/a.py': [Errno 2] No such file or directory", 2],
+      ['python3 -m pytst', '/usr/bin/python3: No module named pytst'],
+      ['ruby a.rb', 'ruby: No such file or directory -- a.rb (LoadError)'],
+      ['make tset', "make: *** No rule to make target `tset'.  Stop.", 2],
+      ['cd web && npm test', '/bin/sh: line 0: cd: web: No such file or directory'],
+      ['node x < a.json', 'sh: 1: cannot open a.json: No such file', 2],
+      ['lintt src | tail -20; exit 1', '/bin/sh: lintt: command not found'],
+      ["node -e 'this is no code'", "[eval]:1\nthis is no code\n     ^^\n\nSyntaxError: Unexpected identifier 'is'\n    at makeContextifyScript (node:internal/vm:194:14)"],
+    ]) never(command, text);
+    assert.match(never('npm run a$b', 'npm error Missing script: "a$b"'), /<name>/, 'nothing a shell would read goes into what it is told to type');
+  });
+
+  it("is not seen in the app's own errors, in what the project names itself, or beside a test that failed", () => {
+    for (const [command, text] of [
+      ['node cli.mjs find a4', "Could not find 'a4'"],
+      ['node cli.mjs find a4', "Error: Could not find 'a4'\n    at find (file:///x/orders.mjs:3:9)"],
+      ['node cli.mjs /nope.csv', "Error: can't open file /nope.csv"],
+      ['node cli.mjs a', "Error: Cannot find module 'a'\n    at load (file:///x/plugins.mjs:3:9)"],
+      ['npm run all', 'npm error Missing script: "lnt"'],
+      ['npm run all', '> all\n> cd web && npm ci\n\nnpm error code ENOENT\nnpm error enoent Could not read package.json: Error: ENOENT', 254],
+      ['node -e \'require("left")\'', "Error: Cannot find module 'left'\nRequire stack:\n- /tmp/copy/[eval]\n    at Module._resolveFilename"],
+      ['npm test', "> node --test test/gone.test.mjs\n\nCould not find 'test/gone.test.mjs'"],
+      ['node src/a.mjs', "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/x/src/gone.mjs' imported from /x/src/a.mjs"],
+      ['make app', "make: *** No rule to make target `a.c', needed by `app'.  Stop."],
+      ['node src/a.mjs', '/bin/sh: git-lfs: command not found\nsaid: wrong'],
+      ['cat docs/guide.txt', 'cat: docs/guide.txt: No such file or directory'],
+      ['node --test test/a.test.mjs', "Could not find 'test/a.test.mjs'\n✖ small letters find it too (0.4ms)"],
+      ['npx vitest run', ' Tests  1 failed | 3 passed (4)\nNo test files found, exiting with code 1'],
+      ["node -e 'JSON.parse(\"{\")'", "<anonymous_script>:1\n{\n\nSyntaxError: Expected property name\n    at JSON.parse (<anonymous>)\n    at [eval]:1:6"],
+      ['x', ''],
+    ]) began(command, text);
+    for (const code of [0, null]) began('npm run lint', 'npm error Missing script: "lint"', code);
+  });
+});
 
 describe('check entries and views', () => {
   it('validates run reports when reading, and refuses failed or unknown last runs on replay', () => {

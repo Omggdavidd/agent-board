@@ -724,8 +724,10 @@ export function decide(board, raw, now) {
 export const ran = (entry) => entry.ran.filter(({ before }) => !before).map(({ command, code, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 /** Copies from before runs were kept drop a result with no proof in words, so the commands are written there too. */
 export const proofOf = (runs) => (runs?.length ? clean(`Ran ${runs.map(({ command }) => command).join(' && ')}`, 300) : '');
+/** Whether a run shows that something is wrong. With 126 and 127 a shell says that there was nothing it could run. */
+export const showsFault = ({ code }) => !!code && code !== 126 && code !== 127;
 /** What the runs of a result or a rejection show, [our words, their command] for each: what it fixed, or what is wrong with it. */
-export const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => code || before).map(({ command, before }) => [before ? 'Failed before, passes now' : 'Shown by', clean(command, 300)]);
+export const shows = (entry) => (entry?.ran ?? []).filter((run) => showsFault(run) || run.before).map(({ command, before }) => [before ? 'Failed before, passes now' : 'Shown by', clean(command, 300)]);
 /** An answer to a result, and those of others who were still checking it then. */
 export const answers = (first) => (first ? [first, ...(first.also ?? [])] : []);
 /** Entries from before runs were kept say nothing about them, which isn't the same as running nothing. */

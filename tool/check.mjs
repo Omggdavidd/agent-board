@@ -2,8 +2,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
+import { safely } from './eyes.mjs';
 import { BoardError } from './git.mjs';
 import { LIMITS, Refused, clean, kept, label, readRuns } from './rules.mjs';
 
@@ -163,28 +164,146 @@ const PASSED = 6;
 const FAILED = 60;
 const WIDE = 300;
 
-/** Runs one command, and gives how it ended: { code, signal }. What stops the board stops it too. */
-export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say }) => new Promise((resolve) => {
-  const child = spawn(command, { cwd: folder, shell: true, stdio, env });
-  const stop = (signal) => child.kill(signal);
-  const interrupt = () => stop('SIGINT');
-  const terminate = () => stop('SIGTERM');
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', terminate);
+// --- A command that never began ---
+
+/** The words of a command that could name a file, as git writes one. */
+export const words = (command) => command.split(/[\s"'`=;|&()<>,]+/).filter((word) => word && !word.startsWith('-')).map((word) => path.posix.normalize(word).replace(/\/$/, ''));
+
+const SHELL = String.raw`^(?:\S*\/)?(?:ba|da|z|k)?sh: (?:line )?(?:\d+: )?`;
+const PYTHON = String.raw`^.*python[\d.]*(?:\.exe)?: `;
+const FROM_IT = String.raw`\[(?:eval|stdin)\d*\]`; // code that stands in the command itself
+/**
+ * What shells, package managers and test runners say, in their own form, when a name leads nowhere. Only a name that
+ * stands in the command counts: one that the project's own code gives is a fault in there.
+ */
+const NOWHERE = [
+  ['script', /^npm (?:error|ERR!) missing script: "?([^"\n]+)"?$/gim],
+  ['script', /^Missing script: "([^"\n]+)" for .*package\.json$/gm], // node --run
+  ['script', /\bERR_PNPM_NO_SCRIPT\b\s+(?:× )?Missing script: (.+)$/gm],
+  ['script', /\bERR_PNPM_RECURSIVE_\w+\b\s+(?:× )?(?:Command|None of the (?:selected )?packages has a) "([^"\n]+)"/gm],
+  ['script', /^error Command "([^"\n]+)" not found\.$/gm], // yarn
+  ['script', /^Usage Error: Couldn't find a script named "([^"\n]+)"/gm],
+  ['script', /^error: Script not found "([^"\n]+)"/gm], // bun
+  ['file', /^Could not find '([^'\n]+)'$/gm, /--test(?![\w-])/], // node --test, and only that
+  ['file', /^Error: No test files found: "([^"\n]+)"/gm], // mocha
+  ['file', /^ERROR: file or directory not found: (.+)$/gm], // pytest
+  ['file', /^Error: Cannot find module '([^'\n]+)'\n\s+at .*internal\/modules\//gm],
+  ['file', new RegExp(String.raw`^Error: Cannot find module '(\.[^'\n]+|/[^'\n]+)'\nRequire stack:\n- (?:.*${FROM_IT}|internal/preload)$`, 'gm')],
+  ['file', new RegExp(String.raw`^Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module '([^'\n]+)'(?: imported from .*(?:/|${FROM_IT}))?$`, 'gm')],
+  ['file', new RegExp(String.raw`${PYTHON}can't open file '([^'\n]+)'`, 'gim')],
+  ['module', new RegExp(String.raw`${PYTHON}No module named '?([\w.]+)`, 'gim')],
+  ['file', /^ruby: No such file or directory -- (.+?) \(LoadError\)$/gm],
+  ['file', /^Can't open perl script "([^"\n]+)"/gm],
+  ['file', /^Could not open input file: (.+)$/gm, /\bphp/],
+  ['file', new RegExp(`${SHELL}(?:cd: )?([^:\\n]+): No such file or directory$`, 'gm')],
+  ['file', new RegExp(`${SHELL}(?:cd: can't cd to|cannot open) ([^:\\n]+)(?:: No such file)?$`, 'gm')],
+  ['program', new RegExp(`${SHELL}([^:\\n]+): (?:command )?not found$`, 'gm')],
+  ['program', /^zsh:(?:\d+:)? command not found: (.+)$/gm],
+  ['target', /^g?make(?:\[\d+\])?: \*\*\* No rule to make target [`']([^'\n]+)'/gm],
+  ['tests', /^error: no (?:test|bin|example|bench) target named [`']([^`'\n]+)[`']/gm], // cargo
+];
+/** The same without a name of their own. A package manager can pass on a 1 for a program that isn't there. */
+const NOTHING = new RegExp(String.raw`^No tests? (?:files )?found, exiting with code \d+$|^(?:Error: )?No tests found\.?\n(?:=+|.*Make sure that arguments)|^(?:=+ )?no tests ran in \d|^'[^'\n]+' is not recognized as an internal|${SHELL}[^:\n]+: (?:command )?not found\n(?:.*node_modules missing.*\n)?\W*ELIFECYCLE\b`, 'im');
+/** npm where there is no package.json: the first thing it says, as a script of the project can start npm elsewhere. */
+const NO_PACKAGE = /^(?:npm (?:error|ERR!) .*\n)*?npm (?:error|ERR!) enoent Could not read package\.json/;
+/** Node and a shell on the command itself. In a file of the project it is the project's fault, and the first line names that. */
+const BROKEN = new RegExp(String.raw`^(?:\[eval\]|file:\S*/\[eval\d*\]):\d+\n[^]{0,4000}?^SyntaxError: .*\n\s+at (?:makeContextifyScript|compileSourceTextModule|new Script) `, 'm');
+const BROKEN_SHELL = /^(?:\S*\/)?(?:ba|da|z|k)?sh: (?:-c: )?(?:line )?(?:\d+: )?syntax error/i;
+/** A test that ran and failed: then that is why the command did, whatever else it says. */
+const FAILED_TEST = /^[ \t]*(?:✖|✗|✕|not ok \d|--- FAIL|FAILED \()|\b[1-9]\d* (?:failed|failing|failures?)\b/m;
+const ENDED = 64 * 1024; // what a command says that never began is short, and comes last
+
+/**
+ * Why a command that failed says nothing about the code, as { why, tip }, or null: it never began. The one judgement for
+ * `done --proves`, `add --shown` and the run behind a `reject`. `text` is what it said, where the board kept that.
+ */
+export function neverBegan(command, { code, text = '' }) {
+  const said = clean(text.slice(-ENDED), ENDED, true);
+  const byCode = code === 126 || code === 127;
+  if (!code || (!byCode && FAILED_TEST.test(said))) return null;
+  const inIt = words(command).map((word) => word.replace(/^(?:\.\.\/|\$\{?\w+\}?\/)+/, ''));
+  const named = (name) => inIt.find((word) => name === word || name.endsWith(`/${word}`));
+  const nowhere = () => {
+    for (const [kind, form, needs] of NOWHERE) {
+      if (needs && !needs.test(`${command}\n${said}`)) continue;
+      for (const [, name] of said.matchAll(form)) {
+        const word = named(path.posix.normalize(name.replaceAll('\\', '/'))) ?? (kind === 'script' && name === 'test' && /\bnpm (?:t|tst)\b/.test(command) ? name : undefined);
+        if (word) return [kind, word];
+      }
+    }
+    return null;
+  };
+  const [kind, name] = nowhere() ?? (byCode ? [code] : NOTHING.test(said) ? ['tests'] : NO_PACKAGE.test(said) ? ['package'] : BROKEN.test(said) || BROKEN_SHELL.test(said) ? ['code'] : []);
+  if (!kind) return null;
+  const safe = name && /^[\w@.:/-]+$/.test(name) ? name : '<name>';
+  const bug = (look) => `If it should be there, as when the docs name it, that is the bug. Show it with a command that looks for it, such as: ${look}`;
+  const tip = {
+    script: `There is no script ${JSON.stringify(name)}. ${bug(`grep '"${safe}":' package.json`)}`,
+    file: `There is no ${JSON.stringify(name)}. ${bug(`test -e ${safe}`)}`,
+    target: `There is no target ${JSON.stringify(name)}. ${bug(`grep '^${safe}:' Makefile`)}`,
+    package: 'There is no package.json.',
+    tests: 'It found nothing to run.',
+    code: 'The code in the command itself has a mistake.',
+    126: 'What it names is no program that can be run.',
+  }[kind] ?? `There is no such ${kind === 'module' ? 'module' : 'command'} there. If it comes with the project's packages, install those first, in the same command, such as "npm ci && npm test".`;
+  return { why: `could not start${byCode ? '' : ', by what it says'} (exit code ${code})`, tip };
+}
+
+// --- Running one ---
+
+/**
+ * Runs `work`, and stops all that it started when the board ends, also when that is killed outright: see `safely`. `keep`
+ * is null on Windows, which has no groups of processes to stop.
+ */
+export function alone(work, stopped) {
+  if (process.platform === 'win32') return work(null);
+  return safely(async (keep) => {
+    const tell = () => console.error(stopped);
+    for (const signal of SIGNALS) process.once(signal, tell);
+    try { return await work(keep); } finally { for (const signal of SIGNALS) process.off(signal, tell); }
+  });
+}
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const LOOK = 2_000;
+/** Goes on looking at what this one starts, for `keep` to stop. Gives what ends that. */
+export function watch(keep, child) {
+  keep.process(child);
+  const timer = setInterval(() => keep.look(), LOOK);
+  return () => clearInterval(timer);
+}
+
+/** The exit code as a shell gives it, also for a crash. Null for a command that never got one. */
+export const codeOf = (code, signal) => (signal ? 128 + (constants.signals[signal] ?? 0) : Number.isInteger(code) && code >= 0 ? Math.min(code, 255) : null); // Windows has far higher ones than the board takes
+
+/** Runs one command, and gives how it ended: { code, signal, stopped }. What stops the board stops it too, and then it has no code. */
+export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say, keep = null }) => new Promise((resolve) => {
+  const child = spawn(command, { cwd: folder, shell: true, stdio, env, detached: !!keep });
+  const over = keep && watch(keep, child);
+  let stopped = false;
+  const stop = (signal) => {
+    stopped = true;
+    if (!keep) child.kill(signal);
+  };
+  for (const signal of SIGNALS) process.on(signal, stop);
   child.once('error', (error) => say(`Could not start: ${error.message}`));
   child.once('close', (code, signal) => {
-    process.off('SIGINT', interrupt);
-    process.off('SIGTERM', terminate);
-    resolve({ code, signal });
+    for (const one of SIGNALS) process.off(one, stop);
+    over?.();
+    resolve({ code: stopped ? null : codeOf(code, signal), signal, stopped, pid: child.pid });
   });
 });
 
 /**
  * Runs what this worker typed, in order, and adds each to `ran`; true when all passed. `still` says whether the folder
  * holds what is being tested: in someone's own folder another agent can change it halfway, and then the run says nothing
- * about the commit. `quiet` is a folder for the output, when it's an agent that reads it.
+ * about the commit. `quiet` is a folder for the output, when it's an agent that reads it. With `leaves` false nothing it
+ * started goes on afterwards. A person's own runs keep their terminal, so what those start is left to them.
  */
-export async function runAll({ env = runEnv(), ran, folder, commands, say, save = () => {}, still, here = false, untracked = false, quiet, all = true }) {
+export function runAll({ leaves = true, ...all }) {
+  return leaves || !all.quiet ? runEach(all) : alone((keep) => runEach({ ...all, keep }), 'Stopped. That run counts as unknown.');
+}
+
+async function runEach({ env = runEnv(), ran, folder, commands, say, save = () => {}, still, here = false, untracked = false, quiet, all = true, keep }) {
   let passed = true;
   if (ran.length + commands.length > LIMITS.runs) throw new Refused(`One result can keep at most ${LIMITS.runs} runs.`);
   for (const command of commands) {
@@ -194,17 +313,18 @@ export async function runAll({ env = runEnv(), ran, folder, commands, say, save 
     save();
     say(`Running your command: ${JSON.stringify(command)}`);
     const words = quiet && output(quiet);
-    const ended = await ends(command, { folder, stdio: words?.stdio, env, say });
-    // A failure to start has an OS error number, not a command's exit code.
+    const { code, signal, stopped } = await ends(command, { folder, stdio: words ? words.stdio : undefined, env, say, keep: words ? keep : null });
     const moved = still && !still();
-    run.code = !moved && Number.isInteger(ended.code) && ended.code >= 0 ? ended.code : null;
+    if (words) say(words.end(code === 0));
+    const never = neverBegan(command, { code, text: words ? readFileSync(words.file, 'utf8') : '' });
+    run.code = moved || never ? null : code;
     save();
-    if (words) say(words.end(run.code === 0));
     if (moved) say('Tracked files or the commit in this folder changed while that ran, so it says nothing about the result. It counts as unknown.');
-    else say(run.code === null ? `Run stopped${ended.signal ? ` by ${ended.signal}` : ''}; no exit code.` : `Run ended with exit code ${run.code}.`);
-    process.exitCode = run.code ?? 1;
+    else if (never) say(`That ${never.why}, so it says nothing about the result, and counts as unknown. ${never.tip}`);
+    else say(code === null ? `Run stopped${signal ? ` by ${signal}` : ''}; no exit code.` : signal ? `Run ended by ${signal}, which counts as exit code ${code}.` : `Run ended with exit code ${code}.`);
+    process.exitCode = (moved ? null : code) ?? 1;
     if (run.code !== 0) passed = false;
-    if (!passed && !all) break;
+    if (stopped || (!passed && !all)) break;
   }
   return passed;
 }
