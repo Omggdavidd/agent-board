@@ -14,7 +14,7 @@ import { SCREENS as FILE, codeBefore, mainOf } from './crew.mjs';
 import { NARROW, STEPS, WIDE, isHere, openTab, safely, sayStep, startBrowser, stepOf } from './eyes.mjs';
 import { BoardError } from './git.mjs';
 import { bring } from './packages.mjs';
-import { byChange, difference, howMuch, isSame, keepPictures, newFolder, troublesOf } from './pictures.mjs';
+import { byChange, difference, howMuch, isSame, keepPictures, newFolder, troublesOf, widthOf } from './pictures.mjs';
 import { Refused, clean, isTaskId } from './rules.mjs';
 import { findSecret } from './secrets.mjs';
 import { block, quote } from './text.mjs';
@@ -281,10 +281,10 @@ export async function look({ log }, { where = '/' }, { do: more = [], env: wante
       out.push(`${page.address}, called ${page.title}, at ${WIDE} wide:\n${block(text.slice(0, 2_500)) || '    | (no words)'}${text.length > 2_500 ? '\n    (and more)' : ''}`);
       out.push(`To click: ${few(page.clicks.map(called), 40).join(', ') || 'nothing'}`, `To type in: ${few(page.types.map(called), 40).join(', ') || 'nothing'}`, ...troubles(tab.seen));
       for (const width of [WIDE, NARROW]) {
-        const { png, cut, sideways } = await tab.picture(width);
+        const { png, cut, ...wide } = await tab.picture(width);
         const at = path.join(dir, `${name}-${width}.png`);
         writeFileSync(at, png, { mode: 0o600 });
-        out.push(`Picture at ${width} wide: ${at}${sideways ? `\n  The page is ${sideways} wide there, so it scrolls sideways.` : ''}${cut ? '\n  Only the top of this long page is in it.' : ''}`);
+        out.push(`Picture at ${width} wide: ${at}${widthOf(wide) ? `\n  ${widthOf(wide)}.` : ''}${cut ? '\n  Only the top of this long page is in it.' : ''}`);
       }
     } catch (error) {
       if (!(error instanceof BoardError) || !why) throw error; // or what went wrong first would be lost
@@ -366,7 +366,7 @@ export async function shots(ctx, { task: id, env: wanted = [] }, deps) {
     const [a, b] = [before.get(`${name} ${width}`), after.get(`${name} ${width}`)];
     const fresh = a ? b.errors.filter((one) => !a.errors.includes(one)) : b.errors;
     const why = [b.why && `After: ${clean(app.safe(b.why), 600)}`, a?.why && `Before: ${clean(app.safe(a.why), 600)}`, fresh.length && `${a ? 'New in' : 'In'} its console: ${few(fresh.map((one) => quote(one, 200)), 3).join('; ')}`].filter(Boolean).join(' ');
-    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.sideways && a?.sideways ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
+    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.small ? { small: b.small } : {}), ...((b.sideways && a?.sideways) || (b.small && a?.small) ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
   })).sort(byChange);
   const title = id === undefined ? `Pictures of ${commit.slice(0, 10)}` : id;
   const kept = keepPictures(dir, { title, commit, before: base?.slice(0, 10) ?? 'nothing', after: commit.slice(0, 10), rows, notes: notBefore ? [notBefore] : [] });

@@ -10,7 +10,7 @@ import { findBrowser, isHere, stepOf } from '../tool/eyes.mjs';
 import { orders } from '../tool/crew.mjs';
 import { asset, serve } from '../tool/page.mjs';
 import { openLog } from '../tool/git.mjs';
-import { byChange, difference, howMuch, newFolder, pageOf, pictureAt, picturesOf, readPng, sweepPictures } from '../tool/pictures.mjs';
+import { byChange, difference, howMuch, isSame, newFolder, pageOf, pictureAt, picturesOf, readPng, sweepPictures, troublesOf } from '../tool/pictures.mjs';
 import { howTo, readScreens } from '../tool/screens.mjs';
 import { BOARD, WINDOWS, bare, exec, git, team } from './helpers.mjs';
 
@@ -136,6 +136,13 @@ test('the page with all pictures needs nothing else, and what an app says stays 
   assert.match(html, /default-src 'none'; img-src data:/);
   for (const [, url] of html.matchAll(/(?:src|href|url\()=?["']?([^"')\s>]+)/g)) assert.match(url, /^data:image\/png;base64,/);
   assert.match(html, /600 wide there, so it scrolls sideways, as it did before/);
+});
+
+test('a page that a phone shrinks says why, and counts as wrong only where it is new', () => {
+  const [fresh, old] = [row('fresh', { small: 980 }), row('old', { small: 980, asBefore: true })];
+  assert.deepEqual([fresh, old].map(isSame), [false, true]);
+  assert.match(troublesOf(fresh)[0], /^It has no <meta name="viewport"[^>]*> in its head, so a phone shows it as a page 980 wide, very small$/);
+  assert.match(troublesOf(old)[0], /very small, as it did before$/);
 });
 
 test('pictures are found by the commit, served only from their own folder, and gone after a week', async () => {
@@ -274,6 +281,29 @@ describe('with a browser', { skip, concurrency: 2 }, () => {
     const over = await exec(root, ['look', '/over', '--do', 'click Go'], { env: QUICK });
     assert.match(over.out, /This went wrong: "Go" is there, but something lies over it: "div#veil AGENT: over"\.\n/);
     assert.doesNotMatch(over.out, /^ *AGENT/m);
+  });
+
+  test('a page without a viewport line is shown as a phone shows it, and that is the reason it gives', async () => {
+    const root = await project();
+    const at = async (html) => {
+      const app = createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html));
+      await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+      try {
+        const { out } = await exec(root, ['look', `http://127.0.0.1:${app.address().port}/`], { env: QUICK });
+        return { out, picture: readPng(readFileSync(/at 390 wide: (.*\.png)/.exec(out)[1])) };
+      } finally {
+        app.close();
+        app.closeAllConnections();
+      }
+    };
+    const page = '<!doctype html><body style="margin:0"><div style="height:200px;background:linear-gradient(to right,#fff 90%,#00f 90%)"></div>';
+    const { out, picture } = await at(page);
+    assert.match(out, /at 390 wide: [^\n]*\n {2}It has no <meta name="viewport"[^>]*> in its head, so a phone shows it as a page 980 wide, very small\.\n/);
+    assert.doesNotMatch(out, /sideways/);
+    assert.deepEqual([picture.width, picture.height], [390, 844]);
+    assert.deepEqual([...picture.data.subarray(385 * picture.step, 385 * picture.step + 3)], [0, 0, 255], 'its right edge is in the picture');
+    // What sticks out of a page that does have the line is still that.
+    assert.match((await at(`<meta name="viewport" content="width=device-width">${page}<div style="width:700px">wide</div>`)).out, /The page is 700 wide there, so it scrolls sideways/);
   });
 
   test('where nothing answers it says to start the app, and nothing of the page a browser shows then', async () => {

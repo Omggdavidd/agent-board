@@ -138,6 +138,15 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     assert.deepEqual(titles(p), ['In no area']);
   });
 
+  it('says why a phone shrinks a page that was taken a picture of', async () => {
+    const data = send(boardOf(TEAM), 12);
+    const one = { width: 390, changed: 0, before: null, after: null, why: null, sideways: null };
+    data.groups.done[0].pictures = { at: 1, rows: [{ ...one, name: 'fresh', small: 980 }, { ...one, name: 'old', small: 980, asBefore: true }] };
+    const said = (await open(data)).text('.pictures');
+    assert.match(said, /fresh at 390 wide[^]*no <meta name="viewport"[^>]*> in its head, so a phone shows it 980 wide, very small/);
+    assert.match(said, /Looks the same: old at 390$/);
+  });
+
   it('keeps the area over a refresh, takes it from the address, and ignores one that is not there', async () => {
     const lines = [...TEAM, [11, 'Sam', 'add', 'web/new']];
     const p = await open(send(boardOf(TEAM), 12), '#area=web');

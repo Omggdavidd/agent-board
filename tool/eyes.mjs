@@ -468,18 +468,24 @@ export async function openTab(browser, width = WIDE) {
     /** Waits until these words can be seen on the page. */
     async shows(text) { await until(() => inside('shows', text), `${quote(text)} can't be seen on the page.`); },
     describe: () => inside('describe'),
-    /** A picture of the whole page at this width, as { png, height, cut, sideways }. */
+    /**
+     * A picture of the whole page at this width, as { png, height, cut, sideways, small }. `small` is how wide a phone
+     * lays out a page that doesn't ask for the phone's own width. It then shrinks it until it fits, and so does this.
+     */
     async picture(wide = width) {
       if (wide !== width) { width = wide; await size(wide); await settled(5_000); }
       await inside('through', TALL); // what only loads or appears once someone scrolls to it
       await settled(10_000);
       const { cssContentSize: all } = await ask('Page.getLayoutMetrics');
-      const sideways = all.width > wide + 1 ? Math.ceil(all.width) : null;
+      const full = all.width > wide + 1 ? Math.ceil(all.width) : null;
+      const small = full && (await inside('wider', wide)) ? full : null;
+      const sideways = small ? null : full;
+      const scale = small ? wide / small : 1;
       // A phone shows a page that is too wide smaller, and the part below it then counts too. So go by what is there.
-      const long = sideways ? await inside('bottom') : all.height;
-      const height = Math.max(SIZES[wide].height, Math.min(Math.ceil(long), TALL));
-      const { data } = await ask('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: wide, height, scale: 1 } });
-      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways };
+      const long = full ? await inside('bottom') : all.height;
+      const height = Math.max(Math.round(SIZES[wide].height / scale), Math.min(Math.ceil(long), TALL));
+      const { data } = await ask('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: small ?? wide, height, scale } });
+      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways, small };
     },
     async close() {
       deaf();
@@ -598,6 +604,8 @@ function page([roles, what, ...args]) {
         document.adoptedStyleSheets.push(sheet);
       }
     },
+    /** Whether the page was given more room than this. What only sticks out of it doesn't count here. */
+    wider: (than) => matchMedia(`(min-width: ${than + 2}px)`).matches,
     bottom: () => all().filter(visible).reduce((most, node) => Math.max(most, node.getBoundingClientRect().bottom + scrollY), 0),
     shows: (wanted) => flat(text()).toLowerCase().includes(flat(wanted).toLowerCase()),
     find(kind, wanted) {
