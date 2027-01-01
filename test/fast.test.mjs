@@ -138,7 +138,7 @@ it('what is sent back is fixed and checked again before it goes along', { skip }
   const { clone } = await set({ ann: 'careless', bob: 'works' });
   const ran = await fast(clone);
   assert.match(ran.out, /Bob sent web\/one back: The file says unfinished/, ran.err + ran.out);
-  assert.match(ran.out, /2 of 2 done[^]*sent work back 2 times/);
+  assert.match(ran.out, /2 of 2 done[^]*sent work back 2 times[^]*All agents together worked[^]*What the checks caught, before it reached you:\n- web\//);
   assert.doesNotMatch(git(clone, 'show', `${branchOf(ran)}:one.txt`), /unfinished/);
   const one = (await tasksOf(clone))['web/one'];
   assert.equal(one.state, 'done');

@@ -372,7 +372,7 @@ node .agent-board/board.mjs crew --fast
 2. **The check begins together with the work.** Another agent, from another app when you have two, writes its own tests from the task while it is being built. So they can't be written to fit the result. Once the work is there they run on it, and that agent decides: is all of it done, and does something that worked before behave differently now?
 3. **A program does what needs no thought:** commits, putting everything on one branch, running all of the tests on the sum of it again and again, and writing on the board who did what. Two tests that were added at the same place of one file it keeps both of by itself. When two changed the same line of code, the agent that came second puts it together.
 4. **Nobody waits at the end.** An agent with nothing left takes over a fix from a busy one, or starts on what takes long as well. The first to be ready counts, and the other is stopped.
-5. **One pull request,** which you merge. It says for each task who built it, who checked it and how often it was sent back.
+5. **One pull request,** which you merge. It says for each task who built it, who checked it and how often it was sent back. In the terminal you also get what the checks caught, and how long all agents together worked for it.
 
 **What another agent didn't confirm isn't in it.** It is taken out again and stays on a branch of its own on your computer, with the reason. When other work was already built on it, it can't be taken out: then the pull request is a draft and says so at the top. The same goes when the tests fail on the sum of everything and nobody could repair it.
 

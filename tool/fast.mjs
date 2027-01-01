@@ -302,6 +302,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return counts && sums.size ? { used: [...sums.values()] } : {};
   };
   const spent = [];
+  const caught = []; // what a check sent back, in the order it did
+  let worked = 0; // all agents' time, added up
 
   /** One turn of an agent, in a new session or going on with one: { text, ok, session }. */
   async function turn(one, cwd, prompt, { session = null, name, task, check = false, effort = 'high', ms = 20 * 60 * SECOND, on } = {}) {
@@ -321,12 +323,14 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       if (state.over && !state.closing) { state.closing = true; setTimeout(() => end(child), 800).unref(); }
     };
     const more = { AGENT_BOARD_AS: `${one.name}#${name}` };
+    const from = Date.now();
     const common = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
     const { code, text } = warm
       ? await run(one.known.bin, warm.args({ session: state.session, again: !!session, effort }), { cwd, input: prompt, ms, each, on, more })
       : one.own ? await run('sh', ['-c', one.own], { cwd, input: prompt, ms, each, on, more })
         : await run(one.known.bin, one.known.args({ prompt, common, job: 'check', session: state.session }), { cwd, input: one.known.given ? '' : prompt, ms, each, on, more });
     to.end();
+    worked += Date.now() - from;
     if (!warm) Object.assign(state, { text: text.trim(), ok: code === 0, session: null });
     if (state.used && task) spent.push({ task: task.id, app: one.name, check, in: state.used[0], cached: state.used[1], out: state.used[2] });
     return state;
@@ -636,6 +640,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (verdict) {
       tell(`${who.name} sent ${task.id} back: ${sentence(words, 200)}`);
       task.sent += 1;
+      if (!task.mend) caught.push(`${task.id}: ${sentence(words, 240)}`);
       if (!task.mend) write(me, asOf(task, { type: 'reject', why: words || 'It said no, and not why.', ran: kept?.code ? [kept] : [], ...usedFor(task, true) }));
     }
     if (round >= ROUNDS || !verdict) return settle(task, 'unconfirmed');
@@ -744,6 +749,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     }
     const back = tasks.reduce((sum, task) => sum + task.sent, 0);
     say(`\n${stopping ? `Stopped, as ${stopping}. ` : ''}${done.length} of ${tasks.length} done and confirmed by another agent, in ${took}.${back ? ` Checks sent work back ${back === 1 ? 'once' : `${back} times`} before it got in.` : ''}`);
+    say(`All agents together worked ${minutes(worked)}, which took ${took} as they did it at the same time.`);
+    if (caught.length) say(`What the checks caught, before it reached you:\n${caught.slice(0, 8).map((line) => `- ${line}`).join('\n')}${caught.length > 8 ? `\n- and ${caught.length - 8} more, on the board` : ''}`);
     if (suite && done.length && !stopping) say(last.code === 0 ? 'The whole test run passes on all of it together.' : 'The whole test run FAILS on all of it together.');
     if (failing.length) say(`Not run, as it fails on the main branch already: ${failing.join(', ')}`);
     if (loud.length) say(`Nobody confirmed this, and it couldn't be taken out again: ${loud.map((task) => task.id).join(', ')}. Look at it first.`);
