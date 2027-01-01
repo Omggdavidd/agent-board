@@ -46,7 +46,7 @@ const FOLLOW = 7 * 24 * 60 * MINUTE; // how long a finished task's pull request 
 const PLAIN = ['node', 'git', 'ls', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'pwd', 'diff', 'test', 'mkdir', 'npm', 'pnpm', 'yarn', 'python3', 'pytest', 'make', 'go', 'cargo', 'gh pr view', 'gh pr diff', 'gh pr checks', 'gh issue view'];
 const NEVER = ['gh pr merge', 'git push --force', 'git push -f'];
 /** What an app refuses by rule, where it takes rules: someone who only checks has nothing to push. */
-const refused = (job) => (job === 'check' ? [...NEVER, 'git push', 'git commit'] : NEVER);
+export const refused = (job) => (job === 'check' ? [...NEVER, 'git push', 'git commit'] : NEVER);
 /** The plain ways to push to the main branch, for who may push a branch. */
 const toMain = (job, { remote = 'origin', branch = 'main' } = {}) => (job === 'check' ? [] : [...['', 'HEAD:', '+', '+HEAD:', 'HEAD:refs/heads/'].map((from) => `git push ${remote} ${from}${branch}`), `git push -u ${remote} ${branch}`]);
 
@@ -135,10 +135,10 @@ const starters = (board, id) => {
 };
 
 /** What is the same app under another name, such as a second account's: Claude, claude and Claude2. */
-const kin = (name) => (name ?? '').toLowerCase().replace(/[\d-]+$/, '');
+export const kin = (name) => (name ?? '').toLowerCase().replace(/[\d-]+$/, '');
 
 /** Whether this person's agents may act on it unasked. Named one by one, or with the whole team's, it's their choice. */
-function allowed(board, task, { person, only, team }) {
+export function allowed(board, task, { person, only, team }) {
   if (only) return only.has(task.id);
   if (team) return true;
   if (task.state === 'to-check') return samePerson(task.result.who, person);
@@ -407,7 +407,7 @@ const born = (pid) => spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { en
  * One crew in each clone: two would give their agents the same names, and could both send one to a task. It also keeps
  * which agents run, since those of a crew that was killed go on without it.
  */
-function alone(log) {
+export function alone(log) {
   const file = path.join(log.local, 'crew.pid');
   mkdirSync(log.local, { recursive: true });
   const text = (agents) => JSON.stringify({ pid: process.pid, born: born(process.pid), agents: agents.map((pid) => ({ pid, born: born(pid) })) });
@@ -1464,7 +1464,7 @@ export function copyOfTool(log) {
 }
 
 /** The folder of the repository itself, from inside a worktree or a submodule too. */
-function topOf(log, clone) {
+export function topOf(log, clone) {
   const own = log.git(['rev-parse', '--path-format=absolute', '--git-dir']).out.trim();
   return realpathSync(own === clone ? log.git(['rev-parse', '--show-toplevel']).out.trim() : path.dirname(clone));
 }
@@ -1557,7 +1557,7 @@ export function steers(log, main, commit, { merging = false } = {}) {
 }
 
 /** Whether the main branch has this work: the commit itself, or the same changes in one of its own, as a squash gives. */
-function isIn(log, main, commit) {
+export function isIn(log, main, commit) {
   if (!fetched(log, commit)) return false;
   if (log.git(['merge-base', '--is-ancestor', commit, main], { allow: true }).ok) return true;
   const merged = log.git(['merge-tree', '--write-tree', main, commit], { allow: true });
@@ -1658,7 +1658,7 @@ export const processes = () => (process.platform === 'win32' ? '' : spawnSync('p
  * Those that carry the mark of one run in their environment, also once whatever started them is gone. Not every one shows
  * it: on a Mac the system's own programs don't.
  */
-function marked(mark) {
+export function marked(mark) {
   if (process.platform === 'linux') return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).filter((pid) => { try { return readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`AGENT_BOARD_RUN=${mark}`); } catch { return false; } }).map(Number);
   if (process.platform !== 'darwin') return [];
   const { stdout } = spawnSync('ps', ['-Aww', '-E', '-o', 'pid=,command='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 64 * 1024 * 1024 });

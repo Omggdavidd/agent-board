@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -74,4 +74,15 @@ test('on a disk that can share, it works for real', { skip: !['darwin', 'linux']
   const one = await tried(() => {}, {});
   assert.equal(one.brought, one.has('node_modules/left/index.js'), 'all of it, or nothing');
   if (process.platform === 'darwin') assert.equal(one.brought, true);
+});
+
+test('on a Mac they are shared in one go, with links and times as they were', { skip: process.platform !== 'darwin' }, async () => {
+  const at = new Date('2026-01-02T03:04:05Z');
+  const one = await tried(({ root }) => utimesSync(path.join(root, 'node_modules/left/index.js'), at, at), {});
+  assert.equal(one.brought, true);
+  assert.equal(one.read('packages/a/node_modules/right/index.js'), 'right');
+  assert.equal(statSync(path.join(one.dir, 'node_modules/left/index.js')).mtimeMs, at.getTime());
+  assert.ok(lstatSync(path.join(one.dir, 'node_modules/a')).isSymbolicLink());
+  writeFileSync(path.join(one.dir, 'node_modules/left/index.js'), 'changed there');
+  assert.equal(readFileSync(path.join(one.root, 'node_modules/left/index.js'), 'utf8'), 'left');
 });

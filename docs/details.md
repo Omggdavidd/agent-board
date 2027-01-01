@@ -323,6 +323,34 @@ node .agent-board/board.mjs crew --build claude,claude2 --check qwen
 
 An app you name this way works under the rules in your command line, so look at what they allow.
 
+### Many tasks at once
+
+`crew --fast` is for a list of tasks that are ready now, such as twenty bugs. A crew normally waits for a lot: each task gets a branch, a pull request, GitHub's checks and a merge of its own, and an agent starts anew for each. Here all of that happens once.
+
+```bash
+node .agent-board/board.mjs plan --issues all
+node .agent-board/board.mjs crew --fast
+```
+
+1. **Everyone starts in the first seconds.** Each builder has a folder and one session, and goes from one task to the next with what it learned. Tasks that are likely about the same files go to the same one. When an agent begins, it already has the task, so it looks nothing up on the board.
+2. **The check begins together with the work.** Another agent, from another app when you have two, writes its own tests from the task while it is being built. So they can't be written to fit the result. Once the work is there they run on it, and that agent decides: is all of it done, and does something that worked before behave differently now?
+3. **A program does what needs no thought:** commits, putting everything on one branch, running all of the tests on the sum of it again and again, and writing on the board who did what. Two tests that were added at the same place of one file it keeps both of by itself. When two changed the same line of code, the agent that came second puts it together.
+4. **Nobody waits at the end.** An agent with nothing left takes over a fix from a busy one, or starts on what takes long as well. The first to be ready counts, and the other is stopped.
+5. **One pull request,** which you merge. It says for each task who built it, who checked it and how often it was sent back.
+
+**What another agent didn't confirm isn't in it.** It is taken out again and stays on a branch of its own on your computer, with the reason. When other work was already built on it, it can't be taken out: then the pull request is a draft and says so at the top. The same goes when the tests fail on the sum of everything and nobody could repair it.
+
+**Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. What fails on your main branch already is left out, and it says so. Your own commands: `--test "pnpm test:unit"`.
+
+**Good to know**
+- A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.
+- A change to files that tell agents what to do, such as `AGENTS.md` or `.claude/`, never goes in by itself. It's kept on a branch for you.
+- The hooks your project runs on a commit run here too.
+- It takes your subscriptions' limits faster, as up to 12 build and 15 check at the same time. `--sessions 4` is gentler.
+- Claude starts here without the servers you connected to it, as each start would load all of them again. Codex starts with your own settings.
+- Apps other than Claude Code and Codex can take part when you name them. They start anew for each step, so they're slower here.
+- It doesn't merge, so `--merge` goes with the normal crew. And for tasks that wait for one another, or only one or two of them, the normal crew or a single agent does as well.
+
 ## Who does what
 
 The first part of a task's name is its area: `web/header` is in `web`.

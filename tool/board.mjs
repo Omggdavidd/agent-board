@@ -14,6 +14,7 @@ import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew, mainOf, renew } from './crew.mjs';
+import { fast } from './fast.mjs';
 import { mayRun, withRun, writesAs } from './hunt.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
@@ -125,6 +126,10 @@ Running several agents
        --merge                      merges a pull request itself, once another agent's own test and every check on GitHub
                                     passed. Without it a person does. A person has to allow it first: settings merge=crew
        --merged web/base            its code is on the main branch, for when git can't tell and other tasks wait for it
+       --fast                       for five tasks or more that are ready now: all of them at once, on one branch and into one pull
+                                    request at the end. Another agent still checks each, with tests it writes meanwhile
+       --fast --test "<command>"    how to run all of the tests, where the project's files don't say so
+       --fast --sessions 6          how many build at once: up to 12 by itself, by what this computer carries
        --dry-run                    only shows what it would do
                                     deepseek is one of the apps, with a key of your own. Yet another app, another account
                                     or other settings, on this computer only:
@@ -223,7 +228,7 @@ const COMMANDS = {
   checked: { args: ['commit?'], run: checked },
   status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
-  crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, hunt: flag, finds: text, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
+  crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, hunt: flag, finds: text, merge: flag, merged: text, 'dry-run': flag, yes: flag, fast: flag, test: text, sessions: text }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   screens: { args: [], options: { env: { type: 'string', multiple: true } }, run: (ctx, _args, options) => app.screens(ctx, options, eyes(ctx)) },
@@ -356,6 +361,28 @@ function put(ctx, { used: said, ...entry }, check = () => {}) {
   spent.sent(written.board, written.entry.used);
   if (ctx.log.rewritten()) say("Note: the board's shared history was rewritten since this computer last read it.");
   return written;
+}
+
+/**
+ * Several entries in one push, each in the name of who did it: { who, entry, refusal }. An entry can be a function of the
+ * board as it is by then, as an answer names a result that may only just have been written. What the board turns down is
+ * left out, and `refusal` hears why. Gives the board with the rest.
+ */
+function putAll(ctx, all) {
+  const ready = (who, entry) => {
+    try {
+      fits({ ...ctx, me: who }, entry);
+      return entry;
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      // An agent wrote these words, and nobody is there to write them again. That it happened still counts.
+      const left = '(left out: it looked like it held a secret)';
+      return { ...entry, ...Object.fromEntries(['text', 'why', 'checked', 'tried', 'next'].filter((key) => entry[key]).map((key) => [key, left])), ...(entry.ran ? { ran: [] } : {}) };
+    }
+  };
+  const { board, refused } = ctx.log.append(() => all.map(({ who, entry }) => (now) => ({ who, ...ready(who, typeof entry === 'function' ? entry(now) : entry) })), { some: true });
+  for (const [at, error] of refused) all[at].refusal(error.message);
+  return board;
 }
 
 function usedBy({ me }, said) {
@@ -1432,6 +1459,8 @@ const eyes = (ctx) => ({ say, current, tool: TOOL, secrets: readConfig(ctx.log)?
 
 function startCrew(ctx, _args, options) {
   if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
+  if (options.fast) return fast(ctx, options, { say, current, putAll, agreed });
+  for (const own of ['test', 'sessions']) if (options[own] !== undefined) throw new Refused(`--${own} goes with --fast.`);
   return crew(ctx, options, { say, current, put, agreed });
 }
 

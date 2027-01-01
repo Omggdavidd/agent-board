@@ -187,7 +187,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
    * again: the push names the entry it goes by, and git turns it down unless that is still the newest one there. A
    * refusal is only final after a look at the remote, because what it's based on may just have changed.
    */
-  function append(make, { create = false, fresh = false } = {}) {
+  function append(make, { create = false, fresh = false, some = false } = {}) {
     let same = 0;
     let ahead = null; // what a lost first try found there: new enough to go on with, and a trip saved
     for (let attempt = 0; attempt < TRIES; attempt += 1) {
@@ -200,28 +200,36 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
       let commit = tip;
       let { all } = latest;
       const chain = [];
+      const refused = []; // with `some`, those the board turns down are left out, and the others go on
       try {
         // Several at once go up in one push, so either all of them are on the board or none is.
         const asked = [make(board)].flat();
         let on = board;
         for (const [i, one] of asked.entries()) {
-          const last = i === asked.length - 1;
-          entry = decide(on, one, now());
+          const last = some || i === asked.length - 1;
+          try {
+            entry = decide(on, typeof one === 'function' ? one(on) : one, now()); // a function when it goes by one before it
+          } catch (error) {
+            if (!some || guess || !(error instanceof Refused)) throw error;
+            refused.push([i, error]);
+            continue;
+          }
           const made = write(commit, entry, all, last);
           commit = made.commit;
           chain.unshift(commit);
           all = [...all, { id: commit, raw: JSON.parse(made.json) }];
-          if (!last) on = { ...replay(all), tip: commit };
+          if (i < asked.length - 1) on = { ...replay(all), tip: commit };
         }
       } catch (error) {
         if (guess && error instanceof Refused) continue;
         throw error;
       }
+      if (commit === tip) return { board, before: board, refused };
       const pushed = push(commit, tip ?? '');
       if (pushed.ok && !wentHome(pushed)) {
         const there = fetch();
         if (!there || !contains(there, commit)) throw new BoardError(FORKED);
-        return { entry, board: read(there), before: board };
+        return { entry, board: read(there), before: board, refused };
       }
       if (pushed.ok) {
         run(['update-ref', CACHE, commit], { allow: true });
@@ -229,7 +237,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
         // These entries are the only new ones, so there is no need to read the others again.
         lines.set(commit, [...chain, ...(tip ? line(tip) : [])]);
         latest = { tip: commit, all };
-        return { entry, board: read(commit), before: board };
+        return { entry, board: read(commit), before: board, refused };
       }
       // Look at the log, not only at git's words: the connection can drop after the entry got in, and the words for a
       // lost race differ by server.
@@ -241,7 +249,7 @@ export function openLog({ cwd = process.cwd(), gitDir = null, ref, remote, timeo
         if (NEVER_SENT.test(why)) throw error;
         throw new BoardError(`Writing to ${remote} was cut off: ${reason(why)} It may have been written. Look before trying again: status`, why);
       }
-      if (there && contains(there, commit)) return { entry, board: read(there), before: board };
+      if (there && contains(there, commit)) return { entry, board: read(there), before: board, refused };
       // The first try went by what this clone knew. Losing that one says nothing about a race.
       if (guess && there !== tip) {
         ahead = there;

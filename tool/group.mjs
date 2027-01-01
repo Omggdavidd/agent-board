@@ -52,7 +52,7 @@ export function groupsIn(said, wanted) {
 
 // It gets words only: no tools and none of this person's servers, or a sandbox that can't write or go online. And it starts in
 // an empty folder, where no project's hooks are.
-const SORTERS = [
+export const SORTERS = [
   { name: 'Claude', bin: 'claude', args: ['-p', '--model', 'sonnet', '--effort', 'low', '--tools', '', '--strict-mcp-config', '--no-session-persistence'] },
   { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--disable', 'apps', '-s', 'read-only', '-c', 'model_reasoning_effort="low"', '-'] },
 ];
