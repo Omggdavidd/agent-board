@@ -129,7 +129,7 @@ Running several agents
        --fast                       for five tasks or more that are ready now: all of them at once, on one branch and into one pull
                                     request at the end. Another agent still checks each, with tests it writes meanwhile
        --fast --test "<command>"    how to run all of the tests, where the project's files don't say so
-       --fast --sessions 6          how many build at once: up to 12 by itself, by what this computer carries
+       --fast --sessions 6          how many build at once: up to 9 by itself, by what this computer carries
        --dry-run                    only shows what it would do
                                     deepseek is one of the apps, with a key of your own. Yet another app, another account
                                     or other settings, on this computer only:

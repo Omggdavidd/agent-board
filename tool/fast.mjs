@@ -19,7 +19,7 @@ import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
 
 const SECOND = Number(process.env.AGENT_BOARD_FAST_SECOND) || 1000; // shorter in its own tests
-const MOST = 12; // with this many, twenty tasks were all built within three minutes in our runs, on a computer with ten cores
+const MOST = 9; // on a computer with ten cores, twelve were no quicker in our runs: they waited for the processor
 const ROUNDS = 3; // how often a task is checked before a person has to look at it
 const WRITE = 6 * SECOND; // what goes on the board goes there together, so often
 const JUDGE = 130 * SECOND; // then a checker stops trying things and decides
@@ -81,7 +81,7 @@ export function lanesOf(options, log, many, has = here, cores = availableParalle
   // Unless a person said who, those that can go on with a session do all of it: to start anew for each task costs most of what this saves.
   const warm = [...new Map(all.filter((one) => WARM[one.app] && !one.own).map((one) => [one.app, one])).values()];
   const [build, check] = named || !warm.length ? [apps('build'), apps('check')] : [warm, warm];
-  const most = options.sessions === undefined ? Math.min(MOST, Math.max(2, cores + 2)) : Number(options.sessions);
+  const most = options.sessions === undefined ? Math.min(MOST, Math.max(2, cores - 1)) : Number(options.sessions);
   if (!(Number.isInteger(most) && most > 0 && most <= 12)) throw new Refused('--sessions takes a whole number up to 12: how many build at once.');
   const size = Math.min(most, Math.max(1, many));
   const lanes = Array.from({ length: size }, (_, at) => build[at % build.length]);

@@ -13,7 +13,7 @@ const has = (...bins) => (bin) => bins.includes(bin);
 const names = (list) => list.map((one) => one.name).join(' ');
 
 test('as many build at once as there are tasks and this computer carries, and another app checks', () => {
-  const both = lanesOf({}, settings(), 20, has('claude', 'codex', 'agy'), 5);
+  const both = lanesOf({}, settings(), 20, has('claude', 'codex', 'agy'), 8);
   assert.equal(names(both.lanes), 'Claude Codex Claude Codex Claude Codex Claude');
   assert.equal(both.checks.length, 9);
   for (const app of ['Claude', 'Codex']) assert.ok(both.checks.some((one) => one.name === app));
@@ -22,7 +22,7 @@ test('as many build at once as there are tasks and this computer carries, and an
   const one = lanesOf({}, settings(), 5, has('claude'), 8);
   assert.equal(names([...new Set([...one.lanes, ...one.checks])]), 'Claude');
   assert.equal(names(lanesOf({ build: 'claude', check: 'codex', sessions: '3' }, settings(), 9, has('claude', 'codex'), 8).lanes), 'Claude Claude Claude');
-  assert.equal(lanesOf({}, settings(), 50, has('claude', 'codex'), 64).lanes.length, 12);
+  assert.equal(lanesOf({}, settings(), 50, has('claude', 'codex'), 64).lanes.length, 9);
   assert.throws(() => lanesOf({ sessions: '40' }, settings(), 9, has('claude'), 8), /up to 12/);
 });
 

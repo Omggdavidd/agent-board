@@ -346,7 +346,7 @@ node .agent-board/board.mjs crew --fast
 - A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.
 - A change to files that tell agents what to do, such as `AGENTS.md` or `.claude/`, never goes in by itself. It's kept on a branch for you.
 - The hooks your project runs on a commit run here too.
-- It takes your subscriptions' limits faster, as up to 12 build and 15 check at the same time. `--sessions 4` is gentler.
+- It takes your subscriptions' limits faster, as up to 9 build and 11 check at the same time. `--sessions 4` is gentler.
 - Claude starts here without the servers you connected to it, as each start would load all of them again. Codex starts with your own settings.
 - Apps other than Claude Code and Codex can take part when you name them. They start anew for each step, so they're slower here.
 - It doesn't merge, so `--merge` goes with the normal crew. And for tasks that wait for one another, or only one or two of them, the normal crew or a single agent does as well.
