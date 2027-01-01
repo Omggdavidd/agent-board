@@ -151,7 +151,7 @@ We haven't measured yet whether work that starts from research ends up better.
 - **What must never break.**
 - **How we decide** when two good things pull apart. At most seven lines, each a choice, such as "fewer settings over more".
 
-With the file there, `goals` reads it back and says which part is missing, which measure nobody can check, which line is no choice, and when it's over 4,000 characters. It goes by the words on the page, so it can tell that a command is there, and not that it measures the right thing.
+With the file there, `goals` reads it back and says which part is missing, which measure nobody can check, in which line it can't see a choice, and when it's over 4,000 characters. It goes by the words on the page, so it can tell that a command is there, and not that it measures the right thing. A choice it knows by words such as "fewer settings over more", "prefer clear code to short code", "safety wins" or "never trade a right total for speed".
 
 It counts only as it is on your main branch, by what this clone last fetched. Then the builders and checkers of a crew, and whoever asks how to plan, are told to read it there, and to have their own helpers read it. Their orders name the file and never quote it. An agent can propose a change to it, but no crew merges one: that is yours to do. An agent you start yourself isn't told by the board, so name the file in your `AGENTS.md` too.
 

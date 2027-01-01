@@ -30,7 +30,9 @@ describe('a page of goals', () => {
     assert.match(vague, /Nobody can check this: "People are happy with it"/);
     assert.deepEqual(rest, []);
     for (const good of ['- Fast: `npm run bench`', '- Look at the page on a phone', '- https://example.com/status is green', 'Look at: /orders']) assert.deepEqual(problems(PAGE.replace('- The tests pass: `npm test`', good)), [], good);
-    assert.match(problems(PAGE.replace('- Right over fast.', '- Be simple.')).join(), /This is no choice: "Be simple\."/);
+    assert.match(problems(PAGE.replace('- Right over fast.', '- Be simple.')).join(), /I can't see a choice in this line: "Be simple\."\. If it is one, write it as this over that/);
+    for (const good of ['We prefer clear code to short code.', 'When safety and speed pull apart, safety wins.', 'Never trade a right total for speed.', 'Ask rather than guess']) assert.deepEqual(problems(PAGE.replace('- Right over fast.', `- ${good}`)), [], good);
+    for (const none of ['We prefer to be kind to everyone.', 'Never ask for a name.']) assert.equal(problems(PAGE.replace('- Right over fast.', `- ${none}`)).length, 1, none);
     const choices = (count) => problems(PAGE.replace('- Right over fast.', Array.from({ length: count }, (_, n) => `- A${n} over B${n}`).join('\n')));
     assert.deepEqual(choices(6), []);
     assert.match(choices(7).join(), /8 lines on how we decide, and the most is 7/);

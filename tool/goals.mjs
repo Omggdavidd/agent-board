@@ -83,6 +83,9 @@ function points(lines) {
   return out;
 }
 
+/** The ways people say what wins from what. "Never ask for a name" and "We prefer to be quick" are none. */
+const CHOICE = /\S\s+(?:over|before|rather than|instead of)\s+\S|\bprefer\s+(?!to\s)\S.*\sto\s+\S|\S\s+wins\b|\bnever\s+\S+\s+\S.*\sfor\s+\S/i;
+
 /** What is missing in it, too long, or can't be checked. */
 export function problems(text) {
   const out = [];
@@ -96,7 +99,7 @@ export function problems(text) {
   }
   const choices = has(decided) ? points(found.get(decided)) : [];
   if (choices.length > CHOICES) out.push(`It has ${choices.length} lines on how we decide, and the most is ${CHOICES}. Keep those that settled something before.`);
-  for (const one of choices) if (!/\S\s+(?:over|before|rather than|instead of)\s+\S/i.test(one)) out.push(`This is no choice: "${clean(one, 120)}". Say what it wins from, such as: Fewer settings over more`);
+  for (const one of choices) if (!CHOICE.test(one)) out.push(`I can't see a choice in this line: "${clean(one, 120)}". If it is one, write it as this over that, such as: Fewer settings over more`);
   return out;
 }
 
