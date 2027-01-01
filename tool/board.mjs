@@ -33,7 +33,7 @@ import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { compare } from './compare.mjs';
-import { asked, look as lookAt, told } from './flags.mjs';
+import { look as lookAt, told } from './flags.mjs';
 import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
@@ -613,8 +613,8 @@ async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wa
 /** What a checker should see before all else, found without a model: see flags.mjs. Never a reason to stop, so a failure is silent. */
 function firstLook(ctx, commit) {
   try {
-    const { flags, areas } = lookAt(ctx.log, codeBefore(ctx.log, mainOf(ctx.log), commit).base, commit, { own: readConfig(ctx.log)?.secrets });
-    return [told(flags), ctx.me.agent ? asked(areas) : ''].filter(Boolean);
+    const { flags } = lookAt(ctx.log, codeBefore(ctx.log, mainOf(ctx.log), commit).base, commit, { own: readConfig(ctx.log)?.secrets });
+    return [told(flags)].filter(Boolean);
   } catch (error) {
     if (error instanceof TypeError || error instanceof ReferenceError) throw error; // ours, and worth knowing
     return [];

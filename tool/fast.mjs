@@ -9,7 +9,7 @@ import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, r
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
-import { asked as alsoAsk, filesOf, flagsIn, told, touches } from './flags.mjs';
+import { filesOf, flagsIn, told } from './flags.mjs';
 import { BoardError } from './git.mjs';
 import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
@@ -631,9 +631,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       ran = it.command ? await shell(it.command, it.dir, 120 * SECOND) : null;
       diff = task.commits.map((one) => git(all, 'show', '--format=%s', one).out).join('\n');
       const start = it.session ? '' : `You decide whether the work of someone else is right. The task:\n\n${wrapped('task', task.words)}\n\n${it.files.length ? `Someone wrote tests for it, in ${it.files.join(', ')}. Count them as yours. ` : ''}${it.before ? `Earlier it was sent back for this:\n${wrapped('before', it.before, 5000)}\n` : ''}\n`;
-      // What plain code finds in it, and one question where a mistake would let someone in: see flags.mjs.
+      // What plain code finds in it: see flags.mjs.
       const files = filesOf(diff);
-      const first = [told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file) })), alsoAsk(touches(files))].filter(Boolean).join('\n\n');
+      const first = told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file) }));
       // Who looked at all of it before looks at what came since. Anyone new looks at everything.
       const second = !task.mend && it.session && task.found;
       const fits = (one) => !apart || kin(one.app) !== kin(lane.seat.app);

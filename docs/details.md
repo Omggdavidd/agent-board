@@ -85,7 +85,7 @@ node .agent-board/board.mjs check api/rate-limits --compare "node --test test/li
 - a test that is gone, skipped, or that leaves out all others
 - changes to CI, hooks, and files that tell agents what to do
 
-Nothing is refused because of it: each can be just what was asked for. That is for whoever checks to say. When the change touches logins, permissions, payments, what users type, file paths, shell commands, secrets or the network, an agent is asked one thing more, and writes down what it looked at and what it didn't.
+Nothing is refused because of it: each can be just what was asked for. That is for whoever checks to say.
 
 This is no security review and no scanner, and it never calls work safe. It goes by words in the code, so it misses what is written in another way.
 

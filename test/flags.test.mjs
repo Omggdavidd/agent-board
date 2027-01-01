@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { it, test } from 'node:test';
-import { asked, filesOf, flagsIn, look, told, touches } from '../tool/flags.mjs';
+import { filesOf, flagsIn, look, told } from '../tool/flags.mjs';
 import { openLog } from '../tool/git.mjs';
 import { exec, git, team } from './helpers.mjs';
 
@@ -73,29 +73,6 @@ test('no more than six of a kind are named, and nothing is said without any', ()
 });
 
 // Two for each.
-const TOUCHES = {
-  logins: ['if (await bcrypt.compare(password, user.hash)) return createSession(user);', "res.setCookie('session', id, { httpOnly: true });"],
-  permissions: ['if (user.id !== doc.ownerId && !isAdmin(user)) throw new Error("no");', "return c.json({ error: 'forbidden' }, 403);"],
-  payments: ['const session = await stripe.checkout.sessions.create(options);', 'await refund(order.amountCents);'],
-  'what users type': ['box.innerHTML = comment.text;', 'const rows = await db.query(`select * from a where b = ${req.query.b}`);'],
-  'file paths': ['return readFileSync(path.join(root, name));', "await fs.unlink(upload.path);"],
-  'shell commands': ["execSync(`git log ${branch}`);", "spawn('tar', ['-xf', file], { shell: true });"],
-  secrets: ['console.log(process.env.API_KEY);', "const mac = createHmac('sha256', secret);"],
-  'the network': ['const got = await fetch(url);', 'return c.redirect(next);'],
-};
-test('the question comes for each of the eight, and not for tests, documents and remarks', () => {
-  for (const [area, lines] of Object.entries(TOUCHES)) for (const line of lines) {
-    const areas = touches(filesOf(change('src/a.ts', [line])));
-    assert.ok(areas.some(([name]) => name === area), `${area}: ${line}`);
-    const words = asked(areas);
-    assert.ok(words.split(/\s+/).length <= 120, words);
-    assert.ok(touches(filesOf(change('src/a.ts', [], [line]))).length, 'a check that was taken away counts too');
-    for (const aside of ['test/a.test.ts', 'docs/a.md', 'examples/a.ts', 'README.md']) assert.deepEqual(touches(filesOf(change(aside, [line]))), []);
-  }
-  assert.deepEqual(touches(filesOf(change('src/a.ts', ['// the session cookie', "import { fetch } from './x'", 'const sum = a + b;', 'export const name = (list) => list.map(trim);']))), []);
-  assert.equal(asked([]), '');
-});
-
 it('goes by the two commits, also with odd names', async () => {
   const { clones: [alex] } = await team();
   const write = (file, text) => { mkdirSync(path.dirname(path.join(alex, file)), { recursive: true }); writeFileSync(path.join(alex, file), text); };
@@ -104,12 +81,11 @@ it('goes by the two commits, also with odd names', async () => {
   const base = git(alex, 'rev-parse', 'HEAD');
   write('package.json', '{"dependencies":{"lodahs":"^4.0.0"}}'); rmSync(path.join(alex, 'test/old.test.mjs')); write('src/é b.mjs', `export const a = fetch('${KEYS.aws}');\n`);
   git(alex, 'add', '-A'); git(alex, 'commit', '-qm', 'after');
-  const { flags: found, areas } = look(openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' }), base, git(alex, 'rev-parse', 'HEAD'));
+  const { flags: found } = look(openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' }), base, git(alex, 'rev-parse', 'HEAD'));
   assert.deepEqual(brief(found).sort(), ['key src/é b.mjs:1', 'package package.json', 'test test/old.test.mjs']);
-  assert.deepEqual(areas.map(([name]) => name), ['the network']);
 });
 
-it('a check shows it first, and asks only an agent the question', async () => {
+it('a check shows it first', async () => {
   const { clones: [alex] } = await team();
   const as = (name) => ({ env: { AGENT_BOARD_AS: name } });
   const write = (file, text) => { mkdirSync(path.dirname(path.join(alex, file)), { recursive: true }); writeFileSync(path.join(alex, file), text); git(alex, 'add', '-A'); git(alex, 'commit', '-qm', 'work'); };
@@ -119,11 +95,11 @@ it('a check shows it first, and asks only an agent the question', async () => {
   write('src/a.mjs', `export const a = (name) => fetch(name, { headers: { key: '${KEYS.github}' } });\n`);
   await hand('a');
   const agent = await exec(alex, ['check', 'a'], as('Codex#1'));
-  assert.match(agent.out, /Look at this first[^]*"src\/a\.mjs:1" looks like a GitHub token[^]*touches the network[^]*Security: looked at/);
+  assert.match(agent.out, /Look at this first[^]*"src\/a\.mjs:1" looks like a GitHub token/);
   assert.ok(!agent.out.includes(KEYS.github.slice(0, 14)));
-  const person = await exec(alex, ['check', 'a'], { env: { AGENT_BOARD_AS: '' } });
-  assert.doesNotMatch(person.out, /ask one thing more/);
+  const person = await exec(alex, ['check', 'a'], as('me'));
+  assert.match(person.out, /looks like a GitHub token/);
   git(alex, 'switch', '-q', 'main'); git(alex, 'switch', '-qc', 'plain'); await exec(alex, ['claim', 'b'], as('Claude#1'));
   write('src/b.mjs', 'export const b = 2;\n'); await hand('b');
-  assert.doesNotMatch((await exec(alex, ['check', 'b'], as('Codex#1'))).out, /Look at this first|ask one thing more/, 'nothing of the kind, so not a word');
+  assert.doesNotMatch((await exec(alex, ['check', 'b'], as('Codex#1'))).out, /Look at this first/, 'nothing of the kind, so not a word');
 });

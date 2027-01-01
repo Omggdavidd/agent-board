@@ -122,36 +122,12 @@ export function told(flags) {
   return parts.length ? `Look at this first. A program found it in the changes, and it can be just what was asked for:\n${parts.join('\n')}` : '';
 }
 
-/** What security is about here, by what the code that changed says: [its name, where, what to ask]. */
-const AREAS = [
-  ['logins', /\b(?:log[_-]?in|log[_-]?out|sign[_-]?(?:in|up|out)|session|cookie|password|passwd|oauth|oidc|saml|jwt|csrf|authenticat\w*|credential\w*|bcrypt|argon2|scrypt)\b|(?:auth|login|session|cookie|password)[A-Z]\w*\(|\b(?:set|get)(?:Session|Cookie)\b/i, 'can someone get in, or stay in, who shouldn\'t?'],
-  ['permissions', /\b(?:permission\w*|authoriz\w*|authoris\w*|is[_-]?admin|role[s]?|owner[_-]?id|can[A-Z]\w+\(|access[_-]?control|acl|rbac|forbidden|policy|policies|grant\w*|tenant\w*|row level security)\b|\b40[13]\b/i, 'can someone see or change what belongs to another?'],
-  ['payments', /\b(?:stripe|paypal|payment\w*|checkout|invoice\w*|refund\w*|subscription\w*|price[_-]?id|amount(?:_cents|Cents)?|currency|billing|charge[sd]?)\b/i, 'can someone pay less, pay twice, or get it without paying?'],
-  ['what users type', /\b(?:innerHTML|outerHTML|dangerouslySetInnerHTML|insertAdjacentHTML|document\.write|v-html|req(?:uest)?\.(?:body|query|params|headers)|c\.req\.|formData|searchParams|eval\(|new Function\(|JSON\.parse|sql`|raw\(|\.query\(|execute\(|deseriali[sz]e|yaml\.load|pickle)\b|innerHTML|@html|\beval\(|\.query\(|new Function\(/i, 'what happens with text that was made to do harm, such as script or SQL in it?'],
-  ['file paths', /\b(?:readFile\w*|writeFile\w*|createReadStream|createWriteStream|sendFile|unlink\w*|rmSync|rmdir\w*|rm\(|mkdir\w*|rename(?:Sync)?\(|copyFile\w*|path\.(?:join|resolve)|os\.path|shutil|open\(|upload\w*|extract(?:all)?\(|symlink\w*)/i, 'can a name with ".." or a link lead out of the folder?'],
-  ['shell commands', /\b(?:child_process|exec(?:File|Sync|FileSync)?\(|spawn(?:Sync)?\(|execa|shell:\s*true|subprocess|os\.system|popen|Runtime\.getRuntime|proc_open|system\()/i, 'can text from outside become part of a command?'],
-  ['secrets', /\b(?:secret\w*|api[_-]?key\w*|access[_-]?key\w*|private[_-]?key\w*|token\w*|encrypt\w*|decrypt\w*|createHmac|createCipher\w*|process\.env|os\.environ|getenv)\b/i, 'can it end up in a log, an answer, a page or the repository?'],
-  ['the network', /\b(?:fetch\(|axios|https?\.(?:get|request|createServer)|XMLHttpRequest|WebSocket|cors|Access-Control-\w+|webhook\w*|redirect\w*|createServer|listen\(|urllib|requests\.(?:get|post)|rejectUnauthorized|http\.Client)/i, 'can someone make it call an address of their choice, or call it themselves?'],
-];
-const WORDS = /^\s*(?:\/\/|\/?\*|#(?!\[|include)|<!--|--\s)/; // a remark is no code
-/** The areas that the code of this change touches, so not its tests and documents: [[name, question]]. */
-export function touches(files) {
-  const lines = files.filter(({ file }) => CODE.test(file) && !isAside(file)).flatMap(({ added, taken }) => [...added, ...taken]).map(([, text]) => text.slice(0, 2000)).filter((text) => !WORDS.test(text) && !/^\s*(?:import\b.*\bfrom\b|export \* from)/.test(text));
-  const text = lines.join('\n');
-  return AREAS.filter(([, form]) => form.test(text)).map(([name, , question]) => [name, question]);
-}
-/** The question for whoever checks, or '' when nothing of that is touched. */
-export function asked(areas) {
-  if (!areas.length) return '';
-  return `This touches ${areas.map(([name]) => name).join(', ')}. So ask one thing more: ${areas.slice(0, 3).map(([, question]) => question).join(' ')} Try it with one input that someone would send to do harm. A real way in is a reason to send it back, with that input. Somewhere in what you write, have one line: "Security: looked at …; not looked at …". Don't call it secure or safe.`;
-}
-
 /** Everything above for the changes between two commits. */
 export function look(log, base, commit, { own = [] } = {}) {
-  if (!base) return { flags: [], areas: [], failed: true };
+  if (!base) return { flags: [], failed: true };
   const { ok, out } = log.git(['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames', '--no-relative', base, commit, '--'], { allow: true, maxBuffer: BIG });
-  if (!ok) return { flags: [], areas: [], failed: true };
+  if (!ok) return { flags: [], failed: true };
   const files = filesOf(out);
   const at = (one) => (file) => { const got = log.git(['cat-file', 'blob', `${one}:${file}`], { allow: true }); return got.ok ? got.out : null; };
-  return { flags: flagsIn(files, { read: at(commit), readOld: at(base), own }), areas: touches(files) };
+  return { flags: flagsIn(files, { read: at(commit), readOld: at(base), own }) };
 }
