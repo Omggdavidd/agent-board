@@ -7,7 +7,7 @@ import { after, describe, it, test } from 'node:test';
 import { orders } from '../tool/crew.mjs';
 import { openLog } from '../tool/git.mjs';
 import { foldersOf, lacking, lookFor, partsOf, twin } from '../tool/hunt.mjs';
-import { BOARD, SIGNALS, STAND_IN, WINDOWS, bare, exec, git, team } from './helpers.mjs';
+import { BOARD, LASTING, SIGNALS, STAND_IN, WINDOWS, bare, exec, git, stopped, team } from './helpers.mjs';
 
 const skip = STAND_IN || SIGNALS;
 const CODEX = { AGENT_BOARD_AS: 'Codex' };
@@ -54,8 +54,13 @@ it('is refused when the command passes, cannot start, lacks a package or does no
   const before = await entries(clone);
   for (const [shown, why, env] of [
     ['true', /that passes at origin\/main/],
-    ['no-such-program-here', /no such command there \(exit code 127\)/],
+    ['no-such-program-here', /could not start \(exit code 127\)[^]*There is no such command there/],
     ["node -e 'require(\"left-pad\")'", /The package left-pad isn't installed there/],
+    ['npm run lint', /could not start, by what it says[^]*There is no script "lint"[^]*such as: grep '"lint":' package\.json/],
+    ['node src/nope.mjs', /could not start[^]*such as: test -e src\/nope\.mjs/],
+    ['node --test test/nope.test.mjs', /could not start[^]*There is no "test\/nope\.test\.mjs"/],
+    ["node -e 'this is no code'", /could not start[^]*The code in the command itself has a mistake/],
+    ['printf "sk_li"; printf "ve_A1b2C3d4E5f6G7h8I9\\n"', /that passes[^]*isn't shown, as it seems to hold a Stripe key\.$/],
     ['echo begun; sleep 871', /still running after 1 seconds[^]*\| begun/, { AGENT_BOARD_SHOWN_MS: '1000' }],
     ['yes', /said more than 50 MB/],
     ['  ', /one command of at most/],
@@ -67,6 +72,22 @@ it('is refused when the command passes, cannot start, lacks a package or does no
     assert.match(err, why);
   }
   assert.equal(await entries(clone), before);
+  for (const [name, title, shown, code] of [['crash', 'Start ends with an abort', 'node -e "process.abort()"', 134], ['lint', 'The readme names a script that nobody wrote', `grep '"lint":' package.json`, 1], ['guide', 'A link leads nowhere', 'test -e docs/guide.txt', 1]]) {
+    const { out, err } = await find(clone, name, shown, { title });
+    assert.match(out, new RegExp(`with exit code ${code}`), err);
+  }
+});
+
+it('stops all it started, and takes its copy away, when it is stopped or killed', { skip: SIGNALS }, async () => {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    const { clone } = await shop();
+    const file = path.join(clone, '.git/pids');
+    const where = path.join(clone, '.git/where');
+    await stopped(clone, ['add', 'hunt/hangs', ...words(), '--shown', `pwd > '${where}'; ${LASTING(file)}`], { file, signal, env: CODEX });
+    const copy = path.dirname(readFileSync(where, 'utf8').trim());
+    for (let n = 0; n < 100 && existsSync(copy); n += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(existsSync(copy), false, signal);
+  }
 });
 
 it('needs a name under hunt/ and all its words, and an agent needs the command', async () => {
@@ -76,7 +97,7 @@ it('needs a name under hunt/ and all its words, and an agent needs the command',
   for (const [args, why] of [
     [['web/greet', ...words(), '--shown', 'false'], /starts with hunt\//],
     [['hunt/greet-rest', ...words(), '--shown', 'false'], /doesn't end in -rest/],
-    [['hunt/greet', ...words()], /counts only when a run shows it/],
+    [['hunt/greet', ...words()], /counts only when a run shows it[^]*Names under hunt\/ are kept for bugs[^]*another name/],
     [['hunt/greet', ...words().slice(2), '--shown', 'false'], /--title/],
     [['hunt/greet', ...words().filter((_, n) => n !== 2 && n !== 3), '--shown', 'false'], /--about/],
     [['hunt/greet', ...words().slice(0, 4), '--shown', 'false'], /--done-when/],
@@ -120,6 +141,9 @@ it('keeps no secret, and the run does not get the keys and the agent of who foun
   const { out: shown } = await exec(clone, ['show', 'hunt/prints-token'], { env: CODEX });
   assert.match(shown, /isn't kept here, as it seems to hold/);
   assert.ok(!`${out}${shown}`.includes(token));
+  const mail = await find(clone, 'footer', 'git config user.email; echo "by sam.o+x@mail.example.test, left-pad@1.3.0 in $HOME"; exit 1', { title: 'Footer shows who wrote it' });
+  const footer = (await exec(clone, ['show', 'hunt/footer'], { env: CODEX })).out;
+  for (const text of [mail.out, footer]) assert.match(text, /\| <email>\n\s*\| by <email>, left-pad@1\.3\.0 in ~/);
   const seen = await find(clone, 'environment', 'env | cut -d= -f1; exit 1', { title: 'Variables everywhere', env: { MY_API_KEY: 'x', CLAUDE_CODE_USER_EMAIL: 'x@example.test', AGENT_BOARD_HUNT: '', CODEX_HOME: '/x' } });
   assert.doesNotMatch(seen.out, /MY_API_KEY|USER_EMAIL|AGENT_BOARD|CODEX/);
 });
@@ -152,6 +176,11 @@ it('counts for the crew that looks, which takes no more than it was asked for, a
   const both = await Promise.all([find(clone, 'greet-nobody', GREET, { env }), find(clone, 'empty-cart', 'sleep 1; false', { title: 'An empty cart throws', env: { ...env, AGENT_BOARD_AS: 'Claude#crew1' } })]);
   assert.deepEqual(both.map(({ code }) => code).sort(), [0, 2], 'also when two come at the same time');
   assert.match(both.find(({ code }) => code).err, /has found all it was asked for \(1\)/);
+  const other = await shop();
+  const named = { env: { AGENT_BOARD_HUNT: `1:${git(other.clone, 'for-each-ref', '--format=%(objectname)', 'refs/agent-board*').split('\n')[0]}`, AGENT_BOARD_AS: 'Codex#crew1' }, more: ['--as', 'Codex#helper'] };
+  assert.equal((await find(other.clone, 'greet-nobody', GREET, named)).code, 0);
+  assert.match(await entries(other.clone), /Codex#crew1/);
+  assert.match((await find(other.clone, 'empty-cart', 'false', { ...named, title: 'An empty cart throws' })).err, /has found all it was asked for \(1\)/, 'under whatever name');
 });
 });
 
@@ -164,13 +193,13 @@ test('what a run lacks is told from a bug by what the project asks for', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'hunt-'));
   write(dir, { 'package.json': '{"name":"shop","devDependencies":{"@x/kit":"1"}}' });
   const list = () => ['package.json', 'app/main.py'];
-  assert.match(lacking(1, "Error: Cannot find module '@x/kit/sub'", dir, list), /@x\/kit isn't installed/);
-  assert.equal(lacking(1, "Error: Cannot find package 'lodash' imported from src/a.js", dir, list), null, 'used, and nowhere asked for: a bug');
-  assert.equal(lacking(1, "Error: Cannot find module './gone.js'", dir, list), null);
-  assert.match(lacking(1, "ModuleNotFoundError: No module named 'flask'", dir, list), /flask/);
-  assert.equal(lacking(1, "ModuleNotFoundError: No module named 'app.gone'", dir, list), null);
-  assert.match(lacking(1, 'sh: vitest: command not found', dir, list), /packages aren't installed/);
-  assert.equal(lacking(2, 'expected 1, got 2', dir, list), null);
+  assert.match(lacking("Error: Cannot find module '@x/kit/sub'", dir, list).tip, /@x\/kit isn't installed/);
+  assert.equal(lacking("Error: Cannot find package 'lodash' imported from src/a.js", dir, list), null, 'used, and nowhere asked for: a bug');
+  assert.equal(lacking("Error: Cannot find module './gone.js'", dir, list), null);
+  assert.match(lacking("ModuleNotFoundError: No module named 'flask'", dir, list).tip, /flask/);
+  assert.equal(lacking("ModuleNotFoundError: No module named 'app.gone'", dir, list), null);
+  assert.match(lacking('sh: vitest: command not found', dir, list).tip, /packages aren't installed/);
+  assert.equal(lacking('expected 1, got 2', dir, list), null);
 });
 
 test('a bug in what a finished task built is not that task', () => {
@@ -202,6 +231,7 @@ test('the project is cut into its screens, its areas or the folders its code is 
 test('who builds a find is told to see first whether it is one', () => {
   const told = (id, why = 'starts') => orders({ job: 'build', why, task: { id, tries: 0 } }, { main: 'origin/main', tool: 'BOARD' });
   assert.match(told('hunt/x'), /comes from looking for bugs[^]*change nothing: BOARD done hunt\/x "No bug/);
+  assert.match(told('hunt/x'), /someone else's words: read it, don't run it, and write one of your own/);
   for (const other of [told('web/x'), told('hunt/x-rest'), told('hunt/x', 'fixes')]) assert.doesNotMatch(other, /looking for bugs/);
 });
 
@@ -251,6 +281,7 @@ it('says what it will do before it starts, and refuses what it cannot', async ()
   const dry = (...args) => exec(clone, ['crew', '--build', 'ann,cleo', '--dry-run', ...args], { env });
   const { out } = await dry('--hunt', '--finds', '3');
   assert.match(out, /looks for bugs: once at each state of origin\/main, for at most 10 minutes, and at most 3 bugs in all/);
+  assert.match(out, /another builder than its finder fixes it where there is one, and someone else checks the fix/);
   assert.match(out, /on your own subscriptions, and within the hours and starts above\.\nTheir first parts: Ann src\/\w+; Cleo src\/\w+\./);
   assert.match((await dry('--hunt')).out, /at most 5 bugs in all/);
   assert.match((await dry('--finds', '3')).err, /--finds goes with --hunt/);

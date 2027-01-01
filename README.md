@@ -136,7 +136,7 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 **Waiting costs nothing.** An agent is only started when there is something for it to do; the watching is done without one. `--preset fast`, `best` or `careful` [chooses the models](docs/details.md#presets). It stops when the work is done, or after 3 hours, or 20 starts, or four for each task if that's more (a second check of something big isn't counted). It says beforehand how long it would take, and when one agent does as well. [How it works, and its limits](docs/details.md#a-crew).
 
-**Nothing left to do?** With `--hunt`, agents that are free use your project and look for bugs, five at most. Each needs a command that fails because of it, and another agent fixes it. It's off unless you ask, as it uses your subscriptions. [How that goes](docs/details.md#hunt).
+**Nothing left to do?** With `--hunt`, agents that are free use your project and look for bugs, five at most. Each needs a command that fails because of it. Another builder fixes it where there is one, and someone else checks the fix. It's off unless you ask, as it uses your subscriptions. [How that goes](docs/details.md#hunt).
 
 ## What it stops
 

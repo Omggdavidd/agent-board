@@ -14,7 +14,7 @@ import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew, mainOf, renew } from './crew.mjs';
-import { mayRun, withRun } from './hunt.mjs';
+import { mayRun, withRun, writesAs } from './hunt.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, same, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
@@ -1389,7 +1389,7 @@ async function main([name, ...argv]) {
   let me;
   const ctx = {
     log,
-    get me() { return (me ??= whoami(log, { as })); },
+    get me() { return (me ??= whoami(log, { as: writesAs(as) })); },
     set me(value) { me = value; },
   };
   if (rest.used !== undefined) usedBy(ctx, rest.used); // heard before a long test, not after it
