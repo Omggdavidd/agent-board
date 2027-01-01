@@ -4,7 +4,7 @@ import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, read
 import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { codeBefore, copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { codeBefore, copyOfTool, crewOf, family, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { chosen } from '../tool/models.mjs';
 import { openLog } from '../tool/git.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
@@ -514,6 +514,12 @@ test('a check that someone of this crew began and left is taken over, and one by
   assert.equal(pick(board, member('check', 'Claude'), now(), { person: alex, crew: new Set(['Alex/Grok#crew1']) }).task.id, 'web/a');
 });
 
+test('what a process started is found, and what that started too, whatever the order they are listed in', () => {
+  const all = [[9, 7, 'c'], [7, 5, 'b'], [5, 1, 'a'], [6, 1, 'x'], [8, 5, 'd']];
+  assert.deepEqual([...family(5, all)].sort(), [[7, 'b'], [8, 'd'], [9, 'c']]);
+  assert.equal(family(6, all).size, 0);
+});
+
 test('a hook gives an agent its news under the name it was started with', () => {
   const log = { config: (key) => (key === 'user.name' ? 'Alex' : null) };
   assert.equal(whoami(log, { app: 'Claude', session: 's', env: { AGENT_BOARD_AS: 'Claude#crew1' } }).worker, 'crew1');
@@ -794,12 +800,12 @@ it('those who are free never leave a check to each other in a circle', { skip },
   await it.ended;
 });
 
-it('nobody goes on in a folder while something of the last one still runs there', { skip }, async () => {
+for (const how of ['', ', in a process group of its own', ', left in the background']) it(`nobody goes on in a folder while something of the last one still runs there${how}`, { skip: skip || (how !== '' && process.platform === 'win32') }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
   // The app itself ends at once. What it started takes no notice, as one behind a pipe or a wrapper may.
   const deaf = path.join(dir, 'deaf.mjs');
-  writeFileSync(deaf, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);");
-  teach(dir, ["  if (mode === 'slow')", `  if (task === 'web/one' && process.env.AGENT_BOARD_AS.startsWith('Ann')) { const { spawn } = await import('node:child_process'); console.log('DEAF:', spawn('node', [${JSON.stringify(deaf)}], { stdio: 'ignore' }).pid); await new Promise((resolve) => setTimeout(resolve, 500)); process.exit(1); }\n  if (mode === 'slow')`]);
+  writeFileSync(deaf, "console.log('DEAF:', process.pid); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);");
+  teach(dir, ["  if (mode === 'slow')", `  if (task === 'web/one' && process.env.AGENT_BOARD_AS.startsWith('Ann')) { const { spawn } = await import('node:child_process'); spawn(...${how.includes('background') ? JSON.stringify(['sh', ['-c', `node '${deaf}' &`]]) : JSON.stringify(['node', [deaf]])}, { stdio: ['ignore', 'inherit', 'inherit'], detached: ${!!how} }); await new Promise((resolve) => setTimeout(resolve, 500)); process.exit(1); }\n  if (mode === 'slow')`]);
   const ran = going(clone, ['--build', 'ann,bob', '--check', 'cleo', '--tasks', 'web/one,web/two']);
   await until(() => /DEAF: \d/.test(logs(clone)));
   const pid = Number(/DEAF: (\d+)/.exec(logs(clone))[1]);
