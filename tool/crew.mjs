@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
 import { BoardError } from './git.mjs';
 import { place, TEAM } from './github.mjs';
+import { onMain, readIt } from './goals.mjs';
+import { repeats, sentBack } from './mistakes.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson, shows } from './rules.mjs';
 import { bring } from './packages.mjs';
@@ -215,7 +217,8 @@ const HELPERS = `
 const restOf = (id) => (!id.endsWith('-rest') && isTaskId(`${id}-rest`) ? `${id}-rest` : null);
 
 /** Only names the board has checked go in here, never what someone typed: this is meant to be obeyed. */
-export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, pair = false, helpers = false, hint = '', base = null, packed = false }) {
+export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, pair = false, helpers = false, hint = '', base = null, packed = false, goals = false }) {
+  const aims = goals ? `${readIt(main)}\n` : '';
   const issues = issuesOf(task.id).length;
   if (job === 'check') {
     // Work like "answers as SQLite does" has corners without end, and every round found two more.
@@ -240,7 +243,7 @@ export function orders({ job, task, result, why }, { main, tool = TOOL, begun = 
 5. Once the board has your answer, stop at once and write nothing more: nobody reads it.
 ${pair ? '\nThere is a lot in this one, so someone else checks it at the same time. Go your own way. When they answer first, what you find still counts: reject all the same. If the board then says that there is nothing left for you to do, stop.\n' : ''}
 Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold what your run didn't show against the code before you write it down.${again}
-${RULES}${hint}`;
+${aims}${RULES}${hint}`;
   }
   return `Do one task from this repository's agent board, and then stop. Other agents are working on other tasks at the same time.
 
@@ -256,7 +259,7 @@ ${why === 'goes on with' ? `1. Read it: ${tool} show ${task.id}
    When that is only because it needs the code of another task here, and ${main} doesn't have it: look at that first, before you write anything, and add --after <that task>. Then nobody starts this one before it's there. Commit what you have.
 
 Once the board has your answer, stop at once: no tidying up, and no summary, as nobody reads it. Don't take another task after this one, and don't wait for checks to finish on the pull request.
-${RULES}${hint}`;
+${aims}${RULES}${hint}`;
 }
 
 /** Which run of a workflow a check belongs to. The same job can be there twice, for a push and for the pull request. */
@@ -635,6 +638,7 @@ They push branches and open pull requests. They are told never to merge.${merges
   const running = new Map();
   // Tasks this crew finished, now or the last time, whose pull requests are watched.
   const finished = new Set();
+  const before = new Set(sentBack(board).map(({ id }) => id)); // what was sent back then is no news at the end
   let started = 0;
   let stopping = null;
   let watched = 0;
@@ -713,7 +717,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const theirs = begun && last && !samePerson(task.result.who, person);
     const packed = !!fresh && await bring(log, log.root, cwd);
     if (stopping) return { answered: true }; // while that was copied
-    const prompt = orders(found, { packed, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
+    const prompt = orders(found, { packed, goals: onMain(log, main) !== null, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key)));
@@ -1262,6 +1266,8 @@ They push branches and open pull requests. They are told never to merge.${merges
   const all = views(board, log.now()).filter((task) => finished.has(task.id) || isHeld(task));
   say(`\nStopped: ${stopping}.`);
   for (const task of all) say(`  ${task.id}: ${task.state === 'done' ? `done, and checked by ${JSON.stringify(label(task.check?.who ?? task.result.who))}` : task.state === 'to-check' ? 'done, but nobody checked it' : task.state === 'claimed' ? 'not finished. Start the crew again to go on with it' : 'sent back, and not fixed yet'}`);
+  const learn = repeats(sentBack(board).filter((one) => !before.has(one.id) && one.by.some((who) => crew.has(label(who)))), TOOL);
+  if (learn) say(learn);
   const open = new Set(views(board, log.now()).filter((task) => task.state !== 'done').map((task) => folderName(task.id)));
   const { spare, kept } = folders(log, folder, main, open);
   if (kept.length) say(`Folders with work that git doesn't find on the main branch, which is also so after a squash merge:\n${kept.map((dir) => `  ${dir}`).join('\n')}`);
@@ -1320,6 +1326,7 @@ function guess(tasks, members, more, waits) {
   return out.join(' ');
 }
 
+/** What the main branch is called here, as this clone last saw it. */
 export function mainOf(log) {
   for (const ref of [`refs/remotes/${log.remote}/HEAD`, `refs/remotes/${log.remote}/main`, `refs/remotes/${log.remote}/master`, 'refs/heads/main', 'refs/heads/master']) {
     if (!log.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allow: true }).ok) continue;
@@ -1462,7 +1469,7 @@ function linked(log, main, test) {
  */
 export function steers(log, main, commit, { merging = false } = {}) {
   fetched(log, commit);
-  const test = (file) => STEERS.test(file) || (merging && /^\.github(?:\/|$)/.test(file));
+  const test = (file) => STEERS.test(file) || (merging && /^(?:\.github(?:\/|$)|goals\.md$)/.test(file)); // what the project is for is a person's to change
   const ranges = [[`${main}...${commit}`]];
   if (merging) {
     const merged = log.git(['merge-tree', '--write-tree', main, commit], { allow: true });
