@@ -78,7 +78,8 @@ const asked = readFileSync(0, 'utf8');
 const mode = process.argv[2];
 const name = /^# (\\S+)/m.exec(asked)?.[1].toLowerCase();
 if (process.env.CLAUDECODE) throw new Error('thinks it is the one that started it');
-if (mode === 'quits') { console.log('You are out of credits'); process.exit(3); }
+if (mode === 'dries' && /^Someone else is doing/.test(asked)) writeFileSync(process.argv[1] + '.dry', '');
+if (mode === 'quits' || (mode === 'dries' && existsSync(process.argv[1] + '.dry'))) { console.log('You are out of credits'); process.exit(3); }
 if (asked.startsWith('Someone else is doing')) {
   const mark = /with (zzcheck\\d+) in its name/.exec(asked)[1];
   writeFileSync(mark + '.sh', 'test -s ' + name + '.txt');
@@ -281,6 +282,21 @@ it('work that a second one finished first counts, and is in their name', { skip 
   const { state, result } = (await tasksOf(clone))['web/one'];
   assert.equal(state, 'done');
   assert.equal(result.who.worker, 'fast2');
+});
+
+it('when an app runs out in the middle, another one does its part', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'dries', cy: 'works' });
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob,cy', '--yes'], { env });
+  assert.match(ran.out, /Bob can't go on: You are out of credits\. Ann builds the rest, and Cy checks/, ran.err + ran.out);
+  assert.match(ran.out, /2 of 2 done and confirmed by another agent/);
+  assert.equal((await tasksOf(clone))['web/one'].check.who.agent, 'Cy');
+});
+
+it('when the only other app runs out, another session checks, and it says so', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'dries' });
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann,bob', '--check', 'bob,ann', '--sessions', '2', '--yes'], { env });
+  assert.match(ran.out, /Bob can't go on: .*another session of it checks, never the one that built it/, ran.err + ran.out);
+  assert.match(ran.out, /2 of 2 done/);
 });
 
 it('an app that can\'t work is out after two tries, and the run ends and says so', { skip }, async () => {

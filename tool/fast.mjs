@@ -205,6 +205,7 @@ function pool(all) {
     has: (fits) => free.some(fits),
     take: (fits, first = false) => new Promise((go) => { waiting[first ? 'unshift' : 'push']({ fits, go }); give(); }),
     back: (one) => { free.push(one); give(); },
+    more: (those) => { free.push(...those); give(); },
   };
 }
 
@@ -363,6 +364,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     to.end();
     worked += Date.now() - from;
     if (!warm) Object.assign(state, { text: text.trim(), ok: code === 0, session: null });
+    if (!stopping) ranOut(one, state.text || text.slice(-2000), !state.ok && Date.now() - from < 20 * SECOND);
     if (state.used && task) spent.push({ task: task.id, app: one.name, check, in: state.used[0], cached: state.used[1], out: state.used[2] });
     return state;
   }
@@ -373,6 +375,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let installed = null;
   async function room(name, at) {
     const dir = path.join(folder, name);
+    if (existsSync(dir)) { must(dir, 'checkout', '-q', '-f', '--detach', at); return dir; }
     await (adding = adding.then(() => run('git', ['-C', log.root, 'worktree', 'add', '--detach', '-q', dir, at])));
     if (!existsSync(dir)) throw new BoardError(`git couldn't make ${dir}.`);
     if (await bring(log, log.root, dir) || !found.install) return dir;
@@ -392,6 +395,30 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const wake = () => { for (const go of [...waiting]) go(); };
   const lanes = seats.map((seat, at) => ({ seat, name: `${seat.name}${at + 1}`, me: { ...person, agent: seat.name, worker: `fast${at + 1}` }, session: null, took: [], fixes: [], failed: 0 }));
   const sessions = pool(checks);
+  // An app can run out in the middle: a weekly limit did, and nobody was left to check seventeen finished pieces.
+  const empty = new Set();
+  const stumbles = new Map();
+  const others = (seat) => checks.some((one) => !empty.has(one.app) && kin(one.app) !== kin(seat.app));
+  const mayCheck = (seat) => (one) => !empty.has(one.app) && (!apart || kin(one.app) !== kin(seat.app) || !others(seat));
+  function ranOut(one, text, quick) {
+    stumbles.set(one.app, quick ? (stumbles.get(one.app) ?? 0) + 1 : 0);
+    if (!quick || empty.has(one.app) || (stumbles.get(one.app) < 3 && !/\b(?:usage limit|limit reached|hit your limit|out of credits?|quota|payment required)\b/i.test(text))) return;
+    if (![...seats, ...checks].some((other) => other.app !== one.app && !empty.has(other.app))) return; // nobody to go on with
+    empty.add(one.app);
+    // Who a person named stays who it is. Otherwise another app that is here checks now.
+    let more = [];
+    if (options.build === undefined && options.check === undefined) {
+      try { more = [...new Map(crewOf({}, log).map((other) => [other.app, other])).values()].filter((other) => !empty.has(other.app) && !checks.some((known) => known.app === other.app)); } catch { /* then those that are here */ }
+    }
+    const fresh = more.flatMap((other) => [other, other, other]);
+    checks.push(...fresh);
+    const left = [...new Set(checks.filter((other) => !empty.has(other.app)).map((other) => other.name))];
+    const builds = [...new Set(seats.filter((other) => !empty.has(other.app)).map((other) => other.name))];
+    const own = left.length === 1 && builds.length === 1 && left[0] === builds[0];
+    tell(`${one.name} can't go on: ${sentence(text, 160)}. ${builds.length ? `${builds.join(' and ')} build${builds.length > 1 ? '' : 's'} the rest` : 'Nobody else here builds'}, and ${own ? 'another session of it checks, never the one that built it' : `${left.join(' and ')} check${left.length > 1 ? '' : 's'}`}.`);
+    sessions.more(fresh);
+    wake();
+  }
   const checker = (who, task) => ({ ...person, agent: who.name, worker: `check${task.number ?? 0}` });
   const settle = (task, state) => { if (task.over) return; Object.assign(task, { state, over: true }); left -= 1; wake(); };
   const stop = (why) => { if (stopping) return; stopping = why; for (const child of running) end(child); wake(); };
@@ -599,11 +626,16 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   async function work(lane, known) {
     lane.dir = await room(`build-${lane.name.toLowerCase()}`, base);
     await known;
-    while (left && !stopping && lane.failed < 2) {
+    while (left && !stopping && lane.failed < 2 && !empty.has(lane.seat.app)) {
       const job = pick(lane);
       if (job) await job().catch((error) => { if (!stopping) tell(`${lane.name}: ${sentence(error.message, 300)}`); });
       else await new Promise((resolve) => { const go = () => { clearTimeout(timer); waiting.delete(go); resolve(); }; const timer = setTimeout(go, 5 * SECOND); waiting.add(go); });
     }
+    const seat = left && !stopping && empty.has(lane.seat.app) && seats.find((one) => !empty.has(one.app));
+    if (!seat) return;
+    const next = { seat, name: `${seat.name}${lanes.length + 1}`, me: { ...person, agent: seat.name, worker: `fast${lanes.length + 1}` }, session: null, took: [], fixes: [], failed: 0 };
+    lanes.push(next);
+    return work(next, known);
   }
 
   /** A piece that two may be at, when one has nothing else to do. Whoever is ready first has it, and the other is stopped. */
@@ -616,7 +648,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   };
   function help(lane) {
     // Someone of the checker's own app who wins a fix costs a new checker, who has to learn all of it first. So those wait.
-    const costly = (job) => job.fix && apart && kin(job.it.who.app) === kin(lane.seat.app) && Date.now() - (job.since ?? job.at) < WARMER;
+    const costly = (job) => job.fix && apart && !empty.size && kin(job.it.who.app) === kin(lane.seat.app) && Date.now() - (job.since ?? job.at) < WARMER;
     const may = (job) => !job.over && job.lanes.length < 2 && !job.lanes.includes(lane) && !costly(job);
     for (const one of lanes) {
       const at = one === lane ? -1 : one.fixes.findIndex(may);
@@ -650,7 +682,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     fresh(lane.dir);
     const said = await agent(lane, lane.session ? nextOne(task) : buildIt(task), task);
     if (job.over || stopping) return;
-    if (!said.ok && !lane.session) {
+    if (!said.ok && (!lane.session || empty.has(lane.seat.app))) {
       job.lanes.splice(job.lanes.indexOf(lane), 1);
       lane.failed += 1;
       tell(`${lane.name} couldn't work: ${sentence(said.text, 200) || 'it gave no reason'}`);
@@ -687,21 +719,25 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
 
   /** The checker's first part: their tests, from the task and the code as it was. */
   async function prepare(task, seat) {
-    const who = await sessions.take((one) => !apart || kin(one.app) !== kin(seat.app));
+    const who = await sessions.take(mayCheck(seat));
+    let gone = false;
     try {
       const dir = await room(`check-${task.number}`, head());
       const said = await turn(who, dir, testIt(task), { name: `check-${task.number}`, task, check: true, effort: 'medium' });
-      const files = git(dir, 'ls-files', '--others', '--exclude-standard', '-z').out.split('\0').filter((file) => file.includes(task.mark));
+      gone = !said.ok && empty.has(who.app);
+      const files = gone ? [] : git(dir, 'ls-files', '--others', '--exclude-standard', '-z').out.split('\0').filter((file) => file.includes(task.mark));
       const command = (/`([^`\n]{6,300})`/.exec(said.text)?.[1] ?? '').trim();
-      return { who, dir, session: said.ok ? said.session : null, files, command: files.length ? command : '' };
+      if (!gone) return { who, dir, session: said.ok ? said.session : null, files, command: files.length ? command : '' };
     } finally {
       sessions.back(who);
     }
+    return prepare(task, seat);
   }
   async function judge(lane, task, ready, round) {
     let it = await ready;
     // Whoever did it in the end never checks it. Another one does then, with the tests that are there and what was found before.
-    if (apart && kin(it.who.app) === kin(lane.seat.app)) it = { ...it, session: null, who: checks.find((one) => kin(one.app) !== kin(lane.seat.app)) ?? it.who, before: task.found };
+    if (apart && kin(it.who.app) === kin(lane.seat.app)) it = { ...it, session: null, who: checks.find(mayCheck(lane.seat)) ?? it.who, before: task.found };
+    if (empty.has(it.who.app)) it = { ...it, session: null, who: checks.find(mayCheck(lane.seat)) ?? it.who, before: task.found };
     const who = await sessions.take((one) => one.app === it.who.app, true);
     const me = checker(who, task);
     let said;
@@ -719,7 +755,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       const first = told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file), expects: true }));
       // Who looked at all of it before looks at what came since. Anyone new looks at everything.
       const second = !task.mend && it.session && task.found;
-      const fits = (one) => !apart || kin(one.app) !== kin(lane.seat.app);
+      const fits = mayCheck(lane.seat);
       const split = round === 1 && !task.mend && it.session && hard.has(task.number) && sessions.has(fits);
       const other = split ? lookToo(task, diff, await sessions.take(fits, true)) : null;
       said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}${split ? `\n\n${ONLY_FIRST}` : ''}`), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second || !isHard(task) ? 'medium' : 'high', ms: second || split ? JUDGE * 0.7 : JUDGE });
@@ -739,6 +775,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       task.checkedBy = who.name;
       return settle(task, 'done');
     }
+    if (!verdict && empty.has(who.app) && checks.some(mayCheck(lane.seat))) return judge(lane, task, Promise.resolve(it), round);
     if (!verdict && round < ROUNDS) return judge(lane, task, Promise.resolve({ ...it, session: null }), round + 1);
     task.why = verdict ? sentence(words, 400) : 'whoever checked it gave no answer';
     if (verdict) {
@@ -772,6 +809,12 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const said = await agent(lane, `${mine && lane.session ? `This is about: ${task.title}` : `Another piece of work. The task:\n${wrapped('task', task.words)}\nThis was done for it already:\n${wrapped('changes', diff, 40_000)}`}\n${fixIt(task.found, ran)}${lane.session ? '' : `\n${ALSO}`}`, task.mend ? null : task);
     if (job.over || stopping) return;
     if (!said.ok && job.lanes.length > 1) return void job.lanes.splice(job.lanes.indexOf(lane), 1);
+    if (!said.ok && empty.has(lane.seat.app)) { // for someone else, when its app has nothing left
+      jobs.delete(job);
+      Object.assign(job, { lanes: [], since: undefined, at: Date.now() });
+      lane.fixes.push(job);
+      return wake();
+    }
     won(job, lane);
     for (const file of it.files) rmSync(path.join(lane.dir, file), { force: true });
     if (!task.mend && task.claimed !== lane) claim(lane, task);
@@ -798,7 +841,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!got.commit) return settle(task, 'done'); // the run at the very end decides
     task.commits.push(got.commit);
     repairs.push(task);
-    const who = await sessions.take((one) => !apart || kin(one.app) !== kin(lane.seat.app));
+    const who = await sessions.take(mayCheck(lane.seat));
     sessions.back(who);
     judge(lane, task, room(`check-repair-${repairs.length}`, got.commit).then((dir) => ({ who, dir, session: null, files: [], command: '' })), 1).catch((error) => failed(task, error));
   }
