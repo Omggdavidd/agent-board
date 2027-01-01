@@ -150,6 +150,8 @@ ${wrapped('changes', diff, 40_000)}
 ${run ? `Your tests, run on it just now: exit code ${run.code ?? 'none, as they took too long'}.\n${wrapped('output', run.text.slice(-4000))}` : 'There is no test of yours to run.'}
 
 You looked at all the rest before, so don't do that again. Two questions only. Is each point you sent back right now? And does this last change break something right beside it? Run your own inputs for both in one go. Be done within a minute. ${VERDICT} Before a REJECT, say what is still wrong, each with the input, what it gives now and what it should give, in few words. Before a CONFIRM, say in one or two lines what you ran and saw.`;
+/** Good checkers always find one more thing. Once that left a right fix out, over a rare corner of a rare corner. */
+const LAST = `This is the last round: with a REJECT the work is left out, and the code stays as it was before anyone began. So REJECT only when what the task asked for still isn't done, or when something that ordinary use runs into is worse than in that old code. When all that is left is rarer than that, CONFIRM, and begin your answer with "Left open:" and what it is.`;
 const mendedRight = (diff, run) => `The work of several came together in this repository, and the whole test run failed. Someone repaired that. Your folder has the result. These are the changes:
 
 ${wrapped('changes', diff, 40_000)}
@@ -337,6 +339,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return counts && sums.size ? { used: [...sums.values()] } : {};
   };
   const spent = [];
+  const stayed = []; // what a checker found too rare to keep the work out for
   const caught = []; // what a check sent back, in the order it did
   let worked = 0; // all agents' time, added up
 
@@ -762,7 +765,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       const fits = mayCheck(lane.seat);
       const split = round === 1 && !task.mend && it.session && hard.has(task.number) && sessions.has(fits);
       const other = split ? lookToo(task, diff, await sessions.take(fits, true)) : null;
-      said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}${split ? `\n\n${ONLY_FIRST}` : ''}`), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second || !isHard(task) ? 'medium' : 'high', ms: second || split ? JUDGE * 0.7 : JUDGE });
+      const ask = task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}${split ? `\n\n${ONLY_FIRST}` : ''}`;
+      said = await turn(who, it.dir, `${start}${ask}${round === ROUNDS && !task.mend ? `\n\n${LAST}` : ''}`, { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second || !isHard(task) ? 'medium' : 'high', ms: second || split ? JUDGE * 0.7 : JUDGE });
       if (!verdictOf(said.text) && !stopping && !who.own && WARM[who.app]) said = await turn(who, it.dir, `You are out of time, and what you ran last was stopped. Start nothing that could hang. At most one more short look, then decide with what you found: everything that is wrong in few words. ${VERDICT}`, { session: said.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: 'medium', ms: JUDGE / 2 });
       const also = await other;
       if (also && verdictOf(also.text) === 'REJECT') said = { ...said, text: `${verdictOf(said.text) === 'REJECT' ? `${said.text.replace(/VERDICT:.*$/is, '')}\n\nAnother checker found too:\n` : ''}${also.text}` };
@@ -777,6 +781,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       tell(`${who.name} confirmed ${task.id}`);
       if (!task.mend) write(me, asOf(task, { type: 'confirm', checked: words || 'Read the changes, and ran tests written before they were there.', ran: kept?.code === 0 ? [kept] : [], ...usedFor(task, true) }));
       task.checkedBy = who.name;
+      if (/^\W*left open:/i.test(words)) stayed.push(`${task.id}: ${sentence(words.replace(/^\W*left open:\s*/i, ''), 300)}`);
       return settle(task, 'done');
     }
     if (!verdict && empty.has(who.app) && checks.some(mayCheck(lane.seat))) return judge(lane, task, Promise.resolve(it), round);
@@ -914,6 +919,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const back = tasks.reduce((sum, task) => sum + task.sent, 0);
     say(`\n${stopping ? `Stopped, as ${stopping}. ` : ''}${done.length} of ${tasks.length} done and confirmed by another agent, in ${took}.${back ? ` Checks sent work back ${back === 1 ? 'once' : `${back} times`} before it got in.` : ''}`);
     say(`All agents together worked ${minutes(worked)}, which took ${took} as they did it at the same time.`);
+    if (stayed.length) say(`Good enough to go in, and the checker left this open:\n${stayed.map((line) => `- ${line}`).join('\n')}`);
     if (caught.length) say(`What the checks caught, before it reached you:\n${caught.slice(0, 8).map((line) => `- ${line}`).join('\n')}${caught.length > 8 ? `\n- and ${caught.length - 8} more, on the board` : ''}`);
     if (suite && done.length && !stopping) say(last.code === 0 ? 'The whole test run passes on all of it together.' : 'The whole test run FAILS on all of it together.');
     if (failing.length) say(`Not run, as it fails on the main branch already: ${failing.join(', ')}`);

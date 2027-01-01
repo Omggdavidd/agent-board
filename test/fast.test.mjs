@@ -85,7 +85,10 @@ if (asked.startsWith('Someone else is doing')) {
   writeFileSync(mark + '.sh', 'test -s ' + name + '.txt');
   console.log('Run \`sh ' + mark + '.sh\`');
 } else if (asked.includes('Decide. Two questions.') || asked.includes('Does this take away a test')) {
-  const bad = mode === 'never' || (name && readFileSync(name + '.txt', 'utf8').includes('unfinished'));
+  const last = asked.includes('This is the last round');
+  if (mode === 'picky' && last) console.log('Left open: two rare things together.\\nVERDICT: CONFIRM');
+  if (mode === 'picky' && last) process.exit(0);
+  const bad = mode === 'never' || mode === 'picky' || (name && readFileSync(name + '.txt', 'utf8').includes('unfinished'));
   console.log(bad ? 'The file says unfinished.\\nVERDICT: REJECT' : 'Ran it: exit code ' + /exit code (\\w+)/.exec(asked)?.[1] + '.\\nVERDICT: CONFIRM');
   console.error('Tokens 12k in, 3k out');
 } else if (asked.includes("Your work isn't in yet")) {
@@ -162,6 +165,13 @@ it('what is sent back is fixed and checked again before it goes along', { skip }
   const one = (await tasksOf(clone))['web/one'];
   assert.equal(one.state, 'done');
   assert.equal(one.tries, 1);
+});
+
+it('the last round asks whether it is good enough, and what is left open is told', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'picky' });
+  const ran = await fast(clone);
+  assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
+  assert.match(ran.out, /Good enough to go in, and the checker left this open:\n- web\/(?:one|two): two rare things together/);
 });
 
 it('what nobody confirms stays out, and is kept for a person', { skip }, async () => {
