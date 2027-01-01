@@ -30,6 +30,7 @@ ${goals ? `   ${goals}\n` : ''}2. Say it back BEFORE you split anything: what th
    Size: big
 
    - "Goal" goes with every task, so that who builds and who checks one knows what all of it is for. At most ${GOAL} characters.
+     It ends at the first empty line. Write one for the whole plan, above all tasks: no task gets that of a single phase.
    - The heading is the task's name: small letters, digits and dashes, with its area first.
    - The first line under it is its title. More lines are for whoever builds it, and can be left out.
    - "Done when" is what another agent can run or look at. "Works well" is nothing anyone can check.
@@ -115,6 +116,8 @@ const AIM = new RegExp(String.raw`${MARKS}[*_]*(?:the )?goal[*_]*\s*[:\uff1a][*_
 const LABEL = 'Goal of the whole plan, and this is one part of it: ';
 /** What the builder and the checker of a task read. The goal is in its own words, so that every version of the board shows it. */
 export const withGoal = (text, goal) => [text, goal && LABEL + goal].filter(Boolean).join('\n\n');
+/** Whether a task has room for the goal. One without still stands on its own. */
+export const hasRoom = (text, goal) => withGoal(text, goal).length <= LIMITS.text;
 
 /** What GitHub shows of a text: without comments, and without the lines that are only there for whoever edits it. */
 export const seen = (text) => lines(text, [], []).filter(({ line, code }) => code || !/^ {0,3}\[[^\]]+\]:\s*(?:#|<>)(?:\s|$)/.test(line)).map(({ line }) => line).join('\n');
@@ -123,7 +126,7 @@ const sizeIn = (said) => said.trim().replace(/^[`*_]+|[`*_.]+$/g, '').toLowerCas
 /** The names in a line, whatever stands around them. */
 const namesIn = (line) => line.replace(new RegExp(MARKS), '').replace(/[`*]/g, ' ').split(/[\s,;]+/).map((one) => one.replace(/\.$/, '')).filter((one) => one && one !== '-');
 
-/** The tasks on a page, its goal, and the headings that are neither, or every reason why it can't be used, all at once. */
+/** The tasks on a page, its goal, the headings that are neither and what to know about it, or every reason why it can't be used, all at once. */
 export function readPlan(page) {
   const tasks = [];
   const left = [];
@@ -134,21 +137,30 @@ export function readPlan(page) {
   let first = true;
   const all = lines(page, wrong, left);
   const known = new Set(all.map(({ line, code }) => (code ? null : HEADING.exec(line))).filter(Boolean).map(([, , said]) => bare(said)).filter(isTaskId));
-  const aims = []; // each goal on the page, line by line. There should be one
+  const aims = []; // each goal on the page, line by line, and how many tasks came before it and before its section ended
   let aim = null;
+  const levels = []; // the levels of the headings that the line stands under
   const loose = []; // lines that begin with "After" and what may be a task's name
   for (const { line, code } of all) {
     const [, marks, said] = HEADING.exec(line) ?? [];
     if (code) hidden(line, 'a code block', left);
     // It stands outside the tasks. Inside one, a line that starts like that is about that task.
     const goal = code || (now && (!said || marks.length > now.level)) ? null : said ? /^(?:the )?goal\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : AIM.exec(line);
-    if (goal) {
-      aims.push(aim = [goal[1] ?? '']);
-      if (said) [now, first] = [null, false];
-      continue;
+    if (said && !code) {
+      while (levels.at(-1) >= marks.length) levels.pop();
+      for (const one of aims) if (one.under >= marks.length) one.until ??= tasks.length;
     }
+    if (goal) {
+      aims.push(aim = { lines: [goal[1] ?? ''], heading: !!said, under: levels.at(-1) ?? 0, from: tasks.length });
+      if (said) [now, first] = [null, false];
+    }
+    if (said && !code) levels.push(marks.length);
+    if (goal) continue;
     if (said && !code) aim = null;
-    else if (aim) { if (code || !RULE.test(line)) aim.push(line); }
+    else if (aim) {
+      if (!aim.heading && !code && !line.trim()) aim = null; // what comes after an empty line is about something else
+      else if (code || !RULE.test(line)) aim.lines.push(line);
+    }
     // "### After" is a way to write that line too.
     const asked = !code && now && said ? /^(done when|after|size)\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : null;
     const own = /^size$/i.test(asked?.[1] ?? '') && !SIZES.includes(sizeIn(asked[2] ?? '')) ? null : asked; // a part of the page about size
@@ -222,10 +234,16 @@ export function readPlan(page) {
     return { task, title, text: about.join('\n').trim(), doneWhen, after: [...new Set(real)], ...(size.length ? { size: size[0] } : {}) };
   });
   if (!tasks.length) wrong.push('There is no task in it. Each one starts with a heading that is its name, such as: ## web/orders-list');
-  const [goal = '', ...others] = aims.map((one) => one.join('\n').trim()).filter((one) => /\p{L}/u.test(one));
-  if (others.length) wrong.push('It has two goals. Every task gets the whole of it, so make it one.');
-  if (goal.length > GOAL) wrong.push(`Its goal has ${goal.length} characters; the most is ${GOAL}. Say what the person wants, for whom, and what would make them say it's wrong. The rest can go under another heading.`);
-  return { goal, tasks: out, left, wrong, loose };
+  const notes = [];
+  const goals = aims.map((one) => ({ ...one, text: one.lines.join('\n').trim() })).filter(({ text }) => /\p{L}/u.test(text));
+  // One for each phase is fine for who reads the page, but a task must not get that of another phase.
+  const whole = goals.length > 1 ? goals.filter(({ from, until = tasks.length }) => !from && until === tasks.length) : goals;
+  let goal = whole.length === 1 ? whole[0].text : '';
+  if (goal.length > GOAL) {
+    notes.push(`Its goal has ${goal.length} characters and the most is ${GOAL}, so the tasks don't get it. Say what the person wants, for whom, and what would make them say it's wrong. The rest can go under another heading.`);
+    goal = '';
+  } else if (goals.length > 1) notes.push(`It has ${goals.length} goals. ${goal ? 'The tasks get only the one that stands above all of them.' : 'No task gets one of them: that takes a single one above all tasks, such as at the top of the file: Goal: …'}`);
+  return { goal, tasks: out, left, wrong, loose, notes };
 }
 
 /**

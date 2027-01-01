@@ -26,7 +26,7 @@ import { sweepPictures } from './pictures.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
 import { goals, onMain, readIt } from './goals.mjs';
 import { mistakes } from './mistakes.mjs';
-import { howTo, readPlan, rounds, withGoal } from './plan.mjs';
+import { hasRoom, howTo, readPlan, rounds, withGoal } from './plan.mjs';
 import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
@@ -766,7 +766,7 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
   const isThere = (id) => board.tasks.has(id) || (!file && inGroup.has(id));
   let unsaid = false; // groups that nobody saw before
   const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, isThere) };
-  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about || read.goal ? { text: withGoal(about, read.goal) } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
+  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about || read.goal ? { text: hasRoom(about, read.goal) ? withGoal(about, read.goal) : about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
   if (!file) {
     const held = read.tasks.filter(({ task: id }) => !board.tasks.has(id) && inGroup.has(id)).map(({ task: id }) => id);
     if (held.length) notes.push(`On the board already, in a group: ${held.map((id) => `${id} in ${inGroup.get(id)}`).join(', ')}`);
@@ -795,13 +795,11 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
     }
   }
   const parts = rounds(read, isThere);
-  for (const one of parts.flat()) {
-    const { length } = withGoal(one.text, read.goal);
-    if (read.goal && length > LIMITS.text) throw new Refused(`This plan can't be used yet. Nothing was written.\n- ${one.task} has ${length} characters with the goal, which goes with every task; the most is ${LIMITS.text}. Say either in fewer words.`);
-    fits(ctx, entries([one])[0]); // before anyone reads and agrees to it
-  }
+  for (const one of parts.flat()) fits(ctx, entries([one])[0]); // before anyone reads and agrees to it
   if (read.goal) say(`What you want, as your agent understood it. If this is wrong, so is everything below:\n${block(read.goal)}\n`);
-  else if (file) say('It doesn\'t say what all of this is for. Agents: say back to the person, in your own words, what they want, for whom, and what would make them say it\'s wrong. Once they say yes, put it at the top of the file as: Goal: …\n');
+  else if (file && !notes.length) say('It doesn\'t say what all of this is for. Agents: say back to the person, in your own words, what they want, for whom, and what would make them say it\'s wrong. Once they say yes, put it at the top of the file as: Goal: …\n');
+  const full = read.goal ? parts.flat().filter((one) => !hasRoom(one.text, read.goal)).map(({ task: id }) => id) : [];
+  if (full.length) notes.push(`With the goal, ${few(full, 6)} would have more than ${LIMITS.text} characters, so there it's left out. Say either in fewer words.`);
   if (notes.length) say(`${notes.join('\n')}\n`);
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
