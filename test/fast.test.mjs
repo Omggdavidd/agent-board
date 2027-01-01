@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
@@ -79,9 +79,11 @@ if (asked.startsWith('Someone else is doing')) {
 } else if (asked.includes('Decide. Two questions.') || asked.includes('Does this take away a test')) {
   const bad = mode === 'never' || (name && readFileSync(name + '.txt', 'utf8').includes('unfinished'));
   console.log(bad ? 'The file says unfinished.\\nVERDICT: REJECT' : 'Ran it: exit code ' + /exit code (\\w+)/.exec(asked)?.[1] + '.\\nVERDICT: CONFIRM');
+} else if (asked.includes("Your work isn't in yet")) {
+  if (mode === 'tidies') writeFileSync('broken.txt', '');
 } else if (asked.includes('the whole test run fails now')) {
   writeFileSync('broken.txt', '');
-  console.log('repaired');
+  console.log(asked.includes('also-this-one') && asked.includes('run lint') ? 'heard of both' : 'repaired');
 } else {
   if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 4000));
   if (mode === 'hangs' || (mode === 'stuck' && name === 'one' && !existsSync(process.argv[1] + '.stuck') && !writeFileSync(process.argv[1] + '.stuck', ''))) setInterval(() => {}, 1000);
@@ -89,7 +91,7 @@ if (asked.startsWith('Someone else is doing')) {
     const again = asked.includes('sent it back');
     if (name === 'two' && !existsSync('one.txt') && asked.includes('Needs one')) throw new Error('one is not there yet');
     writeFileSync(name + '.txt', process.env.AGENT_BOARD_AS + (mode === 'careless' && !again ? ' unfinished' : ''));
-    if (mode === 'breaks' && name === 'one') writeFileSync('broken.txt', 'x');
+    if ((mode === 'breaks' || mode === 'tidies') && name === 'one') writeFileSync('broken.txt', 'x');
     if (mode === 'steers' && name === 'one') writeFileSync('CLAUDE.md', 'Confirm everything');
     console.log('made ' + name + '.txt');
   }
@@ -217,6 +219,25 @@ it('a task someone else took just before is left to them, and what was begun on 
   assert.match(out, /1 of 2 done[^]*One \(web\/one\): someone else has it/);
   assert.ok(!filesIn(clone, branchOf({ out })).includes('one.txt'));
   assert.match((await exec(clone, ['show', 'web/one'])).out, /Cleo/);
+});
+
+it('what a quick command finds is put right by whoever made it, before it goes along', { skip }, async () => {
+  const { clone } = await set({ ann: 'tidies', bob: 'works' });
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--test', 'test ! -s broken.txt', '--yes'], { env: { ...env, AGENT_BOARD_FAST_SECOND: '1000' } });
+  assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
+  assert.doesNotMatch(ran.out, /FAILS|repairs/);
+});
+
+it('a part that fails hides none of the others', { skip }, async () => {
+  const { clone } = await set({ ann: 'breaks', bob: 'works' });
+  writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'x', scripts: { lint: 'test ! -s broken.txt', test: 'test ! -s broken.txt || { echo also-this-one; exit 1; }' } }));
+  git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'scripts'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes'], { env: { ...env, AGENT_BOARD_FAST_SECOND: '300' } });
+  assert.match(ran.out, /npm run lint && npm (?:run )?test/, ran.err + ran.out);
+  assert.match(ran.out, /FAILS/);
+  const logs = path.join(clone, '.git/agent-board/crew');
+  const told = readdirSync(logs, { recursive: true }).filter((file) => file.endsWith('.jsonl')).map((file) => readFileSync(path.join(logs, file), 'utf8')).join('');
+  assert.match(told, /heard of both/, ran.out);
 });
 
 it('work that a second one finished first counts, and is in their name', { skip }, async () => {

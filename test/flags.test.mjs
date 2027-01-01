@@ -49,6 +49,20 @@ test('packages, and what runs when they are installed', () => {
   assert.deepEqual(flags(change('Cargo.toml', ['version = "1.2.0"'], ['version = "1.1.0"'])), [], 'its own version');
 });
 
+test('an old test that expects something else now', () => {
+  const flags = (diff) => flagsIn(filesOf(diff), { expects: true });
+  const was = '    expect(warned).toHaveBeenCalledOnce()';
+  const [one, ...more] = flags(change('src/a.test.ts', ['    expect(warned).toHaveBeenCalledTimes(2)'], [was]));
+  assert.deepEqual([one.kind, one.file, more.length], ['expects', 'src/a.test.ts', 0]);
+  assert.match(told([one]), /send it back:\n {2}"src\/a\.test\.ts" 1 line of what it expected went or changed, such as "expect\(warned\)/);
+  for (const line of ['  assert.equal(a, 1);', '    assert x == 1', '\tt.Errorf("no")', 'assert_eq!(a, 1);', '  a.should.equal(1)']) assert.equal(flags(change('test/a.test.ts', ['x'], [line]))[0]?.kind, 'expects', line);
+  assert.deepEqual(flags(change('src/a.test.ts', [`${was};`], [was])), [], 'only how it is written');
+  assert.deepEqual(flags(change('src/a.test.ts', [], [was]) + change('src/b.test.ts', [was])), [], 'moved');
+  assert.deepEqual(flags(change('src/a.test.ts', [was, '    expect(other).toBe(1)'])), [], 'only more');
+  assert.deepEqual(flags(change('src/a.ts', ['x'], ['  assert(ok)'])), [], 'no test');
+  assert.deepEqual(flagsIn(filesOf(change('src/a.test.ts', ['x'], [was]))), [], 'only where it is asked for');
+});
+
 test('tests that went, or are skipped', () => {
   assert.deepEqual(brief(flags(change('test/a.test.ts', [], ["it('adds', () => {", '});'], 'deleted file mode 100644\n'))), ['test test/a.test.ts']);
   assert.match(told(flags(change('test/a.test.ts', ["it('adds', () => {"], ["it('adds', () => {", "test('takes', () => {", "test.each(all)('x', () => {"]))), /has 2 tests fewer/);

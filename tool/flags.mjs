@@ -40,6 +40,9 @@ const SETTINGS = /(?:^|\/)(?:\.github\/(?:workflows|actions)\/|\.circleci\/|\.gi
 const SKIPS = /\b(?:describe|it|test|suite|context|bench)(?:\.\w+)*\.(?:skip|only|todo|fixme)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@(?:pytest\.mark\.(?:skip|xfail)|unittest\.skip|Disabled|Ignore)\b|\bpytest\.skip\(|\bt\.Skip(?:f|Now)?\(|#\[ignore\b|^\s*(?:describe|it|test|suite)\b.*\bskip:\s*(?:true|['"`])/;
 const TEST = /^\s*(?:(?:it|test|specify)(?:\.\w+(?:\([^)]*\))?)*\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w+\(|#\[(?:tokio::)?test\]|@Test\b|(?:it|test|specify)\s+['"])/;
 
+const EXPECTS = /\b(?:expect|assert\w*|should|verify|require)\b\s*[.(!]|\bt\.(?:Error|Fatal)f?\(|^\s*assert\s|\.(?:to[A-Z]\w*|should)\(/;
+const bare = (text) => text.replace(/[\s;,]/g, '');
+
 /** What a test is called, without what is around it. One whose name is on the next line has none here, and isn't counted. */
 const titleOf = (text) => /(['"`])(.+?)\1/.exec(text)?.[2] ?? /(?:def|func|fn)\s+(\w+)/.exec(text)?.[1] ?? null;
 const testsIn = (lines) => lines.filter(([, text]) => TEST.test(text)).map(([, text]) => titleOf(text)).filter(Boolean);
@@ -56,13 +59,15 @@ function manifest(text) {
 
 /**
  * What to look at, [{ kind, file, line, words }]. `read(file)` and `readOld(file)` give a file after and before, or null.
+ * With `expects`, also old tests that expect something else: rare when a bug is fixed, and in half of all other changes.
  * Nothing in `words` comes from a line that looks like a key.
  */
-export function flagsIn(files, { read = () => null, readOld = () => null, own = [] } = {}) {
+export function flagsIn(files, { read = () => null, readOld = () => null, own = [], expects = false } = {}) {
   const flags = [];
   // A test that only moved, to another place or file, is no test less.
   const [came, went] = ['added', 'taken'].map((side) => new Set(files.filter(({ file }) => TESTS.test(file)).flatMap((one) => testsIn(one[side]))));
   const without = (lines, those) => testsIn(lines).filter((title) => !those.has(title)).length;
+  const stays = new Set(files.filter(({ file }) => TESTS.test(file)).flatMap(({ added }) => added.map(([, text]) => bare(text))));
   const add = (kind, file, line, words) => flags.push({ kind, file: clean(file, 200), line, words });
   for (const { file, was, gone, isNew, added, taken } of files) {
     // A lock file is full of what looks like a key and is a sum.
@@ -88,6 +93,8 @@ export function flagsIn(files, { read = () => null, readOld = () => null, own = 
       if (fresh.length) add('package', file, fresh[0][0], `${fresh.length === 1 ? 'a line' : `${fresh.length} lines`} of what it installs changed`);
     }
     if (TESTS.test(file) && CODE.test(file)) {
+      const other = gone || !expects ? [] : taken.filter(([, text]) => EXPECTS.test(text) && !stays.has(bare(text)));
+      if (other.length) add('expects', file, null, `${other.length} ${other.length === 1 ? 'line' : 'lines'} of what it expected went or changed, such as ${JSON.stringify(clean(findSecret(other[0][1], own) ? '(left out)' : other[0][1].trim(), 160))}`);
       if (gone) { const many = without(taken, came); if (many || !taken.some(([, text]) => TEST.test(text))) add('test', file, null, `deleted${many ? `, with ${many} test${many === 1 ? '' : 's'} that ${many === 1 ? 'is' : 'are'} nowhere else now` : ''}`); } else {
         const fewer = without(taken, came) - without(added, went);
         if (fewer > 0) add('test', file, null, `has ${fewer} test${fewer === 1 ? '' : 's'} fewer`);
@@ -110,6 +117,7 @@ const KINDS = {
   install: 'Runs by itself when someone installs this',
   package: 'Brings in other people\'s code. Was it asked for, and is it the one that was meant?',
   test: 'Tests that no longer run. Was that asked for?',
+  expects: 'A test that was there before expects something else now. Did the task ask for exactly that? If not, what worked before gives another answer now, and the test was changed to fit: send it back',
   steers: 'Changes what runs or tells agents what to do. Was that asked for?',
 };
 /** The flags in words, a few of each kind; '' without any. */

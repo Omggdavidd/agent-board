@@ -21,6 +21,7 @@ import { MARKS } from './who.mjs';
 
 const SECOND = Number(process.env.AGENT_BOARD_FAST_SECOND) || 1000; // shorter in its own tests
 const MOST = 9; // on a computer with ten cores, twelve were no quicker in our runs: they waited for the processor
+const QUICK = 8 * SECOND; // a part of the whole test run that takes less than this runs on every piece before it goes along
 const ROUNDS = 3; // how often a task is checked before a person has to look at it
 const WRITE = 6 * SECOND; // what goes on the board goes there together, so often
 const JUDGE = 130 * SECOND; // then a checker stops trying things and decides
@@ -447,10 +448,16 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let repairing = false;
   const mends = [];
   const runs = new Map();
+  const good = []; // the parts that pass there
+  const quick = []; // and take no time, such as a linter. Each piece has to pass those before it goes along
   const ready = suite ? room('tests', base).then(async (dir) => {
     // Each part by itself: one that fails before anyone changed anything says nothing about what is done here.
-    const good = [];
-    const passes = async (command) => (await shell(quietly(command), dir)).code === 0;
+    const passes = async (command) => {
+      const began = Date.now();
+      const { code } = await shell(quietly(command), dir);
+      if (code === 0 && Date.now() - began < QUICK) quick.push(command);
+      return code === 0;
+    };
     let { build } = options.test ? {} : found;
     for (const part of parts) {
       if (stopping) break;
@@ -464,6 +471,25 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return dir;
   }) : Promise.resolve(null);
   ready.catch(() => {});
+  /** Every part, also after one failed: a linter that says no to one line once hid for three minutes that the tests failed too. */
+  async function partsOf(dir, gently) {
+    const all = { code: 0, text: '' };
+    for (const part of good) {
+      const { code, text } = await shell(gently ? quietly(part) : part, dir);
+      if (code === 0) continue;
+      Object.assign(all, { code: code ?? 1, text: `${all.text}$ ${part}\n${text.slice(-6000)}\n` });
+      if (stopping || (good.length > 1 && part === found.build)) break; // nothing after it can work
+    }
+    return all;
+  }
+  /** What takes no time is run on a piece before it goes along, and whoever made it puts it right while they still know why. */
+  async function tidyUp(lane, task) {
+    for (const part of [...quick]) {
+      const { code, text } = await shell(part, lane.dir, 3 * QUICK);
+      if (code === 0 || stopping || task.over) continue;
+      await agent(lane, `Your work isn't in yet: this fails with it, and passed before anyone began.\n${wrapped('output', `$ ${part}\n${text.slice(-4000)}`)}\nPut it right without undoing what the task asked for, run that command again, and stop.`, task);
+    }
+  }
   async function wholeRun(gently = true) {
     const dir = await ready;
     if (!dir) return { code: 0, text: '' };
@@ -472,7 +498,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (runs.has(at)) return runs.get(at);
     must(dir, 'checkout', '-q', '-f', '--detach', at);
     const began = Date.now();
-    const result = await shell(gently ? quietly(suite) : suite, dir);
+    const result = await partsOf(dir, gently);
     if (stopping) return result;
     runs.set(at, result);
     tell(`the whole test run on ${landings} ${landings === 1 ? 'piece' : 'pieces'} together: ${result.code === 0 ? 'passes' : 'FAILS'}, in ${minutes(Date.now() - began)}`);
@@ -600,6 +626,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     won(job, lane);
     Object.assign(task, { by: lane, state: 'built' });
     if (task.claimed !== lane) claim(lane, task);
+    await tidyUp(lane, task);
+    if (task.over || stopping) return;
     const got = await bringIn(lane, task, task.title);
     if (!got.commit) return putAside(lane, task, got);
     task.commits.push(got.commit);
@@ -649,7 +677,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       const start = it.session ? '' : `You decide whether the work of someone else is right. The task:\n\n${wrapped('task', task.words)}\n\n${it.files.length ? `Someone wrote tests for it, in ${it.files.join(', ')}. Count them as yours. ` : ''}${it.before ? `Earlier it was sent back for this:\n${wrapped('before', it.before, 5000)}\n` : ''}\n`;
       // What plain code finds in it: see flags.mjs.
       const files = filesOf(diff);
-      const first = told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file) }));
+      const first = told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file), expects: true }));
       // Who looked at all of it before looks at what came since. Anyone new looks at everything.
       const second = !task.mend && it.session && task.found;
       const fits = (one) => !apart || kin(one.app) !== kin(lane.seat.app);
@@ -708,6 +736,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     won(job, lane);
     for (const file of it.files) rmSync(path.join(lane.dir, file), { force: true });
     if (!task.mend && task.claimed !== lane) claim(lane, task);
+    await tidyUp(lane, task);
+    if (task.over || stopping) return;
     const got = await bringIn(lane, task, `${clean(task.title, 180)} (after a check)`);
     if (got.commit) task.commits.push(got.commit);
     else if (!got.nothing) { task.why = 'the fix for what a check found could not be brought in'; return settle(task, 'unconfirmed'); }
