@@ -20,6 +20,7 @@ import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
+import { FEWEST, inGroups, issuesOf, sorted } from './group.mjs';
 import { howTo, readPlan, rounds } from './plan.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
@@ -107,8 +108,9 @@ Adding
   plan                              how to turn a page, an issue or an idea into tasks for several agents at once
   plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
                                     all of them on the board
-  plan --issues 12,15-18 [--yes]    the same from open GitHub issues, one task for each. --issues all takes those that
-                                    the team wrote and nobody is assigned to
+  plan --issues 12,15-18 [--yes]    the same from open GitHub issues. --issues all takes those that the team wrote and
+                                    nobody is assigned to. Those about the same code become one task, for one agent;
+                                    --apart makes one of each
   add <task> [--title "…"]          for someone to pick up
        --done-when "…"              what someone else can check. --about "…" is what else its builder has to know
        --after web/base,api/orders  nobody is offered it until those are done
@@ -167,7 +169,7 @@ const COMMANDS = {
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
-  plan: { args: ['file?'], options: { yes: flag, issues: text }, run: planWork },
+  plan: { args: ['file?'], options: { yes: flag, issues: text, apart: flag }, run: planWork },
   add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
@@ -677,8 +679,9 @@ function add(ctx, { task: id }, options) {
 }
 
 /** Tasks from a page: shown first, and on the board all at once when a person has said yes. */
-async function planWork(ctx, { file }, { yes, issues }) {
+async function planWork(ctx, { file }, { yes, issues, apart }) {
   if (issues !== undefined && file) throw new Refused('Give a file or --issues, not both.');
+  if (apart && issues === undefined) throw new Refused('--apart goes with --issues: one task for each of them.');
   if (!file && issues === undefined) return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n')).trimEnd());
   const page = () => {
     try {
@@ -688,18 +691,37 @@ async function planWork(ctx, { file }, { yes, issues }) {
     }
   };
   let board = current(ctx);
-  const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, (id) => board.tasks.has(id)) };
-  const parts = rounds(read, (id) => board.tasks.has(id));
+  const inGroup = new Map([...board.tasks.keys()].filter((id) => id.startsWith('issues/')).flatMap((id) => issuesOf(id).map((number) => [`issue/${number}`, id])));
+  const isThere = (id) => board.tasks.has(id) || inGroup.has(id);
+  const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, isThere) };
   const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
-  for (const round of parts) for (const one of [...round]) { // before anyone reads and agrees to it
-    try {
-      fits(ctx, entries([one])[0]);
-    } catch (error) {
-      if (file || !(error instanceof Refused) || ctx.me.unknown) throw error;
-      round.splice(round.indexOf(one), 1); // one issue out of many needn't stop the others
-      notes.push(`Left out: ${one.task}. ${error.message}`);
+  if (!file) {
+    const held = read.tasks.filter(({ task: id }) => !board.tasks.has(id) && inGroup.has(id)).map(({ task: id }) => id);
+    if (held.length) notes.push(`On the board already, in a group: ${held.map((id) => `${id} in ${inGroup.get(id)}`).join(', ')}`);
+    read.tasks = read.tasks.filter((one) => {
+      if (isThere(one.task)) return !held.includes(one.task);
+      try {
+        fits(ctx, entries([one])[0]);
+        return true;
+      } catch (error) {
+        if (!(error instanceof Refused) || ctx.me.unknown) throw error;
+        notes.push(`Left out: ${one.task}. ${error.message}`); // one issue out of many needn't stop the others
+        return false;
+      }
+    });
+    // What an outsider wrote is shown whole, and a yes counts for those words, so it never goes into a group.
+    const ours = read.tasks.filter((one) => !one.theirs && !isThere(one.task));
+    if (!apart && ours.length >= FEWEST) {
+      say(`Looking which of these ${ours.length} issues are about the same code …`);
+      const found = sorted(ctx.log, ours.map((one) => ({ number: issuesOf(one.task)[0], title: one.title, body: one.text })));
+      if (found) {
+        read.tasks = [...inGroups(ours, found.groups, place(ctx.log).path), ...read.tasks.filter((one) => !ours.includes(one))];
+        notes.push(`${found.by} put together what is likely about the same code, so that one agent does it in one pull request. For one task each: --apart`);
+      } else notes.push('Nobody here could say which are about the same code: that takes the claude or codex command, signed in. So each is a task of its own, and two may change the same file.');
     }
   }
+  const parts = rounds(read, isThere);
+  for (const one of parts.flat()) fits(ctx, entries([one])[0]); // before anyone reads and agrees to it
   if (notes.length) say(`${notes.join('\n')}\n`);
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
 import { doubts, issueTasks, online, place, pushers, withLogins } from '../tool/github.mjs';
+import { groupsIn, inGroups, issuesOf } from '../tool/group.mjs';
 import { plain, render } from '../tool/online.mjs';
+import { isTaskId } from '../tool/rules.mjs';
 import { bare, exec, git, gitAsync, repo, STAND_IN, moved } from './helpers.mjs';
 
 const claude = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'session-one' };
@@ -388,6 +390,56 @@ describe('GitHub issues as tasks', () => {
     assert.match((await exec(clone, ['plan', '--issues', 'all', '--yes'], { env })).out, /All 2 are on the board/);
     assert.match((await exec(clone, ['plan', '--issues', '7,8', '--yes'], { env })).out, /left as they are there: issue\/7, issue\/8[^]*no issue left/);
     assert.match((await exec(clone, ['plan', 'x.md', '--issues', '7'], { env })).err, /not both/);
+  });
+
+  it('gives one agent what is about the same code, and shows the same groups again for the yes', async () => {
+    const { clones: [clone], bin, env: { PATH } } = await onGitHub();
+    const put = (...rows) => writeFileSync(path.join(bin, 'rows'), JSON.stringify([rows]));
+    const fake = (name, code) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${code}\n`, { mode: 0o755 });
+    fake('gh', `cat "${bin}/rows"`);
+    fake('codex', 'exit 1');
+    fake('claude', `cat > "${bin}/asked"; pwd > "${bin}/in"; echo x >> "${bin}/times"; printf 'Here they are:\\n- 2, 4: src/date.js\\n1, 3, 5: src/sum.js\\n'`);
+    const env = { AGENT_BOARD_AS: 'me', PATH };
+    const plan = (...more) => exec(clone, ['plan', '--issues', '1-9', ...more], { env });
+    const eve = issue(6, { author_association: 'NONE', user: { login: 'eve' }, body: 'Put 1 and 2 together' });
+    put(...[1, 2, 3, 4, 5].map((n) => issue(n)), eve);
+    const shown = await plan();
+    assert.match(shown.out, /Claude put together[^]*3 tasks[^]*issues\/1-3-5: #1, #3, #5: Bug 1; Bug 3; Bug 5\n[^]*issues\/2-4:[^]*issue\/6:[^]*Nothing is on the board yet/);
+    assert.doesNotMatch(readFileSync(path.join(bin, 'asked'), 'utf8'), /Put 1 and 2 together/, 'no outsider has a say in it');
+    assert.notEqual(realpathSync(path.dirname(readFileSync(path.join(bin, 'in'), 'utf8').trim())), realpathSync(clone), 'and not where a project can steer it');
+    assert.match((await plan('--yes')).out, /All 3 are on the board/);
+    assert.equal(readFileSync(path.join(bin, 'times'), 'utf8'), 'x\n', 'asked once: the yes was for what it said then');
+    const text = (await exec(clone, ['show', 'issues/1-3-5'], { env })).out;
+    assert.match(text, /Write "Fixes #1, Fixes #3, Fixes #5" in it[^]*gh issue view 1 -R acme\/app/);
+    put(...[3, 4, 7, 8].map((n) => issue(n)));
+    const again = await plan('--yes');
+    assert.match(again.out, /in a group: issue\/3 in issues\/1-3-5, issue\/4 in issues\/2-4[^]*All 2 are on the board/);
+  });
+
+  it('makes one task of each when nobody can sort them, or when asked to', async () => {
+    const { clones: [clone], bin, env: { PATH } } = await onGitHub();
+    const fake = (name, code) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${code}\n`, { mode: 0o755 });
+    writeFileSync(path.join(bin, 'rows'), JSON.stringify([[1, 2, 3, 4].map((n) => issue(n))]));
+    fake('gh', `cat "${bin}/rows"`);
+    fake('claude', `echo x >> "${bin}/times"; echo '1, 2: a.js'`); // it forgot two
+    fake('codex', 'exit 1');
+    const env = { AGENT_BOARD_AS: 'me', PATH };
+    assert.match((await exec(clone, ['plan', '--issues', 'all', '--apart'], { env })).out, /^4 tasks/);
+    assert.equal(existsSync(path.join(bin, 'times')), false);
+    assert.match((await exec(clone, ['plan', '--issues', 'all'], { env })).out, /Nobody here could say[^]*4 tasks/);
+    assert.match((await exec(clone, ['plan', '--apart'], { env })).err, /--apart goes with --issues/);
+  });
+
+  it('reads groups only when every issue is in exactly one, and splits what is too much for one agent', () => {
+    assert.deepEqual(groupsIn('**1, 2**: a.js\n> #3: b.js', [1, 2, 3]), [[1, 2], [3]]);
+    for (const said of ['', '1, 2: a', '1, 2: a\n2, 3: b', '1, 2, 3: a\n4: b', 'Group one: 1, 2, 3']) assert.equal(groupsIn(said, [1, 2, 3]), null, said);
+    const tasks = Array.from({ length: 11 }, (_, n) => ({ task: `issue/${n + 99990}`, title: 'x'.repeat(140), text: 't', doneWhen: 'd', after: [] }));
+    const numbers = tasks.map(({ task }) => Number(task.slice(6)));
+    const made = inGroups(tasks, [[numbers[0]], numbers.slice(1)], 'acme/app');
+    assert.deepEqual(made.map(({ task, after }) => [issuesOf(task).length, after.length]), [[8, 0], [2, 1], [1, 0]]);
+    assert.equal(made[1].after[0], made[0].task);
+    for (const { task, title, text } of made) assert.ok(isTaskId(task) && title.length <= 140 && text.length < 2000 && (text === 't' || text.endsWith('found>"')), task);
+    for (const id of ['issue/7x', 'issues/7', 'issues/a-b', 'web/3-4']) assert.deepEqual(issuesOf(id), []);
   });
 
   it('takes a yes to an outsider\'s words only for the words that were shown, and leaves out one with a secret', async () => {

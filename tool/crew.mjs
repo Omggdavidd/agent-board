@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
 import { BoardError } from './git.mjs';
 import { place, TEAM } from './github.mjs';
+import { issuesOf } from './group.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, label, same, samePerson } from './rules.mjs';
 import { views } from './text.mjs';
@@ -1068,8 +1069,8 @@ They push branches and open pull requests. They are told never to merge.${merges
   const checkedElsewhere = (member, task) => members.some((one) => one !== member && one.strikes < STRIKES && !one.passed.has(task.result?.id) && canCheck(board, task, one.me));
   /** Somebody may have fixed or closed the issue since it was put on the board. */
   const isClosed = (task) => {
-    const number = /^GitHub issue #(\d+)\./.exec(task.about ?? '')?.[1];
-    return !!watches && task.id === `issue/${number}` && asked(['api', `repos/${place(log).path}/issues/${number}`], '.state') === 'closed';
+    const numbers = /^GitHub issues? #\d/.test(task.about ?? '') ? issuesOf(task.id) : [];
+    return !!watches && numbers.length > 0 && numbers.every((number) => asked(['api', `repos/${place(log).path}/issues/${number}`], '.state') === 'closed');
   };
   const elsewhere = (member, id) => members.some((one) => one !== member && canBuild(one, id) && !tooBig(one, board.tasks.get(id)));
 
@@ -1089,7 +1090,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       let done;
       try {
         // On the board both have begun before either answers, so what the later one finds counts too.
-        if (found.why === 'starts' && isClosed(task)) throw new BoardError('its GitHub issue is closed.');
+        if (found.why === 'starts' && isClosed(task)) throw new BoardError(task.id.startsWith('issues/') ? 'all its GitHub issues are closed.' : 'its GitHub issue is closed.');
         if (job === 'check' && first) for (const one of [first.member, member]) if (!task.began.some((who) => same(who, one.me))) put({ log, me: one.me }, { type: 'check', task: task.id, of: result.id });
         if (found.why === 'also checks') pairs.add(result.id);
         done = await work(member, found);
