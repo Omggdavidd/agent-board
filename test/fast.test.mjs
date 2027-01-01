@@ -84,7 +84,7 @@ if (asked.startsWith('Someone else is doing')) {
   console.log('repaired');
 } else {
   if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 4000));
-  if (mode === 'hangs') setInterval(() => {}, 1000);
+  if (mode === 'hangs' || (mode === 'stuck' && name === 'one' && !existsSync(process.argv[1] + '.stuck') && !writeFileSync(process.argv[1] + '.stuck', ''))) setInterval(() => {}, 1000);
   else {
     const again = asked.includes('sent it back');
     if (name === 'two' && !existsSync('one.txt') && asked.includes('Needs one')) throw new Error('one is not there yet');
@@ -213,6 +213,16 @@ it('a task someone else took just before is left to them, and what was begun on 
   assert.match(out, /1 of 2 done[^]*One \(web\/one\): someone else has it/);
   assert.ok(!filesIn(clone, branchOf({ out })).includes('one.txt'));
   assert.match((await exec(clone, ['show', 'web/one'])).out, /Cleo/);
+});
+
+it('work that a second one finished first counts, and is in their name', { skip }, async () => {
+  const { clone } = await set({ ann: 'stuck', bob: 'works' });
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--test', 'test ! -s broken.txt', '--yes'], { env: { ...env, AGENT_BOARD_FAST_SECOND: '50' } });
+  assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
+  assert.doesNotMatch(ran.out, /already has/);
+  const { state, result } = (await tasksOf(clone))['web/one'];
+  assert.equal(state, 'done');
+  assert.equal(result.who.worker, 'fast2');
 });
 
 it('an app that can\'t work is out after two tries, and the run ends and says so', { skip }, async () => {

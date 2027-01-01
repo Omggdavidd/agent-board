@@ -14,7 +14,7 @@ import { BoardError } from './git.mjs';
 import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
 import { bring } from './packages.mjs';
-import { LIMITS, Refused, buildsHere, clean, isTaskId, stems } from './rules.mjs';
+import { LIMITS, Refused, buildsHere, clean, isTaskId, same, stems } from './rules.mjs';
 import { isOff as uncounted } from './spend.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
@@ -561,14 +561,20 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return slow ? () => (slow.fix ? fix(lane, slow) : build(lane, slow.task, slow)) : null;
   }
 
-  const claim = (lane, task) => write(lane.me, { type: 'claim', task: task.id }, (why) => {
+  /** Puts a task in someone's name, also when another one of this crew has it: whoever was ready first did it. */
+  const claim = (lane, task) => {
+    const ours = (now) => lanes.some((one) => same(now.tasks.get(task.id)?.holder, one.me));
+    task.claimed = lane;
+    write(lane.me, (now) => ({ type: 'claim', task: task.id, ...(ours(now) && { take: true }) }), (why) => dropped(task, why));
+  };
+  const dropped = (task, why) => {
     // Somebody was quicker. What is being done here stops, and leaves no trace.
     if (task.over) return;
     tell(`${task.id}: ${sentence(why)}`);
     task.gone = true;
     for (const job of jobs) if (job.task === task) { job.over = true; jobs.delete(job); for (const one of job.lanes) { one.session = null; end(one.child); } }
     settle(task, 'gone');
-  });
+  };
   const doneWith = (lane, task, said, commit) => write(lane.me, { type: 'done', task: task.id, text: clean(said, LIMITS.text, true) || task.title, proof: `Its builder was told to run the tests it touches. Another agent checks it next with tests of their own${suite ? `, and ${clean(suite, 200)} runs on everything together` : ''}.`, where: branch, commit, ...usedFor(task) });
   const asOf = (task, entry) => (now) => ({ ...entry, task: task.id, of: now.tasks.get(task.id)?.result?.id });
 
@@ -593,7 +599,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     lane.failed = 0;
     won(job, lane);
     Object.assign(task, { by: lane, state: 'built' });
-    if (!first) claim(lane, task);
+    if (task.claimed !== lane) claim(lane, task);
     const got = await bringIn(lane, task, task.title);
     if (!got.commit) return putAside(lane, task, got);
     task.commits.push(got.commit);
@@ -701,7 +707,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!said.ok && job.lanes.length > 1) return void job.lanes.splice(job.lanes.indexOf(lane), 1);
     won(job, lane);
     for (const file of it.files) rmSync(path.join(lane.dir, file), { force: true });
-    if (!mine && !task.mend && job.lanes[0] !== lane) claim(lane, task);
+    if (!task.mend && task.claimed !== lane) claim(lane, task);
     const got = await bringIn(lane, task, `${clean(task.title, 180)} (after a check)`);
     if (got.commit) task.commits.push(got.commit);
     else if (!got.nothing) { task.why = 'the fix for what a check found could not be brought in'; return settle(task, 'unconfirmed'); }
@@ -732,7 +738,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   try {
     suiteSoon();
     // A few begin at once. The others wait the ten seconds until it's known what is hardest, as that decides when all of it is over.
-    const known = Promise.race([sortThem().catch(() => {}), wait(16 * SECOND)]);
+    const known = Promise.race([sortThem().catch(() => {}), new Promise((resolve) => { setTimeout(resolve, 16 * SECOND).unref(); })]);
     const working = lanes.map((lane, at) => work(lane, at < 4 ? null : known));
     setTimeout(flush, 200 * (SECOND / 1000)).unref(); // the first claims, as soon as everyone has something
     await Promise.all(working.map((one) => one.catch((error) => tell(sentence(error.message, 300)))));
