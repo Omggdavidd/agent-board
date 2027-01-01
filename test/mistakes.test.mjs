@@ -225,7 +225,7 @@ it('does all of it from the command line, and never for an agent of a crew or fo
     await exec(clone, ['claim', task, '--title', task], as('Codex'));
     await exec(clone, ['done', task, 'did it', '--proof', 'saw it', '--where', git(clone, 'rev-parse', 'HEAD')], as('Codex'));
     const { tasks } = JSON.parse((await exec(clone, ['status', '--json'])).out);
-    const back = await exec(clone, ['reject', task, 'It crashes on an empty list', '--result', tasks.find(({ id }) => id === task).result.id.slice(0, 10)], as('Claude'));
+    const back = await exec(clone, ['reject', task, 'It crashes on an empty list', '--result', tasks.find(({ id }) => id === task).result.id.slice(0, 10), '--cant-run', 'made up'], as('Claude'));
     assert.equal(back.code, 0, back.err);
   }
   assert.match((await exec(clone, ['mistakes'], { env: { ...env, AGENT_BOARD_CREW: '1' } })).err, /started by a crew/);
