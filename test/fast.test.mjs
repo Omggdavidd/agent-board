@@ -220,9 +220,9 @@ it('a task someone else took just before is left to them, and what was begun on 
   const child = spawn('node', [BOARD, 'crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes'], { cwd: clone, env: { ...bare, ...env, AGENT_BOARD_FAST_SECOND: '10000' } });
   let out = '';
   child.stdout.on('data', (data) => { out += data; });
-  while (!out.includes('starts web/two')) await new Promise((resolve) => setTimeout(resolve, 20));
+  while (!out.includes('starts web/two') && child.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal((await exec(other, ['claim', 'web/one', '--as', 'Cleo'])).code, 0);
-  await new Promise((resolve) => child.on('close', resolve));
+  if (child.exitCode === null) await new Promise((resolve) => child.on('close', resolve));
   assert.match(out, /already has web\/one/);
   assert.match(out, /1 of 2 done[^]*One \(web\/one\): someone else has it/);
   assert.ok(!filesIn(clone, branchOf({ out })).includes('one.txt'));
@@ -242,6 +242,19 @@ it('an agent that pushes gets nowhere, and the crew still does', { skip }, async
   assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
   const there = git(clone, 'ls-remote', '--heads', 'origin');
   assert.ok(there.includes(branchOf(ran)) && !there.includes('mine-'), there);
+});
+
+it('a linter that says no to this tool itself is run without it, and still finds what others broke', { skip }, async () => {
+  const { clone } = await set({ ann: 'breaks', bob: 'works' });
+  writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'x', scripts: { lint: 'test ! -e .agent-board && test ! -s broken.txt', test: 'true' } }));
+  git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'scripts'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes'], { env });
+  assert.match(ran.out, /npm run lint fails on the agent board's own files, so it runs without them here/, ran.err + ran.out);
+  assert.doesNotMatch(ran.out, /main branch already/);
+  assert.match(ran.out, /FAILS/);
+  assert.match(ran.out, /The whole test run passes on all of it together/);
+  git(clone, 'fetch', '-q', 'origin');
+  assert.ok(filesIn(clone, `origin/${branchOf(ran)}`).includes('.agent-board/board.mjs'), 'it stays in the project');
 });
 
 it('a part that fails hides none of the others', { skip }, async () => {
@@ -281,7 +294,7 @@ it('Ctrl-C stops them all, gives the tasks back and leaves the folder as it was'
   child.stdout.on('data', (data) => { out += data; });
   for (let n = 0; n < 200 && (await tasksOf(clone))['web/one'].state !== 'claimed'; n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   child.kill('SIGINT');
-  await new Promise((resolve) => child.on('close', resolve));
+  if (child.exitCode === null) await new Promise((resolve) => child.on('close', resolve));
   assert.match(out, /Stopped, as you stopped it/);
   assert.equal((await tasksOf(clone))['web/one'].state, 'open');
   assert.equal(git(clone, 'worktree', 'list').split('\n').length, 1);

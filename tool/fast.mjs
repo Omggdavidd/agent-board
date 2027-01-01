@@ -15,6 +15,7 @@ import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
 import { bring } from './packages.mjs';
 import { LIMITS, Refused, buildsHere, clean, isTaskId, same, stems } from './rules.mjs';
+import { removal, remove } from './setup.mjs';
 import { isOff as uncounted } from './spend.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
@@ -462,6 +463,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const inHand = new Set(); // the repairs at work, each { files }
   const mends = [];
   const runs = new Map();
+  let onlyBare = null; // a part that only passes without this tool's own files
+  const withoutUs = (dir) => { try { const all = removal(dir); remove(dir, all); return all.length > 0; } catch { return false; } };
   const good = []; // the parts that pass there
   const quick = []; // and take no time, such as a linter. Each piece has to pass those before it goes along
   const ready = suite ? room('tests', base).then(async (dir) => {
@@ -475,10 +478,18 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     let { build } = options.test ? {} : found;
     for (const part of parts) {
       if (stopping) break;
-      if (await passes(part)) good.push(part);
-      else if (!stopping && build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; }
+      if (await passes(part)) { good.push(part); continue; }
+      // A linter that reads the whole project also reads this tool, and says no to it. Then it runs without.
+      const before = quick.length;
+      if (!onlyBare && !stopping && withoutUs(dir)) {
+        if (await passes(part)) { onlyBare = part; good.push(part); quick.length = before; continue; }
+        must(dir, 'checkout', '-q', '-f', '--detach', base);
+      }
+      if (stopping) break;
+      if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; }
       else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
     }
+    if (onlyBare) tell(`${onlyBare} fails on the agent board's own files, so it runs without them here. Tell your linter or formatter to skip .agent-board/, or it fails for you too.`);
     if (good.includes(found.build)) tell(`The whole test run begins with ${found.build}, as ${good.at(-1)} fails without it.`);
     suite = good.join(' && ');
     runs.set(base, { code: 0, text: '' });
@@ -514,6 +525,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!suite) return { code: 0, text: '' };
     if (runs.has(at)) return runs.get(at);
     must(dir, 'checkout', '-q', '-f', '--detach', at);
+    if (onlyBare) withoutUs(dir);
     const began = Date.now();
     const result = await partsOf(dir, gently);
     if (stopping) return result;
