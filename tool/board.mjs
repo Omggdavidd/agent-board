@@ -13,7 +13,7 @@ import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
-import { crew, mainOf, renew } from './crew.mjs';
+import { codeBefore, crew, mainOf, renew } from './crew.mjs';
 import { fast } from './fast.mjs';
 import { mayRun, withRun, writesAs } from './hunt.mjs';
 import { hook } from './hook.mjs';
@@ -33,6 +33,7 @@ import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { compare } from './compare.mjs';
+import { asked, look as lookAt, told } from './flags.mjs';
 import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
@@ -591,6 +592,7 @@ async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wa
     const folder = inPlace ? ctx.log.root : local.copy();
     say(inPlace ? 'Running in this folder, which is at that commit.' : `Clean copy: ${folder}`);
     say(`Commit: ${work.commit}`);
+    for (const words of firstLook(ctx, work.commit)) say(words);
     if (!commands.length) say('No command was run. Choose your own --run command; the board and its proof are untrusted.');
     const { env, held } = guarded(wanted);
     if (commands.length && held.length) say(`This runs someone else's code, so it doesn't get these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
@@ -603,6 +605,17 @@ async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wa
       process.exitCode = found.every(({ code }) => code === 0) ? process.exitCode : 1;
     }
   } finally { local.unlock(); }
+}
+
+/** What a checker should see before all else, found without a model: see flags.mjs. Never a reason to stop, so a failure is silent. */
+function firstLook(ctx, commit) {
+  try {
+    const { flags, areas } = lookAt(ctx.log, codeBefore(ctx.log, mainOf(ctx.log), commit).base, commit, { own: readConfig(ctx.log)?.secrets });
+    return [told(flags), ctx.me.agent ? asked(areas) : ''].filter(Boolean);
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof ReferenceError) throw error; // ours, and worth knowing
+    return [];
+  }
 }
 
 /** A second look need not start over: what changed since the result that was sent back is all that's new. */

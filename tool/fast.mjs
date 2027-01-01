@@ -9,6 +9,7 @@ import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, r
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
+import { asked as alsoAsk, filesOf, flagsIn, told, touches } from './flags.mjs';
 import { BoardError } from './git.mjs';
 import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
@@ -347,6 +348,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return dir;
   }
   const all = path.join(folder, 'all');
+  const blob = (commit, file) => { const got = git(all, 'cat-file', 'blob', `${commit}:${file}`); return got.ok ? got.out : null; };
   must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base);
   const head = () => must(all, 'rev-parse', 'HEAD');
 
@@ -609,9 +611,12 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       ran = it.command ? await shell(it.command, it.dir, 120 * SECOND) : null;
       diff = task.commits.map((one) => git(all, 'show', '--format=%s', one).out).join('\n');
       const start = it.session ? '' : `You decide whether the work of someone else is right. The task:\n\n${wrapped('task', task.words)}\n\n${it.files.length ? `Someone wrote tests for it, in ${it.files.join(', ')}. Count them as yours. ` : ''}${it.before ? `Earlier it was sent back for this:\n${wrapped('before', it.before, 5000)}\n` : ''}\n`;
+      // What plain code finds in it, and one question where a mistake would let someone in: see flags.mjs.
+      const files = filesOf(diff);
+      const first = [told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file) })), alsoAsk(touches(files))].filter(Boolean).join('\n\n');
       // Who looked at all of it before looks at what came since. Anyone new looks at everything.
       const second = !task.mend && it.session && task.found;
-      said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : judgeIt(task, diff, ran)), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second ? 'medium' : 'high', ms: second ? JUDGE * 0.7 : JUDGE });
+      said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}`), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second ? 'medium' : 'high', ms: second ? JUDGE * 0.7 : JUDGE });
       if (!verdictOf(said.text) && !stopping && !who.own && WARM[who.app]) said = await turn(who, it.dir, `You are out of time, and what you ran last was stopped. Start nothing that could hang. At most one more short look, then decide with what you found: everything that is wrong in few words. ${VERDICT}`, { session: said.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: 'medium', ms: JUDGE / 2 });
     } finally {
       sessions.back(who);
