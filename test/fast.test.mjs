@@ -87,6 +87,7 @@ if (asked.startsWith('Someone else is doing')) {
 } else if (asked.includes('Decide. Two questions.') || asked.includes('Does this take away a test')) {
   const bad = mode === 'never' || (name && readFileSync(name + '.txt', 'utf8').includes('unfinished'));
   console.log(bad ? 'The file says unfinished.\\nVERDICT: REJECT' : 'Ran it: exit code ' + /exit code (\\w+)/.exec(asked)?.[1] + '.\\nVERDICT: CONFIRM');
+  console.error('Tokens 12k in, 3k out');
 } else if (asked.includes("Your work isn't in yet")) {
   console.log('had to tidy');
   if (mode === 'tidies') writeFileSync('broken.txt', '');

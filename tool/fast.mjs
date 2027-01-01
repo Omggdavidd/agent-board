@@ -209,6 +209,7 @@ function pool(all) {
   };
 }
 
+const plain = (text) => text.replace(/\u001b\[[0-9;]*m/g, '');
 const minutes = (ms) => { const s = Math.round(ms / 1000); return s < 100 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; };
 const sentence = (text, most = 160) => clean(text.replace(/\s+/g, ' '), most);
 const fixes = (id) => /^issue\/(\d+)$/.exec(id)?.[1];
@@ -294,13 +295,15 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     noted();
     on?.(child);
     let text = '';
+    let out = ''; // what it says itself. Some print numbers about their use beside that, after their last line
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { text = (text + data).slice(-400_000); });
+    child.stdout.on('data', (data) => { out = (out + data).slice(-400_000); });
     if (each) child.stdout.on('data', (data) => each(data, child));
     const late = ms && setTimeout(() => { end(child); setTimeout(() => end(child, 'SIGKILL'), 3000).unref(); }, ms);
     child.on('error', () => {});
     child.stdin.on('error', () => {});
     child.stdin.end(input);
-    child.on('close', (code) => { clearTimeout(late); running.delete(child); noted(); resolve({ code, text: text.replace(/\u001b\[[0-9;]*m/g, '') }); });
+    child.on('close', (code) => { clearTimeout(late); running.delete(child); noted(); resolve({ code, text: plain(text), out: plain(out) }); });
   });
   // Agents are told not to push, and one in three long runs did, to a branch of its own. So git itself sends theirs nowhere.
   const urls = (key) => log.git(['config', '--get-all', `remote.${log.remote}.${key}`], { allow: true }).out.split('\n').filter(Boolean);
@@ -357,13 +360,14 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const more = { AGENT_BOARD_AS: `${one.name}#${name}`, ...noPush };
     const from = Date.now();
     const common = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
-    const { code, text } = warm
+    if (!warm && !one.own) ms *= 2; // it reads everything anew each time
+    const { code, text, out } = warm
       ? await run(one.known.bin, warm.args({ session: state.session, again: !!session, effort }), { cwd, input: prompt, ms, each, on, more })
       : one.own ? await run('sh', ['-c', one.own], { cwd, input: prompt, ms, each, on, more })
         : await run(one.known.bin, one.known.args({ prompt, common, job: 'check', session: state.session }), { cwd, input: one.known.given ? '' : prompt, ms, each, on, more });
     to.end();
     worked += Date.now() - from;
-    if (!warm) Object.assign(state, { text: text.trim(), ok: code === 0, session: null });
+    if (!warm) Object.assign(state, { text: out.trim() || text.trim(), ok: code === 0, session: null });
     if (!stopping) ranOut(one, state.text || text.slice(-2000), !state.ok && Date.now() - from < 20 * SECOND);
     if (state.used && task) spent.push({ task: task.id, app: one.name, check, in: state.used[0], cached: state.used[1], out: state.used[2] });
     return state;
@@ -415,7 +419,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const left = [...new Set(checks.filter((other) => !empty.has(other.app)).map((other) => other.name))];
     const builds = [...new Set(seats.filter((other) => !empty.has(other.app)).map((other) => other.name))];
     const own = left.length === 1 && builds.length === 1 && left[0] === builds[0];
-    tell(`${one.name} can't go on: ${sentence(text, 160)}. ${builds.length ? `${builds.join(' and ')} build${builds.length > 1 ? '' : 's'} the rest` : 'Nobody else here builds'}, and ${own ? 'another session of it checks, never the one that built it' : `${left.join(' and ')} check${left.length > 1 ? '' : 's'}`}.`);
+    tell(`${one.name} can't go on: ${sentence(text, 160).replace(/\.$/, '')}. ${builds.length ? `${builds.join(' and ')} build${builds.length > 1 ? '' : 's'} the rest` : 'Nobody else here builds'}, and ${own ? 'another session of it checks, never the one that built it' : `${left.join(' and ')} check${left.length > 1 ? '' : 's'}`}.`);
     sessions.more(fresh);
     wake();
   }
