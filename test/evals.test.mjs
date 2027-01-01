@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { asItWas, judge, placed, readCases, table } from '../evals/again.mjs';
-import { STAND_IN, bare, exec, git, repo } from './helpers.mjs';
+import { STAND_IN, bare, exec, git, repo, slashed } from './helpers.mjs';
 
 const AGAIN = fileURLToPath(new URL('../evals/again.mjs', import.meta.url));
 const good = { name: 'one', from: 'r.git', board: 'abc', main: 'def', task: 'web/a', right: 'confirm' };
@@ -55,6 +55,13 @@ test('a case whose board can\'t be put back is refused before anything starts', 
   // An address would lead to the real board, and this may only write to a copy.
   for (const remote of ['https://example.test/r.git', '../remote.git', '--mirror', undefined]) assert.throws(() => placed(settings(JSON.stringify({ ref: 'refs/heads/agent-board', remote }))), /a ref or remote that no board can use/);
   assert.throws(() => placed(settings('{"ref":"refs/heads/main","remote":"origin"}')), /a ref or remote/);
+  // Git copies a whole repository, and no hidden board out of a clone that lacks older work.
+  assert.equal(realpathSync(placed({ ...hidden, from: path.join(alex, '.agent-board') }).from), realpathSync(alex));
+  assert.equal(placed({ ...hidden, from: path.join(alex, '.git') }).from, path.join(alex, '.git'));
+  const shallow = path.join(dir, 'shallow');
+  git(dir, 'clone', '-q', '--depth', '1', `file://${slashed(alex)}`, shallow);
+  const now = git(shallow, 'rev-parse', 'HEAD');
+  assert.throws(() => placed({ ...hidden, from: shallow, board: now, main: now }), /is a shallow clone[^]*--unshallow/);
   const cases = path.join(dir, 'cases.json');
   writeFileSync(cases, JSON.stringify([hidden, { ...hidden, name: 'two', main: first }]));
   const { status, stdout, stderr } = spawnSync(process.execPath, [AGAIN, cases, '--yes'], { encoding: 'utf8', env: bare });

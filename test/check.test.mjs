@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { localCheck, neverBegan, sweepChecks } from '../tool/check.mjs';
@@ -350,6 +350,55 @@ describe('a command that never began', () => {
       ['x', ''],
     ]) began(command, text);
     for (const code of [0, null]) began('npm run lint', 'npm error Missing script: "lint"', code);
+  });
+
+  it('counts a name only when it really is not there, and a part of a quoted one never', { skip: WINDOWS && 'its shell says it in other words' }, async () => {
+    const { clones: [folder] } = await team({ people: ['Alex'] });
+    const write = (file, text) => { mkdirSync(path.dirname(path.join(folder, file)), { recursive: true }); writeFileSync(path.join(folder, file), text); };
+    write('package.json', '{"name":"shop","scripts":{"build":"cd web && npm run build"}}');
+    write('web/package.json', '{"name":"web","scripts":{"lint":"true"}}');
+    write('web/src/a.txt', '');
+    write('cli.js', '');
+    write('Makefile', 'APP = 1\napp: a.c\n\tmake -C sub app\n');
+    const missing = (name) => `npm error Missing script: "${name}"\nnpm error`;
+    const real = realpathSync(folder);
+    const noFile = (file) => `Error: Cannot find module '${file}'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)`;
+    for (const [command, text] of [
+      ['npm run build', missing('build')],
+      ['npm run build', `\n> shop@1.0.0 build\n> cd web && npm run build\n\n${missing('build')}`],
+      ['(cd web && npm run lint) && npm run build', missing('build')],
+      ['make lint', missing('lint')],
+      ['node cli.js', noFile(`${real}/lib/cli.js`)],
+      ['make app', "make[1]: *** No rule to make target `app'.  Stop."],
+      ['node cli.js app', "make: *** No rule to make target `app'.  Stop."],
+      ['node cli.mjs "my notes/a.txt"', '/bin/sh: my: No such file or directory'],
+      ["node cli.mjs 'a&b.txt'", '/bin/sh: b.txt: command not found'],
+      ['node cli.mjs "README.md; hello"', '/bin/sh: hello: command not found'],
+      ['node cli.mjs gone.txt', '/bin/sh: gone.txt: No such file or directory'],
+      ['node cli.mjs "a(b.txt"', "/bin/sh: -c: line 0: syntax error near unexpected token `('"],
+    ]) assert.equal(neverBegan(command, { code: 1, text, folder }), null, `${command}: ${text}`);
+    for (const [command, text, tip] of [
+      ['cd web && npm run build', missing('build'), /grep '"build":' web\/package\.json$/],
+      ['cd web/src && npm run build', missing('build'), /web\/package\.json$/],
+      ['npm --prefix web run build', missing('build'), /web\/package\.json$/],
+      ['npm run build -w web', `npm error workspace web@1.0.0\nnpm error location ${real}/web\n${missing('build')}`, /web\/package\.json$/],
+      ['pnpm --filter web build', ' ERR_PNPM_RECURSIVE_RUN_NO_SCRIPT  None of the selected packages has a "build" script', /no script "build"/],
+      ['cd web && node cli.js', noFile(`${real}/web/cli.js`), /test -e web\/cli\.js$/],
+      ['make tset', "make: *** No rule to make target `tset'.  Stop.", /Makefile$/],
+      ['node cli.js < "my notes.txt"', '/bin/sh: my notes.txt: No such file or directory', /test -e <name>$/],
+      ['CI=1 lintt "a b" | tail; exit 1', '/bin/sh: lintt: command not found', /no such command/],
+      ['echo (', "/bin/sh: -c: line 0: syntax error near unexpected token `newline'", /The code in the command/],
+    ]) {
+      const found = neverBegan(command, { code: 1, text, folder });
+      assert.ok(found, `${command}: ${text}`);
+      assert.match(found.tip, tip);
+    }
+  });
+
+  it('is also a package that npx may not install, and a workspace that npm does not know', () => {
+    assert.match(never('npx --no-install eslint .', 'npm error npx canceled due to missing packages and no YES option: ["eslint@10.17.0"]'), /no such command/);
+    assert.match(never('npm test -w packages/b', 'npm error No workspaces found:\nnpm error   --workspace=packages/b'), /no workspace "packages\/b"[^]*test -e packages\/b\/package\.json$/);
+    began('npm test', 'npm error No workspaces found:\nnpm error   --workspace=packages/b');
   });
 });
 

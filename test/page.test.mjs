@@ -141,9 +141,10 @@ describe('the page in a browser', { concurrency: 1 }, () => {
   it('says why a phone shrinks a page that was taken a picture of', async () => {
     const data = send(boardOf(TEAM), 12);
     const one = { width: 390, changed: 0, before: null, after: null, why: null, sideways: null };
-    data.groups.done[0].pictures = { at: 1, rows: [{ ...one, name: 'fresh', small: 980 }, { ...one, name: 'old', small: 980, asBefore: true }] };
+    data.groups.done[0].pictures = { at: 1, rows: [{ ...one, name: 'fresh', small: 980 }, { ...one, name: 'old', small: 980, asBefore: true }, { ...one, name: 'asks', small: 780, lined: true }] };
     const said = (await open(data)).text('.pictures');
     assert.match(said, /fresh at 390 wide[^]*no <meta name="viewport"[^>]*> in its head, so a phone shows it 980 wide, very small/);
+    assert.match(said, /asks at 390 wide[^]*Its viewport line makes a phone lay it out 780 wide/);
     assert.match(said, /Looks the same: old at 390$/);
   });
 
@@ -237,6 +238,13 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     const p = await open(send(boardOf([claimed('a', 1), did('a', 2), claimed('b', 3), did('b', 4), back]), 9));
     assert.match(p.find('#check details').textContent, /Ran npm test \(exit 0\)Failed before, passes now: node --test a\.test\.mjs$/);
     assert.match(p.find('#open details').textContent, /It loses a rowShown by: node rows\.mjsRan npm test \(exit 0\)/);
+  });
+
+  it('gives the real reason in the line of a task, and why nothing was run further in', async () => {
+    const why = `Not run: ${'it is how it looks, '.repeat(20)}\nIt loses a row`;
+    const p = await open(send(boardOf([[1, 'Ana/Codex', 'claim', 'a'], [2, 'Ana/Codex', 'done', 'a', { text: 'x', proof: 'y' }], [3, 'Kim/Claude', 'reject', 'a', { why, ran: [] }]]), 9));
+    assert.equal(p.find('#open .hint').textContent, 'It loses a row');
+    assert.match(p.find('#open .more').textContent, /Not run: it is how it looks/);
   });
 
   it('counts the dead ends it has no room for', async () => {

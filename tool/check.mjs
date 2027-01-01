@@ -1,7 +1,7 @@
 // Run notes stay in this clone. Only confirm or reject puts them on the shared board.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { safely } from './eyes.mjs';
@@ -167,14 +167,17 @@ const WIDE = 300;
 // --- A command that never began ---
 
 /** The words of a command that could name a file, as git writes one. */
-export const words = (command) => command.split(/[\s"'`=;|&()<>,]+/).filter((word) => word && !word.startsWith('-')).map((word) => path.posix.normalize(word).replace(/\/$/, ''));
+export const words = (command) => command.split(/[\s"'`=;|&()<>,]+/).filter((word) => word && !word.startsWith('-')).map(tidy);
+const tidy = (word) => path.posix.normalize(word).replace(/\/$/, '');
+/** A name that is fit to stand in a command someone is told to type: nothing in it that a shell would read. */
+export const typable = (name) => (name && /^[\w@.:/-]+$/.test(name) ? name : '<name>');
 
 const SHELL = String.raw`^(?:\S*\/)?(?:ba|da|z|k)?sh: (?:line )?(?:\d+: )?`;
 const PYTHON = String.raw`^.*python[\d.]*(?:\.exe)?: `;
 const FROM_IT = String.raw`\[(?:eval|stdin)\d*\]`; // code that stands in the command itself
 /**
- * What shells, package managers and test runners say, in their own form, when a name leads nowhere. Only a name that
- * stands in the command counts: one that the project's own code gives is a fault in there.
+ * What package managers and test runners say, in their own form, when a name leads nowhere. Only a name that stands in
+ * the command and really isn't there counts: another one the project's own code gave, and that is a fault in there.
  */
 const NOWHERE = [
   ['script', /^npm (?:error|ERR!) missing script: "?([^"\n]+)"?$/gim],
@@ -195,13 +198,47 @@ const NOWHERE = [
   ['file', /^ruby: No such file or directory -- (.+?) \(LoadError\)$/gm],
   ['file', /^Can't open perl script "([^"\n]+)"/gm],
   ['file', /^Could not open input file: (.+)$/gm, /\bphp/],
+  ['workspace', /^npm (?:error|ERR!) No workspaces found:\nnpm (?:error|ERR!)\s+--workspace=(.+)$/gm],
+  ['target', /^g?make(?:\[\d+\])?: \*\*\* No rule to make target [`']([^'\n]+)'/gm],
+  ['tests', /^error: no (?:test|bin|example|bench) target named [`']([^`'\n]+)[`']/gm], // cargo
+];
+/** The same from a shell. The project's own code can start one too, with a part of what it was given. */
+const NOWHERE_SHELL = [
   ['file', new RegExp(`${SHELL}(?:cd: )?([^:\\n]+): No such file or directory$`, 'gm')],
   ['file', new RegExp(`${SHELL}(?:cd: can't cd to|cannot open) ([^:\\n]+)(?:: No such file)?$`, 'gm')],
   ['program', new RegExp(`${SHELL}([^:\\n]+): (?:command )?not found$`, 'gm')],
   ['program', /^zsh:(?:\d+:)? command not found: (.+)$/gm],
-  ['target', /^g?make(?:\[\d+\])?: \*\*\* No rule to make target [`']([^'\n]+)'/gm],
-  ['tests', /^error: no (?:test|bin|example|bench) target named [`']([^`'\n]+)[`']/gm], // cargo
 ];
+/** Each word as a shell reads it, so a quoted one stays whole, with what stands before it. */
+const shellWords = (command) => [...command.matchAll(/(?:\\[^]|"(?:\\[^]|[^"\\])*"|'[^']*'|[^\s"'\\;&|<>()])+/g)].map((found) => [command.slice(0, found.index), tidy(found[0].replace(/\\([^])|["']/g, '$1'))]);
+const STARTS = /(?:^|[;&|(\n]|(?:^|\s)(?:[!{]|if|then|else|elif|do|while|until|time|exec|env|command|nice)\s)\s*(?:\w+=\S*\s+)*$/;
+const OPENS = /(?:[<>]|(?:^|[\s;&|(])(?:cd|source|\.|(?:\S*\/)?(?:ba|da|z|k)?sh)(?:\s+-\w+)*\s)\s*$/;
+const MANAGER = /\b(?:npm|pnpm|yarn|bun)\b|--run\b/;
+const ANOTHER = /\s(?:-r|-w|-F|--recursive|--filter|--workspaces?)\b|\bworkspace\b/; // package than the one in this folder
+
+/** The folder a command works in: where its last `cd` leads, or what its program is told. One in brackets ends with them. */
+function placeOf(command, folder) {
+  let place = folder;
+  for (const [, ...dirs] of command.replace(/\([^()]*\)\s*(?=[;&|])/g, '').matchAll(/(?:^|[\s;&|(])(?:cd|-C|--prefix|--dir|--cwd)[\s=]+(?:"([^"]+)"|'([^']+)'|([^\s;&|)"']+))/g)) {
+    const next = path.resolve(place, dirs.find(Boolean));
+    if (statSync(next, { throwIfNoEntry: false })?.isDirectory()) place = next;
+  }
+  return place;
+}
+/** The package.json that holds for a folder: its own, or the nearest one above it. */
+function packageOf(place, folder) {
+  for (let dir = place; ; dir = path.dirname(dir)) {
+    const file = path.join(dir, 'package.json');
+    if (existsSync(file)) return file;
+    if (dir === folder || dir === path.dirname(dir)) return null;
+  }
+}
+const textOf = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
+const scriptsIn = (file) => { try { return Object.keys(JSON.parse(textOf(file)).scripts ?? {}); } catch { return []; } };
+const targetsIn = (place) => ['GNUmakefile', 'makefile', 'Makefile'].flatMap((name) => textOf(path.join(place, name)).split('\n')).filter((line) => /^[^\s:#=]+[^:=]*:/.test(line)).flatMap((line) => line.split(':')[0].trim().split(/\s+/));
+/** Whether npm's own line says that this script began: whatever is missing then is missing further in. */
+const ranScript = (said, name) => said.split('\n').some((line) => { const [mark, one, two] = line.split(' '); return mark === '>' && (one === name || (one?.includes('@') && two === name)); });
+
 /** The same without a name of their own. A package manager can pass on a 1 for a program that isn't there. */
 const NOTHING = new RegExp(String.raw`^No tests? (?:files )?found, exiting with code \d+$|^(?:Error: )?No tests found\.?\n(?:=+|.*Make sure that arguments)|^(?:=+ )?no tests ran in \d|^'[^'\n]+' is not recognized as an internal|${SHELL}[^:\n]+: (?:command )?not found\n(?:.*node_modules missing.*\n)?\W*ELIFECYCLE\b`, 'im');
 /** npm where there is no package.json: the first thing it says, as a script of the project can start npm elsewhere. */
@@ -209,43 +246,62 @@ const NO_PACKAGE = /^(?:npm (?:error|ERR!) .*\n)*?npm (?:error|ERR!) enoent Coul
 /** Node and a shell on the command itself. In a file of the project it is the project's fault, and the first line names that. */
 const BROKEN = new RegExp(String.raw`^(?:\[eval\]|file:\S*/\[eval\d*\]):\d+\n[^]{0,4000}?^SyntaxError: .*\n\s+at (?:makeContextifyScript|compileSourceTextModule|new Script) `, 'm');
 const BROKEN_SHELL = /^(?:\S*\/)?(?:ba|da|z|k)?sh: (?:-c: )?(?:line )?(?:\d+: )?syntax error/i;
+/** A shell that the project's own code starts says the same, so ask one about the command, without running it. */
+const isBroken = (command) => spawnSync('/bin/sh', ['-n', '-c', command], { stdio: 'ignore', timeout: 5_000 }).status !== 0;
+/** npx where a package isn't installed, and it may not install it. */
+const NO_PROGRAM = /^npm (?:error|ERR!) npx canceled due to missing packages/m;
 /** A test that ran and failed: then that is why the command did, whatever else it says. */
 const FAILED_TEST = /^[ \t]*(?:✖|✗|✕|not ok \d|--- FAIL|FAILED \()|\b[1-9]\d* (?:failed|failing|failures?)\b/m;
 const ENDED = 64 * 1024; // what a command says that never began is short, and comes last
 
 /**
  * Why a command that failed says nothing about the code, as { why, tip }, or null: it never began. The one judgement for
- * `done --proves`, `add --shown` and the run behind a `reject`. `text` is what it said, where the board kept that.
+ * `done --proves`, `add --shown` and the run behind a `reject`. `text` is what it said, where the board kept that, and
+ * `folder` where it ran: without one, nothing it names is there.
  */
-export function neverBegan(command, { code, text = '' }) {
+export function neverBegan(command, { code, text = '', folder = null }) {
   const said = clean(text.slice(-ENDED), ENDED, true);
   const byCode = code === 126 || code === 127;
   if (!code || (!byCode && FAILED_TEST.test(said))) return null;
-  const inIt = words(command).map((word) => word.replace(/^(?:\.\.\/|\$\{?\w+\}?\/)+/, ''));
-  const named = (name) => inIt.find((word) => name === word || name.endsWith(`/${word}`));
+  const root = folder && existsSync(folder) ? realpathSync(folder) : null;
+  const told = /^npm (?:error|ERR!) location (\/.+)$/m.exec(said)?.[1]; // of a workspace
+  const place = root && (told && existsSync(told) ? told : placeOf(command, root));
+  const exists = (...parts) => !!root && existsSync(path.resolve(place, ...parts));
+  const isThere = (kind, word) => {
+    if (kind === 'script') return !MANAGER.test(command) || ranScript(said, word) || (!!root && (!!told || !ANOTHER.test(command)) && scriptsIn(packageOf(place, root)).includes(word));
+    if (kind === 'target') return !/\bg?make\b/.test(command) || (!!root && targetsIn(place).includes(word));
+    if (kind === 'program') return word.includes('/') && exists(word);
+    return kind === 'workspace' ? exists(word, 'package.json') : exists(word);
+  };
+  const typed = words(command);
+  const shell = shellWords(command);
+  const fits = (name) => (word) => { const bare = word.replace(/^(?:\.\.\/|\$\{?\w+\}?\/)+/, ''); return name === bare || name.endsWith(`/${bare}`); };
   const nowhere = () => {
-    for (const [kind, form, needs] of NOWHERE) {
+    for (const [list, inShell] of [[NOWHERE, false], [NOWHERE_SHELL, true]]) for (const [kind, form, needs] of list) {
       if (needs && !needs.test(`${command}\n${said}`)) continue;
+      const those = inShell ? shell.filter(([before]) => STARTS.test(before) || (kind === 'file' && OPENS.test(before))).map(([, word]) => word) : typed;
       for (const [, name] of said.matchAll(form)) {
-        const word = named(path.posix.normalize(name.replaceAll('\\', '/'))) ?? (kind === 'script' && name === 'test' && /\bnpm (?:t|tst)\b/.test(command) ? name : undefined);
-        if (word) return [kind, word];
+        const word = those.find(fits(path.posix.normalize(name.replaceAll('\\', '/')))) ?? (kind === 'script' && name === 'test' && /\bnpm (?:t|tst)\b/.test(command) ? name : undefined);
+        if (word && !isThere(kind, word)) return [kind, word];
       }
     }
     return null;
   };
-  const [kind, name] = nowhere() ?? (byCode ? [code] : NOTHING.test(said) ? ['tests'] : NO_PACKAGE.test(said) ? ['package'] : BROKEN.test(said) || BROKEN_SHELL.test(said) ? ['code'] : []);
+  const [kind, name] = nowhere() ?? (byCode ? [code] : NO_PROGRAM.test(said) ? ['program'] : NOTHING.test(said) ? ['tests'] : NO_PACKAGE.test(said) ? ['package'] : BROKEN.test(said) || (BROKEN_SHELL.test(said) && isBroken(command)) ? ['code'] : []);
   if (!kind) return null;
-  const safe = name && /^[\w@.:/-]+$/.test(name) ? name : '<name>';
+  /** As it is called from the top of that folder, which is where the next command starts. */
+  const fromTop = (file) => { const one = root && file ? path.relative(root, path.resolve(place, file)) : file; return one && !one.startsWith('..') ? one : file; };
   const bug = (look) => `If it should be there, as when the docs name it, that is the bug. Show it with a command that looks for it, such as: ${look}`;
   const tip = {
-    script: `There is no script ${JSON.stringify(name)}. ${bug(`grep '"${safe}":' package.json`)}`,
-    file: `There is no ${JSON.stringify(name)}. ${bug(`test -e ${safe}`)}`,
-    target: `There is no target ${JSON.stringify(name)}. ${bug(`grep '^${safe}:' Makefile`)}`,
-    package: 'There is no package.json.',
-    tests: 'It found nothing to run.',
-    code: 'The code in the command itself has a mistake.',
-    126: 'What it names is no program that can be run.',
-  }[kind] ?? `There is no such ${kind === 'module' ? 'module' : 'command'} there. If it comes with the project's packages, install those first, in the same command, such as "npm ci && npm test".`;
+    script: () => `There is no script ${JSON.stringify(name)}. ${bug(`grep '"${typable(name)}":' ${typable(root && fromTop(packageOf(place, root)) || 'package.json')}`)}`,
+    file: () => `There is no ${JSON.stringify(name)}. ${bug(`test -e ${typable(fromTop(name))}`)}`,
+    workspace: () => `There is no workspace ${JSON.stringify(name)}. ${bug(`test -e ${typable(name)}/package.json`)}`,
+    target: () => `There is no target ${JSON.stringify(name)}. ${bug(`grep '^${typable(name)}:' ${typable(fromTop('Makefile'))}`)}`,
+    package: () => 'There is no package.json.',
+    tests: () => 'It found nothing to run.',
+    code: () => 'The code in the command itself has a mistake.',
+    126: () => 'What it names is no program that can be run.',
+  }[kind]?.() ?? `There is no such ${kind === 'module' ? 'module' : 'command'} there. If it comes with the project's packages, install those first, in the same command, such as "npm ci && npm test".`;
   return { why: `could not start${byCode ? '' : ', by what it says'} (exit code ${code})`, tip };
 }
 
@@ -316,7 +372,7 @@ async function runEach({ env = runEnv(), ran, folder, commands, say, save = () =
     const { code, signal, stopped } = await ends(command, { folder, stdio: words ? words.stdio : undefined, env, say, keep: words ? keep : null });
     const moved = still && !still();
     if (words) say(words.end(code === 0));
-    const never = neverBegan(command, { code, text: words ? readFileSync(words.file, 'utf8') : '' });
+    const never = neverBegan(command, { code, text: words ? readFileSync(words.file, 'utf8') : '', folder });
     run.code = moved || never ? null : code;
     save();
     if (moved) say('Tracked files or the commit in this folder changed while that ran, so it says nothing about the result. It counts as unknown.');

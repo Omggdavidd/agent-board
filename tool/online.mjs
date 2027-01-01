@@ -2,6 +2,7 @@
 // on a phone too, and nobody has to host anything or hand out a token. Each entry carries a fresh one, so times are
 // written as times: nothing here can count up after it was written.
 import { MOST, apps, asTask, deadBelow, links, map, nameOf, notesOf, people, tokens } from './known.mjs';
+import { wrong as reason } from './mistakes.mjs';
 import { SKEW, answers, areaFor, buildsHere, checkReport, clean, proofOf, ran, seen, shown, shows, sortedAreas, takers } from './rules.mjs';
 import { change, groups, tokensText, took } from './text.mjs';
 
@@ -69,7 +70,7 @@ export function render(board, now, { activity = null } = {}) {
     const free = t.seen > now + SKEW ? `Written with a wrong clock, so ${plain('--take')} takes it.` : `Free to take after ${at(t.seen + staleMinutes * MINUTE)} if there's no word by then.`;
     return `${who(t.holder)} since ${at(t.since)}. ${free}${outside ? ` Taken outside ${plain(outside)}.` : ''}`;
   });
-  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${answers(t.sentBack).map((one, at) => `${at ? `Also ${who(one.who)}: ` : ''}${plain(one.why)}`).join('<br>')}` : t.waits.length ? `Comes after ${few(t.waits)}.` : free(t)));
+  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${answers(t.sentBack).map((one, at) => `${at ? `Also ${who(one.who)}: ` : ''}${plain(reason(one.why))}`).join('<br>')}` : t.waits.length ? `Comes after ${few(t.waits)}.` : free(t)));
   section('Done', g.done, SHOWN.done, (t) => {
     const key = asTask(board, t.id);
     const wrong = deadBelow(board, key);
@@ -155,6 +156,8 @@ function item(board, task, line, notes) {
   if (spent) more.push(`**Tokens:** ${spent}`);
   if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${plain(task.check.checked, 600)}`);
   for (const one of answers(task.check).slice(1)) more.push(`Also checked by ${by(one)}<br>${plain(one.checked, 600)}${one.ran?.length ? `<br>**Ran:** ${plain(ran(one), 2500)}` : ''}`);
+  // The line above has the reason alone. Why nothing was run stands here.
+  for (const one of task.state === 'open' ? answers(task.sentBack) : []) if (reason(one.why) !== one.why) more.push(`Sent back by ${by(one)}<br>${plain(one.why, 2000)}`);
   const head = `- **${plain(task.id)}**${task.title ? ` ${plain(task.title, 140)}` : ''}<br>${line}`;
   if (!more.length) return [head];
   return [head, `  <details><summary>${asked.length ? 'What it asks for, notes and proof' : 'Notes and proof'}</summary>`, '', ...more.map((text) => `  ${text}\n`), '  </details>', ''];

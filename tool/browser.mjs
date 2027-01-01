@@ -111,6 +111,7 @@ const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before 
 /** What its runs show: what it fixed, or what is wrong with it. The same words as in the terminal. */
 const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => showsFault(code) || before).map(({ command, before }) => [before ? 'Failed before, passes now:' : 'Shown by:', command]);
 
+const reason = (why) => why.replace(/^Not run: [^\n]*\n\s*(?=\S)/, ''); // as `wrong` in mistakes.mjs
 /** The one line under a title, when there is something to know before opening the row. */
 function hint(t) {
   if (t.stuck && !t.stale) return t.stuck.text;
@@ -123,7 +124,7 @@ function hint(t) {
   if (t.waits?.length) return `Comes after ${t.waits.slice(0, 3).join(', ')}${t.waits.length > 3 ? ` and ${t.waits.length - 3} more` : ''}.`;
   if (t.state !== 'open') return '';
   const tried = t.notes.filter((n) => n.tried).at(-1);
-  return tried && tried.at >= (t.sentBack?.at ?? 0) ? tried.tried : (t.sentBack?.why ?? '');
+  return tried && tried.at >= (t.sentBack?.at ?? 0) ? tried.tried : reason(t.sentBack?.why ?? '');
 }
 
 function entry(who, what, at, where, parts) {
@@ -141,7 +142,8 @@ function pictures({ at, rows }) {
     const much = one.changed === null ? '' : one.changed < 0.001 ? ', hardly changed' : `, ${(one.changed * 100).toFixed(1)}% changed`;
     box.append(el('p', 'text', `${one.name} at ${one.width} wide${much}`));
     if (one.why) box.append(el('p', 'text warn', one.why));
-    if (one.small) box.append(el('p', 'text warn', `It has no <meta name="viewport" content="width=device-width"> in its head, so a phone shows it ${one.small} wide, very small${one.asBefore ? ', as before' : ''}`));
+    if (one.small && one.lined) box.append(el('p', 'text warn', `Its viewport line makes a phone lay it out ${one.small} wide${one.asBefore ? ', as before' : ''}`));
+    else if (one.small) box.append(el('p', 'text warn', `It has no <meta name="viewport" content="width=device-width"> in its head, so a phone shows it ${one.small} wide, very small${one.asBefore ? ', as before' : ''}`));
     else if (one.sideways) box.append(el('p', 'text warn', `${one.sideways} wide, so it scrolls sideways${one.asBefore ? ', as before' : ''}`));
     for (const [label, file] of [['Before', one.before], ['After', one.after]]) {
       if (!file) { box.append(el('p', 'soft', `${label}: no picture`)); continue; }

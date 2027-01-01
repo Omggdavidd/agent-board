@@ -78,6 +78,15 @@ it('is refused when the command passes, cannot start, lacks a package or does no
   }
 });
 
+it('is taken when the project itself misses what it starts, also by a name from the command', async () => {
+  const { clone } = await shop({ 'package.json': '{"scripts":{"build":"cd web && npm run build"}}', 'web/package.json': '{}', 'cli.mjs': "import { execSync } from 'node:child_process';\nexecSync('wc -l < ' + process.argv[2]);\n", 'my notes/a.txt': 'x\n', 'cli.js': "require('node:child_process').execFileSync(process.execPath, ['lib/cli.js'], { stdio: 'inherit' });\n" });
+  for (const [name, title, shown] of [['build', 'The build stops in web', 'npm run build'], ['space', 'A file with two words is not counted', 'node cli.mjs "my notes/a.txt"'], ['lib', 'Its own library is gone', 'node cli.js']]) {
+    const { out, err } = await find(clone, name, shown, { title });
+    assert.match(out, /with exit code 1/, err);
+  }
+  assert.match((await find(clone, 'web', 'cd web && npm run build', { title: 'Nobody wrote that one' })).err, /could not start[^]*grep '"build":' web\/package\.json/);
+});
+
 it('stops all it started, and takes its copy away, when it is stopped or killed', { skip: SIGNALS }, async () => {
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const { clone } = await shop();
@@ -144,6 +153,8 @@ it('keeps no secret, and the run does not get the keys and the agent of who foun
   const mail = await find(clone, 'footer', 'git config user.email; echo "by sam.o+x@mail.example.test, left-pad@1.3.0 in $HOME"; exit 1', { title: 'Footer shows who wrote it' });
   const footer = (await exec(clone, ['show', 'hunt/footer'], { env: CODEX })).out;
   for (const text of [mail.out, footer]) assert.match(text, /\| <email>\n\s*\| by <email>, left-pad@1\.3\.0 in ~/);
+  const coloured = await find(clone, 'coloured', 'echo "by sam@mail.example.test" | grep --color=always example; exit 1', { title: 'Colours hide an address' });
+  for (const text of [coloured.out, (await exec(clone, ['show', 'hunt/coloured'], { env: CODEX })).out]) assert.match(text, /\| by <email>$/m);
   const seen = await find(clone, 'environment', 'env | cut -d= -f1; exit 1', { title: 'Variables everywhere', env: { MY_API_KEY: 'x', CLAUDE_CODE_USER_EMAIL: 'x@example.test', AGENT_BOARD_HUNT: '', CODEX_HOME: '/x' } });
   assert.doesNotMatch(seen.out, /MY_API_KEY|USER_EMAIL|AGENT_BOARD|CODEX/);
 });

@@ -57,6 +57,8 @@ describe('a page of work', () => {
     for (const top of ['Goal: Sell', '**Goal:** Sell', '# Shop\n\nWords.\n\n- Goal: Sell\n', '## Goal\n\nSell\n', '## Goal: Sell', '# goal\nSell', '## **The goal**\nSell', 'GOAL\uff1aSell', '<!-- Goal: what? -->\nGoal: Sell\n\n---']) assert.equal(goal(top), 'Sell', top);
     assert.equal(goal('## Goal\nSell things,\nfor shops.\n\n- Wrong if slow.\n\n## Notes\nNot this'), 'Sell things,\nfor shops.\n\n- Wrong if slow.');
     assert.equal(goal(`Goal: Sell things,\nfor shops.\n \nBackground: ${'x'.repeat(700)}\n`), 'Sell things,\nfor shops.', 'a line ends where its paragraph does');
+    for (const top of ['**Goal:**\n\nSell\n\nNot this\n', 'Goal:\n \n\nSell\n\n- Nor this\n']) assert.equal(goal(top), 'Sell', 'an empty line before its first words is no end');
+    assert.equal(goal('Goal:\n\n- Sell\n- Fast\n\nNot this\n'), '- Sell\n- Fast');
     for (const top of ['', 'Goal:', '## Goal\n\u2026', '<!-- Goal: what? -->', 'The goalkeeper: a game', 'Goals are for later']) assert.equal(goal(top), '', top);
     assert.equal(goal('', '## web/a\nA\nGoal: a fast list\nDone when: it runs\n'), '', 'inside a task it is about that task');
     assert.equal(goal('', `${task('web/a')}\n## Goal\nSell`), 'Sell');
@@ -75,6 +77,29 @@ describe('a page of work', () => {
       assert.equal(goal, 'Sell', top);
       assert.match(note, /^It has 3 goals\. The tasks get only the one that stands above all of them\.$/);
     }
+    // One goal, and it's that of a phase.
+    for (const own of ['Goal: Keep\n', '### Goal\nKeep\n']) {
+      const [goal, note] = read(`# Shop\n## Phase 1\n${own}#${task('a')}## Phase 2\n#${task('b')}`);
+      assert.equal(goal, '');
+      assert.match(note, /^Its goal stands in a part with only some of the tasks, so no task gets it\./);
+    }
+  });
+
+  it('finds the goal of all tasks also in a part without any, or where the phases have the level of the title', () => {
+    const read = (page) => { const { goal, tasks, wrong, notes } = readPlan(page); assert.deepEqual([wrong, tasks.length], [[], 2], page); return [goal, notes.join()]; };
+    const phases = (one, two, top) => `${top}## Phase 1\n${one}\n#${task('web/a')}## Phase 2\n${two}\n#${task('web/b')}`;
+    // Above all tasks, in a part without any, or where the phases have the level of the title.
+    for (const top of ['# Shop\n## Overview\nGoal: Sell\n', '# Shop\nGoal: Sell\n# Plan\n']) {
+      const [goal, note] = read(phases('Goal: Keep', 'Goal: Pay', top));
+      assert.equal(goal, 'Sell', top);
+      assert.match(note, /^It has 3 goals\. The tasks get only the one/);
+    }
+    assert.equal(read(`# Shop\nGoal: Sell\n\n# Phase 1\nGoal: Keep\n${task('a')}# Phase 2\nGoal: Pay\n${task('b')}`)[0], 'Sell');
+    assert.deepEqual(read(`${task('a')}${task('b')}# Goal\nSell`), ['Sell', '']);
+  });
+
+  it('says so when the goal is too long', () => {
+    const read = (page) => { const { goal, notes } = readPlan(page); return [goal, notes.join()]; };
     assert.deepEqual(read(`Goal: ${'x'.repeat(600)}\n${task('a')}${task('b')}`), ['x'.repeat(600), '']);
     const [goal, note] = read(`Goal: ${'x'.repeat(601)}\n${task('a')}${task('b')}`);
     assert.equal(goal, '');

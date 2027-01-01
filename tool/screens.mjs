@@ -11,7 +11,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { guarded, localCheck } from './check.mjs';
 import { SCREENS as FILE, codeBefore, mainOf } from './crew.mjs';
-import { NARROW, STEPS, WIDE, isHere, openTab, safely, sayStep, startBrowser, stepOf } from './eyes.mjs';
+import { NARROW, STEPS, WIDE, isHere, openTab, safely, sayStep, short, startBrowser, stepOf } from './eyes.mjs';
 import { BoardError } from './git.mjs';
 import { bring } from './packages.mjs';
 import { byChange, difference, howMuch, isSame, keepPictures, newFolder, troublesOf, widthOf } from './pictures.mjs';
@@ -124,7 +124,8 @@ const nothingAt = (address) => `Nothing answers at ${address}. Start the app fir
 
 /** Starts the app in a folder, and gives its address once it answers. `keep` stops it again. */
 async function startApp({ start, url }, folder, keep, { env, safe, say }) {
-  const own = /\{port\}/.test(url) ? await freePort() : Number(new URL(url).port || (url.startsWith('https:') ? 443 : 80));
+  const free = /\{port\}/.test(url);
+  const own = free ? await freePort() : Number(new URL(url).port || (url.startsWith('https:') ? 443 : 80));
   const address = url.replaceAll('{port}', own);
   if (start === undefined) {
     if (await answers(address, 10_000)) return address;
@@ -132,6 +133,7 @@ async function startApp({ start, url }, folder, keep, { env, safe, say }) {
   }
   // It could be this app from another folder, with other code in it, and nobody would notice.
   if (await answers(address, 3_000)) throw new Refused(`Something answers at ${address} already, and it may be another copy of this app. Write "url": "http://localhost:{port}" in ${FILE}, so each start gets a port of its own. To look at the one that runs: look ${address}/`);
+  if (free) keep.port(own);
   const child = spawn(start.replaceAll('{port}', own), { cwd: folder, shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...keep.mark(), PORT: String(own), BROWSER: 'none' } }); // the last one keeps some from opening a window
   keep.process(child);
   let said = '';
@@ -155,8 +157,14 @@ async function startApp({ start, url }, folder, keep, { env, safe, say }) {
     else await new Promise((resolve) => setTimeout(resolve, 200));
   }
   await new Promise((resolve) => setTimeout(resolve, 100)); // its last words may still be on their way
+  // It may have put a server in the background, which is known by its port once it listens.
+  for (let n = 0; free && child.exitCode === 0 && n < 20 && !(await answers(address, 1_000)); n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   throw new Refused(`The app's start command ${ended}. What it said last:\n${words()}`);
 }
+
+/** Why there is no page, for `none` of a tab. */
+const noPage = ({ at, why }) => (why === 'net::ERR_CONNECTION_REFUSED' ? `Nothing answers at ${at} any more. The app may have stopped.`
+  : `There is no page at ${at}: ${/EMPTY_RESPONSE|CONNECTION_(?:RESET|CLOSED)/.test(why) ? 'it closed the connection without an answer' : /INVALID_HTTP/.test(why) ? 'what answers there is no web server' : "the browser couldn't open it"} (${why}).`);
 
 /** Opens one screen and does its steps. Gives why it isn't what it should be, or null. */
 async function visit(tab, address, { path: where, steps, expect }, { did } = {}) {
@@ -169,6 +177,8 @@ async function visit(tab, address, { path: where, steps, expect }, { did } = {})
       if (did) did(step, note);
       else if (note) unsure.push(note);
     }
+    const none = await tab.none();
+    if (none) return noPage(none);
     if (expect !== undefined) await tab.shows(expect);
     else if (Math.max(first, tab.status) >= 400) return `The server answered with ${tab.status >= 400 ? tab.status : first}.`;
     return null;
@@ -185,8 +195,46 @@ const onlyHere = () => {
 };
 
 const KEY = '(lines are left out: they look like they hold a private key)';
-/** A whole private key, and one without its start or its end: there its other lines look like nothing. */
-const withoutKeys = (text) => text.replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY[^]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g, KEY).replace(/^[^]*-----END [A-Z ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/, KEY);
+const BEGIN = '-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?:[A-Z ]{0,20}-----)?';
+const END = '-----END [A-Z ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----';
+const [WHOLE, FIRST, LAST] = [`${BEGIN}[^]*?${END}`, `^(.*?)${BEGIN}(.*)$`, `^(.*)${END}(.*)$`].map((form) => new RegExp(form, form.startsWith('^') ? '' : 'g'));
+const SPACE = /\s+|\\[nr]/; // a line break can be written out
+const LONG = /[A-Za-z0-9+/=]{40}/;
+/** Whether a line can be one of a key's: a long run of what those are written in, or a short one that is no word and no number. */
+function ofKey(line) {
+  const bare = line.replace(/^[^\w+/=]+|[^\w+/=]+$/g, '');
+  return !bare || LONG.test(bare) || /^(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):/.test(bare) || (/^[A-Za-z0-9+/=]+$/.test(bare) && !/^(?:[A-Z]?[a-z]{0,18}|[A-Z]{0,19}|\d{0,19})$/.test(bare));
+}
+/**
+ * The text without a whole private key, and without the lines of one that has no start or no end: those look like
+ * nothing by themselves. Words that only stand near such a line stay. `open` goes with things that come one after the other:
+ * `key` while the lines of one go on, and `began` once there was a start, as something else can stand between its lines.
+ */
+export function withoutKeys(text, open = {}) {
+  const out = [];
+  const put = (line) => { if (line !== KEY || out.at(-1) !== KEY) out.push(line); };
+  for (const line of text.replace(WHOLE, KEY).split('\n')) {
+    const [last, before, behind] = LAST.exec(line) ?? [];
+    const [first, ahead, rest] = FIRST.exec(line) ?? [];
+    if (last) {
+      open.key = false;
+      const words = before.split(SPACE);
+      while (words.length && ofKey(words.at(-1))) words.pop();
+      if (!words.length) while (out.length && ofKey(out.at(-1))) out.pop();
+      put([...words, KEY, behind.trim()].filter(Boolean).join(' '));
+    } else if (first) {
+      const words = rest.split(SPACE);
+      while (words.length && ofKey(words[0])) words.shift();
+      Object.assign(open, { key: !words.length, began: true });
+      put([ahead.trim(), KEY, ...words].filter(Boolean).join(' '));
+    } else if ((open.key && ofKey(line)) || (open.began && LONG.test(line))) put(KEY);
+    else {
+      open.key = false;
+      put(line);
+    }
+  }
+  return out.join('\n');
+}
 
 /** What every command here needs: words made safe to show, and an environment without keys. */
 function prepare(wanted, { say, secrets }, starts = true) {
@@ -195,7 +243,7 @@ function prepare(wanted, { say, secrets }, starts = true) {
   if (starts && held.length) say(`This runs the project's own start command, without these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
   /** What an app says can hold a key from a file it reads, and an agent keeps what it reads. */
   // It's cut only at the end: half a key looks like none.
-  const safe = (text, max = 2_000) => clean(withoutKeys(clean(text, 100_000, true)).split('\n').map((line) => { const what = findSecret(line, secrets); return what ? `(a line is left out: it looks like it holds ${what})` : line; }).join('\n'), max, true);
+  const safe = (text, max = 2_000, open = {}) => clean(withoutKeys(clean(text, 100_000, true), open).split('\n').map((line) => { const what = findSecret(line, secrets); return what ? `(a line is left out: it looks like it holds ${what})` : line; }).join('\n'), max, true);
   return { env, safe, say };
 }
 const few = (list, max, more = (n) => `and ${n} more`) => [...list.slice(0, max), ...(list.length > max ? [more(list.length - max)] : [])];
@@ -205,7 +253,7 @@ function troubles(seen) {
   const list = (items) => few(items, 10).map((one) => `\n    | ${one}`).join('');
   const blocked = [...seen.blocked];
   return [
-    seen.errors.length ? `Errors in its console:${list(seen.errors)}` : 'No errors in its console.',
+    seen.errors.length ? `Errors in its console:${list(seen.errors.map(short))}` : 'No errors in its console.',
     seen.failed.length ? `Requests that failed:${list(seen.failed)}` : 'No request failed.',
     ...(blocked.length ? [`Kept from leaving this computer:${list(blocked.map(([host, count]) => `${host}${count > 1 ? `, ${count} times` : ''}`))}\n  If the page needs one of these to look right, name it in ${FILE}: "allow": ["…"]`] : []),
     ...(seen.said.length ? [`Also:${list(seen.said)}`] : []),
@@ -267,12 +315,13 @@ export async function look({ log }, { where = '/' }, { do: more = [], env: wante
     const tab = await openTab(browser);
     const out = [];
     const why = await visit(tab, address, { ...known, steps: [...known.steps, ...steps] }, { did: (step, note) => out.push(`Did: ${sayStep(step)}${note ? ` (${note})` : ''}`) });
-    // What is there then is the browser's own page about it, and says nothing about the app.
-    if (tab.refused) throw new Refused([...out, whole || file.start === undefined ? nothingAt(tab.refused) : `Nothing answers at ${tab.refused} any more. The app may have stopped.`].join('\n'));
+    const none = await tab.none();
+    if (none && !none.away) throw new Refused([...out, none.why === 'net::ERR_CONNECTION_REFUSED' && (whole || file.start === undefined) ? nothingAt(none.at) : noPage(none)].join('\n'));
     if (why) {
       process.exitCode = 1;
-      out.push(`This went wrong: ${clean(app.safe(why))}\nWhat follows is how the page stood then.`);
+      out.push(`This went wrong: ${clean(app.safe(why))}${none ? '' : '\nWhat follows is how the page stood then.'}`);
     }
+    if (none) return [...out, ...troubles(tab.seen)];
     try {
       const page = await tab.describe();
       const name = known.name ?? (known.path.replace(/[?#].*$/s, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'home');
@@ -293,7 +342,7 @@ export async function look({ log }, { where = '/' }, { do: more = [], env: wante
     return out;
   });
   tell(lines.join('\n'));
-  say('Open both pictures: words can\'t say whether it looks right.');
+  if (lines.some((line) => line.startsWith('Picture at'))) say('Open both pictures: words can\'t say whether it looks right.');
 }
 
 /** `shots`: every screen at both widths, of a commit and of the code before it, next to each other. */
@@ -364,9 +413,12 @@ export async function shots(ctx, { task: id, env: wanted = [] }, deps) {
   }
   const rows = file.screens.flatMap(({ name }) => [WIDE, NARROW].map((width) => {
     const [a, b] = [before.get(`${name} ${width}`), after.get(`${name} ${width}`)];
-    const fresh = a ? b.errors.filter((one) => !a.errors.includes(one)) : b.errors;
-    const why = [b.why && `After: ${clean(app.safe(b.why), 600)}`, a?.why && `Before: ${clean(app.safe(a.why), 600)}`, fresh.length && `${a ? 'New in' : 'In'} its console: ${few(fresh.map((one) => quote(one, 200)), 3).join('; ')}`].filter(Boolean).join(' ');
-    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.small ? { small: b.small } : {}), ...((b.sideways && a?.sideways) || (b.small && a?.small) ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
+    // Where in a file it happened changes with every edit, and each start has a port of its own.
+    const plain = (one) => one.replace(/https?:\/\/\S+:\d+:\d+/g, '').replaceAll(/\blocalhost:\d+/g, 'localhost');
+    const known = a?.errors.map(plain) ?? [];
+    const fresh = b.errors.filter((one) => !known.includes(plain(one)));
+    const why = [b.why && `After: ${clean(app.safe(b.why), 600)}`, a?.why && `Before: ${clean(app.safe(a.why), 600)}`, fresh.length && `${a ? 'New in' : 'In'} its console: ${few(fresh.map((one) => quote(short(one), 450)), 3).join('; ')}`].filter(Boolean).join(' ');
+    return { name, width, failed: !!b.why, changed: a?.png && b.png ? difference(a.png, b.png) : null, why: why || null, sideways: b.sideways ?? null, ...(b.small ? { small: b.small } : {}), ...(b.lined ? { lined: true } : {}), ...((b.sideways && a?.sideways) || (b.small && a?.small) ? { asBefore: true } : {}), ...(a?.cut || b.cut ? { cut: true } : {}), png: { before: a?.png ?? null, after: b.png ?? null } };
   })).sort(byChange);
   const title = id === undefined ? `Pictures of ${commit.slice(0, 10)}` : id;
   const kept = keepPictures(dir, { title, commit, before: base?.slice(0, 10) ?? 'nothing', after: commit.slice(0, 10), rows, notes: notBefore ? [notBefore] : [] });

@@ -109,7 +109,7 @@ export async function withRun(ctx, entry, command, { fits, current, main, secret
   const where = `${plainly(ref)}, commit ${at(commit)}`;
   const { code, out, late, lacks } = await inCopy(log, me, commit, typed);
   // Looked for in all of it, before anything of it is changed or left out.
-  const secret = findSecret(clean(out, out.length, true), secrets);
+  const secret = findSecret(out, secrets);
   const end = secret ? '' : lastLines(out.replace(ADDRESS, '<email>'));
   const showed = secret ? `\nWhat it said isn't shown, as it seems to hold ${secret}.` : end ? `\nThe end of what it said:\n${end.replace(/^/gm, '  | ')}` : '';
   if (late) throw new Refused(`Nothing was written: that was still running after ${LONGEST >= 60_000 ? `${LONGEST / 60_000} minutes` : `${LONGEST / 1000} seconds`}, and was stopped. When not ending is the bug, give it a limit of its own, so that it fails.${showed}`);
@@ -136,7 +136,8 @@ const inCopy = (log, me, commit, command) => alone(async (keep) => {
     const own = /^worktree (.*)$/m.exec(log.git(['worktree', 'list', '--porcelain'], { allow: true }).out)?.[1];
     if (own) await bring(log, own, folder);
     const ended = await run(command, folder, keep);
-    return { ...ended, lacks: neverBegan(command, { code: ended.code, text: ended.out }) ?? (ended.code ? lacking(ended.out, folder, () => filesAt(log, commit)) : null), out: ended.out.replaceAll(folder, '.').replaceAll(homedir(), '~') };
+    const out = clean(ended.out, ended.out.length, true); // first, or a colour inside a name or an address would hide it
+    return { ...ended, lacks: neverBegan(command, { code: ended.code, text: out, folder }) ?? (ended.code ? lacking(out, folder, () => filesAt(log, commit)) : null), out: out.replaceAll(folder, '.').replaceAll(homedir(), '~') };
   } finally {
     local.saved.ran = []; // an earlier one may have been cut off
     local.clear();

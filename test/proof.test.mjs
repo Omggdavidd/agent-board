@@ -105,11 +105,13 @@ describe('done --proves', { concurrency: 3 }, () => {
 
   it('calls it no proof when the command could not start, or needs what only this change brings', { skip: WINDOWS && 'its shell says it in other words' }, async () => {
     const { alex, done } = await project({ 'package.json': '{"scripts":{}}' });
-    commit(alex, { 'sum.mjs': RIGHT, 'test/sum.mjs': TEST, 'try.mjs': "import './test/sum.mjs';\n", 'tools/go.mjs': '', 'web/try.mjs': "import '../test/sum.mjs';\n", 'package.json': '{"scripts":{"sum":"node test/sum.mjs"}}' });
+    commit(alex, { 'sum.mjs': RIGHT, 'packages/b/x.mjs': '', 'test/sum.mjs': TEST, 'try.mjs': "import './test/sum.mjs';\n", 'tools/go.mjs': '', 'web/try.mjs': "import '../test/sum.mjs';\n", 'package.json': '{"scripts":{"sum":"node test/sum.mjs"}}' });
     no(await done('--proves', 'no-such-program test/sum.mjs'), /could not start \(exit code 127\) on the code before, and that is no proof/);
     no(await done('--proves', './test/sum.mjs'), /could not start \(exit code 126\)/);
     no(await done('--proves', 'node try.mjs'), /needs "try\.mjs", which isn't in the code before[^]*test\//);
     no(await done('--proves', 'node --import ./tools/go.mjs test/sum.mjs'), /needs "tools\/go\.mjs"/);
+    no(await done('--proves', 'npm test -w packages/b'), /needs "packages\/b", which isn't in the code before/);
+    no(await done('--proves', 'node --test -r ./tools/go.mjs test/sum.mjs'), /needs "tools\/go\.mjs"/);
     no(await done('--proves', 'node nothing.mjs'), /could not start, by what it says/);
     no(await done('--proves', 'npm run sum'), /could not start, by what it says \(exit code 1\)[^]*[Mm]issing script/);
     assert.equal((await taskAt(alex)).state, 'claimed');
@@ -201,13 +203,20 @@ describe('done --proves', { concurrency: 3 }, () => {
     ok(await done('--proves', 'env -u NODE_TEST_CONTEXT node --test test/orders.test.mjs', '--proves', 'node cli.mjs a4'));
   });
 
+  it('takes the project itself failing to find what it starts, also when that has a name from the command', { skip: WINDOWS && 'its shell says it in other words' }, async () => {
+    const { alex, done } = await project({ 'package.json': '{"scripts":{"build":"cd web && npm run build"}}', 'web/package.json': '{"scripts":{}}' });
+    commit(alex, { 'web/package.json': '{"scripts":{"build":"true"}}' });
+    ok(await done('--proves', 'npm run build', '--proves', 'npm run -s build'));
+  });
+
   it('says how to show a script or a file that the docs name and that is not there, and takes that', { skip: WINDOWS && 'its shell has no test and no grep' }, async () => {
     const { alex, done } = await project({ 'package.json': '{"scripts":{}}' });
     commit(alex, { 'docs/guide.txt': 'Hello', 'tools/hello.mjs': '', 'package.json': '{"scripts":{"hello":"node tools/hello.mjs"}}' });
     no(await done('--proves', 'npm run hello'), /There is no script "hello"\.[^\n]*that is the bug[^\n]*: grep '"hello":' package\.json\n/);
     no(await done('--proves', 'node tools/hello.mjs'), /needs "tools\/hello\.mjs"/);
     no(await done('--proves', 'test -e tools/hello.mjs && node tools/hello.mjs'), /needs "tools\/hello\.mjs"/);
-    ok(await done('--proves', `grep '"hello":' package.json`, '--proves', 'test -e docs/guide.txt'));
+    for (const look of ['cat docs/guide.txt', 'ls docs/guide.txt', 'grep -q Hello docs/guide.txt']) no(await done('--proves', look), /needs "docs\/guide\.txt"[^]*show it with: test -e docs\/guide\.txt\n/);
+    ok(await done('--proves', `grep '"hello":' package.json`, '--proves', 'test -e docs/guide.txt', '--proves', 'true && [ -f docs/guide.txt ] && ! test ! -e tools/hello.mjs'));
   });
 });
 
@@ -262,6 +271,26 @@ describe('sending work back', { concurrency: 3 }, () => {
     assert.equal(sentBack.why, 'Not run: it only shows on a phone.\nIt loses the last row');
     assert.deepEqual(sentBack.ran, []);
     assert.match(ok(await exec(alex, ['claim', 'a'], claude)), /\| Not run: it only shows on a phone\.\n {4}\| It loses the last row/);
+  });
+
+  it('shows the real reason where there is one line for it, however long the other one is', async () => {
+    const { alex, back } = await finished();
+    ok(await back(codex, '--cant-run', `It is a page.\n- ${'It is how it looks. '.repeat(7)}\r\n\n- And on a phone`));
+    assert.match((await taskAt(alex)).sentBack.why, /^Not run: It is a page\. - It is how[^\n]*looks\. - And on a phone\.\nIt loses the last row$/);
+    for (const view of ['status', 'log']) {
+      const out = ok(await exec(alex, [view], claude));
+      assert.match(out, /: "It loses the last row"/, view);
+      assert.doesNotMatch(out, /It is how/, view);
+    }
+  });
+
+  it('gives the real reason on the online page too, and why nothing was run further in', async () => {
+    const { alex, back } = await finished();
+    ok(await back(codex, '--cant-run', 'It is a page'));
+    const log = openLog({ cwd: alex, ref: 'refs/agent-board/log', remote: 'origin' });
+    const page = render(log.read(log.fetch()), Date.now()).replaceAll('\\', '');
+    assert.match(page, /ran nothing: It loses the last row\n/);
+    assert.match(page, /Sent back by [^\n]*<br>Not run: It is a page[^\n]*It loses the last row/);
   });
 
   it('hears first what the rules say, and an author takes their own back', async () => {

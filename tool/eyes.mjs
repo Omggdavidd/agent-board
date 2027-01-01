@@ -44,19 +44,26 @@ function marked(mark) {
   return (stdout ?? '').split('\n').filter((line) => line.includes(own)).map((line) => Number(/^\s*(\d+)\s/.exec(line)?.[1])).filter(Boolean);
 }
 
+/** Those that listen on this port. It was free when this run picked it, so one that began after that is the app's. */
+function listening({ port, since }, all) {
+  const { stdout } = spawnSync(existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : 'lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', timeout: 5_000 });
+  const there = (stdout ?? '').split('\n').map(Number);
+  return all.filter(([pid, , at]) => there.includes(pid) && Date.parse(at) >= since - 1_000).map(([pid]) => pid); // ps gives whole seconds
+}
+
 /** Adds what these started to what was seen, each with when: a number is given out again. */
-function trace({ pids, seen, mark }) {
+function trace({ pids, seen, mark, port }) {
   if (!pids.length && !seen.size && !mark) return;
   const all = processes();
-  const own = new Set(mark ? marked(mark) : []);
+  const own = new Set([...(mark ? marked(mark) : []), ...(port ? listening(port, all) : [])]);
   for (const [pid, , at] of all) if (own.has(pid)) seen.set(pid, at);
   for (const pid of [...pids, ...stillThere(seen, all)]) for (const [id, at] of family(pid, all)) seen.set(id, at);
 }
 
 /** Stops these processes with all they started, also what won't listen, and removes these folders. */
-async function clear({ pids, seen: known, dirs, mark }) {
+async function clear({ pids, seen: known, dirs, mark, port }) {
   const seen = new Map(known);
-  trace({ pids, seen, mark });
+  trace({ pids, seen, mark, port });
   const send = (signal) => {
     for (const pid of pids) try { process.kill(-pid, signal); } catch { /* it's gone */ }
     for (const pid of stillThere(seen)) try { process.kill(pid, signal); } catch { /* it's gone */ }
@@ -65,7 +72,7 @@ async function clear({ pids, seen: known, dirs, mark }) {
   send('SIGTERM');
   for (let n = 0; n < 60; n += 1) {
     if (!left()) {
-      trace({ pids: [], seen, mark }); // what one of them started just before it ended
+      trace({ pids: [], seen, mark, port }); // what one of them started just before it ended
       if (!left()) break;
       send('SIGTERM');
     }
@@ -80,7 +87,7 @@ async function clear({ pids, seen: known, dirs, mark }) {
  * list: when this one is killed outright, as an app does with a command that takes too long, nothing here can run any more.
  */
 export async function safely(work) {
-  const held = { pids: [], seen: [], dirs: [], mark: null };
+  const held = { pids: [], seen: [], dirs: [], mark: null, port: null };
   const other = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env: { PATH: process.env.PATH } });
   other.on('error', () => {});
   other.stdin.on('error', () => {});
@@ -96,6 +103,8 @@ export async function safely(work) {
       tell();
       return { [MARK]: held.mark };
     },
+    /** The free port that was picked for the app: not every server shows the mark. */
+    port(port) { held.port = { port, since: Date.now() }; tell(); },
     /** A package manager can give a server a group of its own, and then end. So look who belongs to whom while all are there. */
     look() {
       const seen = new Map(held.seen);
@@ -149,17 +158,22 @@ const WHY = {
 /** The only words of a page that are shown without quotes, as they are ours. */
 const WORDS = { kind: [...ROLES, ...INPUTS, 'one of', 'opens and closes', 'choice', 'label'], type: INPUTS, how: ['select', 'set', 'file', 'text'], no: Object.keys(WHY) };
 
-/** What a page says, on one line. `safe` takes out what nobody should see, such as keys. */
-const lineOf = (text, safe) => clean(safe(text, SAYS), SAYS);
+/**
+ * What a page says, on one line. `safe` takes out what nobody should see, such as keys. `open` goes with things that
+ * come one after the other, as a key can come in pieces.
+ */
+const lineOf = (text, safe, open = {}, max = SAYS) => clean(safe(text, max, open), max);
+/** An error to show. Its end can say more than its start, as where React names the component. */
+export const short = (text) => (text.length > 400 ? `${text.slice(0, 250)} … ${text.slice(-150)}` : text);
 /**
  * All that comes back from a page goes through here. A word has to be one of ours, its text keeps its lines, and all
  * else is put in quotes, also what someone adds later.
  */
-function shown(value, safe, key = null) {
+function shown(value, safe, key = null, open = {}) {
   if (Object.hasOwn(WORDS, key)) return WORDS[key].includes(value) ? value : 'unknown';
-  if (typeof value === 'string') return key === 'text' ? safe(value, 100_000) : quote(lineOf(value, safe), SAYS);
-  if (Array.isArray(value)) return value.slice(0, 200).map((one) => shown(one, safe));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, shown(one, safe, name)]));
+  if (typeof value === 'string') return key === 'text' ? safe(value, 100_000) : quote(lineOf(value, safe, open), SAYS);
+  if (Array.isArray(value)) { const same = {}; return value.slice(0, 200).map((one) => shown(one, safe, null, same)); }
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, shown(one, safe, name, name === 'name' ? open : {})]));
   return value;
 }
 
@@ -205,7 +219,7 @@ export async function startBrowser(named, keep, { allow = [], safe }) {
   keep.dir(profile);
   // Every other name or number leads nowhere, whatever asks for it: this holds for what the look at each request can't
   // see, such as a WebSocket. A proxy would look names up itself, so none is used.
-  const open = ['localhost', '*.localhost', '127.0.0.1', '[::1]', ...allow].map((host) => `EXCLUDE ${host}`).join(' , ');
+  const open = ['localhost', '*.localhost', '127.0.0.1', '::1', ...allow].map((host) => `EXCLUDE ${host}`).join(' , ');
   const child = spawn(file, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `--host-resolver-rules=MAP * ~NOTFOUND , ${open}`, '--no-proxy-server',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-extensions-with-background-pages', '--disable-default-apps', '--disable-sync',
@@ -289,10 +303,14 @@ export async function openTab(browser, width = WIDE) {
   let status = 0; // what the server answered for the page itself
   let away = null; // where the page itself wanted to go, off this computer
   let top = null; // the last request for the page itself
-  let refused = null; // where that one went, when nothing answers there
+  let failed = null; // why that one failed, in the browser's words
+  const inErrors = {};
 
   const says = (text) => shown(String(text), safe);
-  const note = (list, text, before = null) => { const one = before ? `${before}: ${says(text)}` : lineOf(text, safe); if (list.length < 50 && !list.includes(one)) list.push(one); };
+  const add = (list, one) => { if (list.length < 50 && !list.includes(one)) list.push(one); };
+  const note = (list, text, before = null) => add(list, before ? `${before}: ${says(text)}` : lineOf(text, safe));
+  // Kept whole, or two that differ only at their end would be one. It's cut where it's shown: `short`.
+  const wrong = (text) => add(seen.errors, lineOf(text, safe, inErrors, 20_000));
   function request({ requestId, networkId, frameId, resourceType, request: { url: address } }, sessionId) {
     const url = new URL(address);
     const itself = sessionId === main && resourceType === 'Document' && frameId === targetId;
@@ -308,7 +326,7 @@ export async function openTab(browser, width = WIDE) {
     'Fetch.requestPaused': (told, sessionId) => request(told, sessionId).catch(() => {}), // the page may be gone by now
     'Network.requestWillBeSent': ({ requestId, type, frameId }, sessionId) => {
       busy = Date.now();
-      if (type === 'Document' && frameId === targetId && sessionId === main) [top, refused] = [requestId, null];
+      if (type === 'Document' && frameId === targetId && sessionId === main) [top, failed] = [requestId, null];
       if (type !== 'EventSource') going.set(requestId, Date.now());
     },
     'Network.responseReceived': ({ requestId, response, type, frameId }, sessionId) => {
@@ -320,13 +338,13 @@ export async function openTab(browser, width = WIDE) {
     'Network.loadingFailed': ({ requestId, errorText, canceled }) => {
       busy = Date.now();
       going.delete(requestId);
-      if (requestId === top && errorText === 'net::ERR_CONNECTION_REFUSED') refused = lineOf(new URL(addresses.get(requestId)).origin, safe);
+      if (requestId === top) failed = errorText;
       if (!canceled && !stopped.has(requestId)) note(seen.failed, `${errorText} ${addresses.get(requestId) ?? ''}`.trim());
     },
-    'Runtime.consoleAPICalled': ({ type, args }) => { if (['error', 'assert'].includes(type)) note(seen.errors, args.map((one) => one.value ?? one.description ?? one.type).join(' ')); },
-    'Runtime.exceptionThrown': ({ exceptionDetails: { text, exception } }) => note(seen.errors, exception?.description ?? `${text} ${exception?.value ?? ''}`),
+    'Runtime.consoleAPICalled': ({ type, args }) => { if (['error', 'assert'].includes(type)) wrong(args.map((one) => one.value ?? one.description ?? one.type).join(' ')); },
+    'Runtime.exceptionThrown': ({ exceptionDetails: { text, exception } }) => wrong(exception?.description ?? `${text} ${exception?.value ?? ''}`),
     // What failed on the network has its own list.
-    'Log.entryAdded': ({ entry }) => { if (entry.level === 'error' && entry.source !== 'network') note(seen.errors, entry.text); },
+    'Log.entryAdded': ({ entry }) => { if (entry.level === 'error' && entry.source !== 'network') wrong(entry.text); },
     'Page.javascriptDialogOpening': ({ message, type }, sessionId) => {
       note(seen.said, message || type, 'The page asked in a window of its own, and OK was pressed');
       send('Page.handleJavaScriptDialog', { accept: true }, sessionId).catch(() => {});
@@ -433,8 +451,11 @@ export async function openTab(browser, width = WIDE) {
     seen,
     /** What the server answered for the page itself, such as 404. */
     get status() { return status; },
-    /** The address where nothing answered, when that is why there is no page. Chrome then shows one of its own. */
-    get refused() { return refused; },
+    /** Why there is no page, as { at, why }, or null. What the browser shows then is a page of its own, and says nothing about the app. */
+    async none() {
+      const { frameTree: { frame } } = await ask('Page.getFrameTree');
+      return frame.unreachableUrl ? { at: lineOf(new URL(frame.unreachableUrl).origin, safe), why: lineOf(failed ?? 'net::ERR_FAILED', safe), away: !!away } : null;
+    },
     async go(address) {
       const { errorText } = await ask('Page.navigate', { url: address }, OPEN);
       if (away) throw new Refused(`It leads to ${says(away.origin)}, which isn't on this computer, so it wasn't opened.`);
@@ -469,10 +490,12 @@ export async function openTab(browser, width = WIDE) {
     async shows(text) { await until(() => inside('shows', text), `${quote(text)} can't be seen on the page.`); },
     describe: () => inside('describe'),
     /**
-     * A picture of the whole page at this width, as { png, height, cut, sideways, small }. `small` is how wide a phone
-     * lays out a page that doesn't ask for the phone's own width. It then shrinks it until it fits, and so does this.
+     * A picture of the whole page at this width, as { png, height, cut, sideways, small, lined }. `small` is how wide a
+     * phone lays out a page that doesn't ask for the phone's own width, and `lined` whether it asks for another one. It
+     * then shrinks it until it fits, and so does this.
      */
     async picture(wide = width) {
+      if (await tab.none()) throw new BoardError('There is no page to take a picture of.');
       if (wide !== width) { width = wide; await size(wide); await settled(5_000); }
       await inside('through', TALL); // what only loads or appears once someone scrolls to it
       await settled(10_000);
@@ -485,7 +508,7 @@ export async function openTab(browser, width = WIDE) {
       const long = full ? await inside('bottom') : all.height;
       const height = Math.max(Math.round(SIZES[wide].height / scale), Math.min(Math.ceil(long), TALL));
       const { data } = await ask('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: small ?? wide, height, scale } });
-      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways, small };
+      return { png: Buffer.from(data, 'base64'), height, cut: long > TALL + 1, sideways, small, ...(small && (await inside('lined')) ? { lined: true } : {}) };
     },
     async close() {
       deaf();
@@ -606,6 +629,7 @@ function page([roles, what, ...args]) {
     },
     /** Whether the page was given more room than this. What only sticks out of it doesn't count here. */
     wider: (than) => matchMedia(`(min-width: ${than + 2}px)`).matches,
+    lined: () => !!document.querySelector('meta[name=viewport i]'),
     bottom: () => all().filter(visible).reduce((most, node) => Math.max(most, node.getBoundingClientRect().bottom + scrollY), 0),
     shows: (wanted) => flat(text()).toLowerCase().includes(flat(wanted).toLowerCase()),
     find(kind, wanted) {

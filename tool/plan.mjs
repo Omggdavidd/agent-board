@@ -139,7 +139,7 @@ export function readPlan(page) {
   const known = new Set(all.map(({ line, code }) => (code ? null : HEADING.exec(line))).filter(Boolean).map(([, , said]) => bare(said)).filter(isTaskId));
   const aims = []; // each goal on the page, line by line, and how many tasks came before it and before its section ended
   let aim = null;
-  const levels = []; // the levels of the headings that the line stands under
+  const levels = []; // the headings that the line stands under: the level of each, and how many tasks came before it
   const loose = []; // lines that begin with "After" and what may be a task's name
   for (const { line, code } of all) {
     const [, marks, said] = HEADING.exec(line) ?? [];
@@ -147,18 +147,18 @@ export function readPlan(page) {
     // It stands outside the tasks. Inside one, a line that starts like that is about that task.
     const goal = code || (now && (!said || marks.length > now.level)) ? null : said ? /^(?:the )?goal\s*(?:[:\uff1a]\s*(.*))?$/i.exec(bare(said)) : AIM.exec(line);
     if (said && !code) {
-      while (levels.at(-1) >= marks.length) levels.pop();
+      while (levels.at(-1)?.level >= marks.length) levels.pop();
       for (const one of aims) if (one.under >= marks.length) one.until ??= tasks.length;
     }
     if (goal) {
-      aims.push(aim = { lines: [goal[1] ?? ''], heading: !!said, under: levels.at(-1) ?? 0, from: tasks.length });
+      aims.push(aim = { lines: [goal[1] ?? ''], heading: !!said, under: levels.at(-1)?.level ?? 0, start: levels.at(-1)?.at ?? 0, from: tasks.length });
       if (said) [now, first] = [null, false];
     }
-    if (said && !code) levels.push(marks.length);
+    if (said && !code) levels.push({ level: marks.length, at: tasks.length });
     if (goal) continue;
     if (said && !code) aim = null;
     else if (aim) {
-      if (!aim.heading && !code && !line.trim()) aim = null; // what comes after an empty line is about something else
+      if (!aim.heading && !code && !line.trim()) { if (aim.lines.some((one) => /\p{L}/u.test(one))) aim = null; } // what comes after an empty line is about something else, once it has words
       else if (code || !RULE.test(line)) aim.lines.push(line);
     }
     // "### After" is a way to write that line too.
@@ -236,13 +236,18 @@ export function readPlan(page) {
   if (!tasks.length) wrong.push('There is no task in it. Each one starts with a heading that is its name, such as: ## web/orders-list');
   const notes = [];
   const goals = aims.map((one) => ({ ...one, text: one.lines.join('\n').trim() })).filter(({ text }) => /\p{L}/u.test(text));
-  // One for each phase is fine for who reads the page, but a task must not get that of another phase.
-  const whole = goals.length > 1 ? goals.filter(({ from, until = tasks.length }) => !from && until === tasks.length) : goals;
+  // One for each phase is fine for who reads the page, but a task must not get that of another phase. A part without any
+  // task, such as an overview, is about all of them.
+  const overAll = goals.filter(({ from, until = tasks.length }) => !from && until === tasks.length);
+  const apart = goals.filter(({ start, until = tasks.length }) => until > start && until - start < tasks.length);
+  const open = goals.filter((one) => !apart.includes(one));
+  const whole = overAll.length ? overAll : goals.length === 1 || !open[0]?.from ? open : [];
   let goal = whole.length === 1 ? whole[0].text : '';
   if (goal.length > GOAL) {
     notes.push(`Its goal has ${goal.length} characters and the most is ${GOAL}, so the tasks don't get it. Say what the person wants, for whom, and what would make them say it's wrong. The rest can go under another heading.`);
     goal = '';
   } else if (goals.length > 1) notes.push(`It has ${goals.length} goals. ${goal ? 'The tasks get only the one that stands above all of them.' : 'No task gets one of them: that takes a single one above all tasks, such as at the top of the file: Goal: …'}`);
+  else if (apart.length) notes.push('Its goal stands in a part with only some of the tasks, so no task gets it. Is it for all of them? Then put it on the first line of the file: Goal: …');
   return { goal, tasks: out, left, wrong, loose, notes };
 }
 

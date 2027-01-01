@@ -68,17 +68,25 @@ const git = (...args) => {
   return stdout.trim();
 };
 
+/** The repository a folder is in: git finds commits from any folder in there, and copies only the whole. */
+function topOf(folder) {
+  let top;
+  try { top = git('-C', folder, 'rev-parse', '--show-toplevel'); } catch { top = git('-C', folder, 'rev-parse', '--absolute-git-dir'); } // one without files of its own
+  return realpathSync(top) === realpathSync(folder) ? folder : top;
+}
+
 /** The same case with where its board was, as that commit of the main branch says. A copy has the board in that place, or nobody finds it. */
 export function placed(one) {
   const wrong = (what) => { throw new Error(`${one.name} can't be checked again: ${what}`); };
   const commit = (key) => { try { return git('-C', one.from, 'rev-parse', '--verify', '--quiet', `${one[key]}^{commit}`); } catch { return wrong(`there is no commit ${one[key]} in ${one.from}, which is its "${key}".`); } };
   const [board, main] = ['board', 'main'].map(commit);
+  if (git('-C', one.from, 'rev-parse', '--is-shallow-repository') === 'true') wrong(`${one.from} is a shallow clone, and a copy of that has no hidden board and no older work. Get the rest first: git fetch --unshallow`);
   const file = `${FOLDER}/board.json`;
   let said;
   try { said = JSON.parse(git('-C', one.from, 'cat-file', 'blob', `${main}:${file}`)); } catch { wrong(`its "main" has no ${file} that can be read, and that says where the board is.`); }
   // As in readBoard. The remote must stay a name: an address would lead out of the copy.
   if (!REFS.includes(said?.ref) || typeof said.remote !== 'string' || !/^(?:\.|[A-Za-z0-9_][A-Za-z0-9._-]*)$/.test(said.remote)) wrong(`${file} in its "main" names a ref or remote that no board can use.`);
-  return { ...one, board, main, ref: said.ref, remote: said.remote };
+  return { ...one, from: topOf(one.from), board, main, ref: said.ref, remote: said.remote };
 }
 
 /** A copy of the repository as it was right before that check. Its remote is a copy too, so nothing reaches the real one. */

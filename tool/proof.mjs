@@ -3,7 +3,7 @@
 // needs a run that failed, or has to say why none can show what is wrong.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { alone, ends, localCheck, neverBegan, output, words } from './check.mjs';
+import { alone, ends, localCheck, neverBegan, output, typable, words } from './check.mjs';
 import { codeBefore, mainOf } from './crew.mjs';
 import { TESTS } from './group.mjs';
 import { LIMITS, Refused, isAgent, kept, same, showsFault } from './rules.mjs';
@@ -32,8 +32,8 @@ function notInstalled(text, before, now, files) {
   return null;
 }
 
-/** The words of a command, without the files that it only asks about: one that isn't there is then what it shows. */
-const needed = (command) => words(command.replace(/(?:\btest|\[) +-[a-z] +\S+/gi, ' '));
+/** The words of a command, without the files that the shell's own test only asks about: one that isn't there is then what it shows. */
+const needed = (command) => words(command.replace(/(^|[;&|!(]|\b(?:if|while|until)\s)\s*(?:test|\[\[?)\s+(?:!\s+)?-[edfsrwxL]\s+\S+/g, '$1 '));
 
 /** Runs one of them in a copy: { code, text, end }, where `end` is the last of what it said. */
 async function tried(command, folder, { runs, say, most, keep }) {
@@ -73,13 +73,13 @@ export async function prove(log, me, task, commit, commands, { say, runs = path.
       const wrong = [];
       for (const command of commands) {
         const named = needed(command).find((word) => added.includes(word) || (added.some((file) => file.startsWith(`${word}/`)) && !existsSync(path.join(old, word))));
-        if (named) throw new Refused(`${JSON.stringify(command)} needs ${JSON.stringify(named)}, which isn't in the code before, so it would fail there whatever the code does. If that is the test, give it a name or a folder that says so, such as test/ or x.test.mjs, and commit that. ${OTHERWISE}`);
+        if (named) throw new Refused(`${JSON.stringify(command)} needs ${JSON.stringify(named)}, which isn't in the code before, so it would fail there whatever the code does. If that is the test, give it a name or a folder that says so, such as test/ or x.test.mjs, and commit that. If it's the bug that this was missing, show it with: test -e ${typable(named)}\n${OTHERWISE}`);
         const too = tests.length ? 'too, with the tests of your commit' : 'too';
         say(`Running on the code before, ${at.slice(0, 10)}${tests.length ? ', with the tests of your commit' : ''}: ${JSON.stringify(command)}`);
         const run = await tried(command, old, { runs, say, most: SHOWN, keep });
         if (run.code === 0) throw new Refused(`${JSON.stringify(command)} passes on the code before ${too}, so it doesn't show what your change did. Write a test that fails without it. Something that worked before, and that your own branch broke on the way, can't be shown like this.\n${run.end}\n${OTHERWISE}`);
         if (run.code === null) throw new Refused(`${JSON.stringify(command)} was stopped on the code before, so it has no exit code, and that is no proof.\n${run.end}\n${OTHERWISE}`);
-        const never = neverBegan(command, run);
+        const never = neverBegan(command, { ...run, folder: old });
         if (never) throw new Refused(`${JSON.stringify(command)} ${never.why} on the code before, and that is no proof: it says nothing about the code. ${never.tip}\n${COPY}\n${run.end}\n${OTHERWISE}`);
         say(`${run.end}\nIt fails there, as it should: exit code ${run.code}.`);
         wrong.push({ command, ...run });
@@ -108,7 +108,7 @@ export async function prove(log, me, task, commit, commands, { say, runs = path.
 
 /** The reason of someone who ran nothing that shows it: why not comes first. */
 export function notRun(why, reason) {
-  const said = why.trim();
+  const said = why.trim().replace(/\s*[\r\n]\s*/g, ' '); // one line, as short views take that off again: `wrong` in mistakes.mjs
   if (!said) throw new Refused('Say why no command can show it: --cant-run "<why not>".');
   const text = `Not run: ${said}${/[.!?]$/.test(said) ? '' : '.'}\n${reason}`;
   if (text.length > LIMITS.text) throw new Refused(`With why you ran nothing, that is ${text.length} characters; the most is ${LIMITS.text}. Put the rest in a file or a commit and name it.`);
