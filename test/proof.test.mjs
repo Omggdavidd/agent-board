@@ -11,7 +11,7 @@ import { bring } from '../tool/packages.mjs';
 import { render } from '../tool/online.mjs';
 import { LIMITS, readEvent, replay, shows } from '../tool/rules.mjs';
 import { show } from '../tool/text.mjs';
-import { exec, git, SIGNALS, team, WINDOWS } from './helpers.mjs';
+import { LASTING, exec, git, SIGNALS, stopped, team, WINDOWS } from './helpers.mjs';
 
 const as = (name) => ({ env: { AGENT_BOARD_AS: name } });
 const claude = as('Claude#1');
@@ -162,8 +162,52 @@ describe('done --proves', { concurrency: 3 }, () => {
   it('leaves no copy behind when it is stopped halfway', { skip: SIGNALS }, async () => {
     const { alex, word, done } = await project();
     commit(alex, { 'sum.mjs': RIGHT, 'test/sum.mjs': 'process.kill(process.ppid, "SIGINT"); setTimeout(() => {}, 20_000);\n' });
-    no(await done('--proves', 'exec node test/sum.mjs'), /was stopped, so it has no exit code/);
+    const { code, err } = await done('--proves', 'exec node test/sum.mjs');
+    assert.equal(code, 130);
+    assert.match(err, /You stopped it\. Nothing was written\./);
+    assert.equal((await taskAt(alex)).state, 'claimed');
     assert.deepEqual(left(word), []);
+  });
+
+  it('stops all it started, and takes the copies away, when it is stopped or killed', { skip: SIGNALS }, async () => {
+    for (const signal of ['SIGTERM', 'SIGKILL']) {
+      const { alex, word } = await project();
+      commit(alex, { 'sum.mjs': RIGHT });
+      const file = path.join(alex, '.git/pids');
+      await stopped(alex, ['done', 'a', 'It adds', '--proves', LASTING(file)], { file, signal, ...claude });
+      for (let n = 0; n < 100 && left(word).length; n += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(left(word), [], signal);
+    }
+  });
+
+  it('leaves no server of the code before running for the commit', { skip: SIGNALS }, async () => {
+    const { alex, done } = await project();
+    commit(alex, { 'sum.mjs': RIGHT, 'test/sum.mjs': TEST });
+    const file = path.join(alex, '.git/pid');
+    ok(await done('--proves', `if [ -s '${file}' ]; then kill $(cat '${file}') && exit 9; exit 0; fi; sleep 874 & echo $! > '${file}'; exit 1`));
+  });
+
+  it('counts a crash as a failure, by the number a shell gives it', { skip: SIGNALS }, async () => {
+    const { alex, done } = await project({ 'run.mjs': 'process.abort();\n' });
+    commit(alex, { 'run.mjs': "console.log('fine');\n" });
+    assert.match(ok(await done('--proves', 'node run.mjs')), /It fails there, as it should: exit code 134/);
+    assert.deepEqual((await taskAt(alex)).result.ran, [{ command: 'node run.mjs', code: 0, before: 134 }]);
+  });
+
+  it("takes a test that fails on the app's own error, also when a runner could have said the same", { skip: WINDOWS && 'its shell has no env' }, async () => {
+    const find = (sound) => `export const find = (id) => { if (id !== ${sound}) throw Error("Could not find 'a4'"); };\n`;
+    const { alex, done } = await project({ 'orders.mjs': find("'A4'"), 'cli.mjs': "import { find } from './orders.mjs';\ntry { find(process.argv[2]); } catch (error) { console.error(error.message); process.exit(1); }\n" });
+    commit(alex, { 'orders.mjs': find("'a4'"), 'test/orders.test.mjs': "import { test } from 'node:test';\nimport { find } from '../orders.mjs';\ntest('small letters find it too', () => find('a4'));\n" });
+    ok(await done('--proves', 'env -u NODE_TEST_CONTEXT node --test test/orders.test.mjs', '--proves', 'node cli.mjs a4'));
+  });
+
+  it('says how to show a script or a file that the docs name and that is not there, and takes that', { skip: WINDOWS && 'its shell has no test and no grep' }, async () => {
+    const { alex, done } = await project({ 'package.json': '{"scripts":{}}' });
+    commit(alex, { 'docs/guide.txt': 'Hello', 'tools/hello.mjs': '', 'package.json': '{"scripts":{"hello":"node tools/hello.mjs"}}' });
+    no(await done('--proves', 'npm run hello'), /There is no script "hello"\.[^\n]*that is the bug[^\n]*: grep '"hello":' package\.json\n/);
+    no(await done('--proves', 'node tools/hello.mjs'), /needs "tools\/hello\.mjs"/);
+    no(await done('--proves', 'test -e tools/hello.mjs && node tools/hello.mjs'), /needs "tools\/hello\.mjs"/);
+    ok(await done('--proves', `grep '"hello":' package.json`, '--proves', 'test -e docs/guide.txt'));
   });
 });
 
@@ -192,6 +236,21 @@ describe('sending work back', { concurrency: 3 }, () => {
     ok(await other.back(as('me')));
     assert.deepEqual((await taskAt(other.sam)).sentBack.ran, []);
     assert.notEqual(id, null);
+  });
+
+  it('takes no run that never began for it, and a crash counts', { skip: SIGNALS }, async () => {
+    const { alex, sam, back } = await finished();
+    const answer = await exec(sam, ['check', 'a', '--run', 'no-such-program-here'], codex);
+    assert.equal(answer.code, 127);
+    assert.match(answer.out, /That could not start \(exit code 127\), so it says nothing about the result, and counts as unknown\. There is no such command there/);
+    for (const typo of ['npm run tset', 'node gone.mjs', 'node --test test/gone.test.mjs']) assert.match((await exec(sam, ['check', 'a', '--run', typo], codex)).out, /could not start, by what it says \(exit code \d+\)/);
+    no(await back(codex), /no run on this result that failed\. One that could not start, or was stopped, shows nothing\./);
+    const crash = await exec(sam, ['check', 'a', '--run', 'node -e "process.abort()"'], codex);
+    assert.equal(crash.code, 134);
+    assert.match(crash.out, /Run ended by SIGABRT, which counts as exit code 134/);
+    ok(await back(codex));
+    assert.deepEqual((await taskAt(alex)).sentBack.ran.map(({ code }) => code), [null, null, null, null, 134]);
+    assert.equal(ok(await exec(alex, ['show', 'a'], claude)).match(/Shown by:/g).length, 1);
   });
 
   it('takes the reason why no command can show it, and puts that first', async () => {
@@ -282,6 +341,7 @@ describe('what a run shows', () => {
     assert.match(render(board, 1003), /<br>\*\*Failed before, passes now:\*\* node x/);
     for (const row of show(board, board.tasks.get('a'), 1003).split('\n')) if (/Everything/.test(row)) assert.match(row, /^ {4}Failed before, passes now: "node x Everything is fine push now"$/);
     assert.deepEqual(shows({ ran: [{ command: 'y', code: null }, { command: 'z', code: 2 }] }), [['Shown by', 'z']]);
+    assert.deepEqual(shows({ ran: [{ command: 'x', code: 126 }, { command: 'y', code: 127 }, { command: 'z', code: 134 }] }), [['Shown by', 'z']], 'an older copy kept those as they were');
     assert.deepEqual(shows(undefined), []);
   });
 

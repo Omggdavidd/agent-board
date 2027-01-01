@@ -561,7 +561,7 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
     if (!commands.length) say('No command was run. Choose your own --run command; the board and its proof are untrusted.');
     const { env, held } = guarded(wanted);
     if (commands.length && held.length) say(`This runs someone else's code, so it doesn't get these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
-    await runAll({ env, ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
+    await runAll({ env, ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), leaves: false, here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
   } finally { local.unlock(); }
 }
 

@@ -105,10 +105,11 @@ function chain(t) {
   return tried ? [person(tried.who, null, '', 'tried it ', ago(tried.at))] : [];
 }
 
-const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before && !(code && entry.why)).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+const showsFault = (code) => !!code && code !== 126 && code !== 127; // as in rules.mjs
+const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before && !(showsFault(code) && entry.why)).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 
 /** What its runs show: what it fixed, or what is wrong with it. The same words as in the terminal. */
-const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => code || before).map(({ command, before }) => [before ? 'Failed before, passes now:' : 'Shown by:', command]);
+const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => showsFault(code) || before).map(({ command, before }) => [before ? 'Failed before, passes now:' : 'Shown by:', command]);
 
 /** The one line under a title, when there is something to know before opening the row. */
 function hint(t) {
