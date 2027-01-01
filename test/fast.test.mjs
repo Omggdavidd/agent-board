@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { commandsOf, failsIn, joined, lanesOf, verdictOf } from '../tool/fast.mjs';
+import { commandsOf, failsIn, joined, lanesOf, styled, verdictOf } from '../tool/fast.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
 
 const skip = STAND_IN || SIGNALS;
@@ -43,6 +43,15 @@ test('a project says itself how it is installed and tested', () => {
   assert.match(commandsOf(dir).install, /^pnpm install --frozen-lockfile/);
   write('package.json', '{"scripts":{"test":"vitest run","build":"tsc"}}');
   assert.equal(commandsOf(dir).build, 'pnpm build');
+});
+
+test('a title becomes a commit message in the usual form', () => {
+  assert.equal(styled('The last row is lost.'), 'fix: the last row is lost');
+  assert.equal(styled('Add a dark theme'), 'feat: add a dark theme');
+  assert.equal(styled('HMR stops after an error'), 'fix: HMR stops after an error');
+  assert.equal(styled('docs(readme): say how'), 'docs(readme): say how');
+  const long = styled(`Something ${'goes wrong '.repeat(15)}`);
+  assert.ok(long.length <= 100 && /\w$/.test(long), long);
 });
 
 test('only the last line decides, and only when it says so', () => {
@@ -172,6 +181,27 @@ it('the last round asks whether it is good enough, and what is left open is told
   const ran = await fast(clone);
   assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
   assert.match(ran.out, /Good enough to go in, and the checker left this open:\n- web\/(?:one|two): two rare things together/);
+});
+
+it('a project that checks each commit gets what it asks for, also in a linked folder', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works' });
+  const hook = (name, text) => writeFileSync(path.join(clone, '.git/hooks', name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  hook('commit-msg', "grep -qE '^(fix|feat): .+' .git/COMMIT_EDITMSG || { echo 'the message has to start with fix: or feat:'; exit 1; }");
+  const ran = await fast(clone);
+  assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
+  assert.doesNotMatch(ran.out, /said no/, 'no agent is asked about a message');
+  const log = git(clone, 'log', '--format=%s', `HEAD..${branchOf(ran)}`);
+  assert.match(log, /^fix: one$/m);
+  assert.equal(git(clone, 'status', '--porcelain'), '');
+});
+
+it('what a project refuses for good stays out, and is kept for a person', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works' });
+  writeFileSync(path.join(clone, '.git/hooks/pre-commit'), '#!/bin/sh\necho not on a friday; exit 1\n', { mode: 0o755 });
+  const ran = await fast(clone, '--tasks', 'web/one');
+  assert.match(ran.out, /web\/one needs a person. This project's own check of a commit says no: not on a friday/, ran.err + ran.out);
+  const kept = /It is on (\S+), on this computer/.exec(ran.out)?.[1];
+  assert.ok(filesIn(clone, kept).includes('one.txt'), ran.out);
 });
 
 it('what nobody confirms stays out, and is kept for a person', { skip }, async () => {

@@ -5,7 +5,7 @@
 // nothing goes into the pull request that another agent didn't confirm.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
@@ -214,6 +214,33 @@ function pool(all) {
 const plain = (text) => text.replace(/\u001b\[[0-9;]*m/g, '');
 const minutes = (ms) => { const s = Math.round(ms / 1000); return s < 100 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; };
 const sentence = (text, most = 160) => clean(text.replace(/\s+/g, ' '), most);
+/** A title as the usual form for commit messages wants it, such as "fix: keep the last row". */
+const STYLED = /^(?:revert: )?[a-z]+(?:\([^)]+\))?!?: \S/;
+export function styled(title) {
+  const text = clean(title, 200).replace(/[.\s]+$/, '');
+  if (STYLED.test(text)) return text;
+  const kind = /^(?:add|allow|support|implement|introduce|create|let|offer)\b/i.test(text) ? 'feat' : 'fix';
+  const all = `${kind}: ${/^[A-Z][a-z]*(?:\s|$)/.test(text) ? text[0].toLowerCase() + text.slice(1) : text}`;
+  return all.length <= 100 ? all : all.slice(0, 100).replace(/\s+\S*$/, '');
+}
+/**
+ * Runs a job while .git is a folder in this linked copy, as it is in a clone. There it's a file that says where the folder
+ * is, and a project's own check of a commit may look inside .git, so it could never pass.
+ */
+export async function asClone(dir, job) {
+  const at = path.join(dir, '.git');
+  const text = readFileSync(at, 'utf8');
+  const [, real] = /^gitdir: ([^\n]+)\n?$/.exec(text) ?? [];
+  if (!real) return job();
+  rmSync(at);
+  try {
+    symlinkSync(real, at, 'dir');
+    return await job();
+  } finally {
+    rmSync(at, { force: true });
+    writeFileSync(at, text);
+  }
+}
 const fixes = (id) => /^issue\/(\d+)$/.exec(id)?.[1];
 
 export async function fast(ctx, options, { say, current, putAll, agreed }) {
@@ -438,13 +465,24 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let line = Promise.resolve();
   const inTurn = (job) => { const now = line.then(job); line = now.catch(() => {}); return now; };
   let landings = 0;
+  // How this project writes its commit messages: as most of the last ones, or as its own check asks.
+  const lately = must(log.root, 'log', '-30', '--no-merges', '--format=%s', base).split('\n');
+  let style = lately.length >= 5 && lately.filter((one) => STYLED.test(one)).length >= lately.length * 0.6;
   const land = (dir, title) => inTurn(async () => {
     const at = must(dir, 'merge-base', 'HEAD', head());
     must(dir, 'reset', '-q', '--soft', at);
     must(dir, 'add', '-A');
     if (git(dir, 'diff', '--cached', '--quiet').ok) return { nothing: true };
     // With the checks this project has for a commit, as anyone else's would be.
-    const made = await run('git', ['-C', dir, 'commit', '-q', '-m', clean(title, 200)]);
+    const hooks = path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim()); // not through git() here, which turns them off
+    const checked = (name) => existsSync(path.join(hooks, name));
+    const commitAs = (message) => { const job = () => run('git', ['-C', dir, 'commit', '-q', '-m', message]); return checked('pre-commit') || checked('commit-msg') ? asClone(dir, job) : job(); };
+    let made = await commitAs(style ? styled(title) : clean(title, 200));
+    if (made.code !== 0 && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
+      must(dir, 'add', '-A');
+      made = await commitAs(styled(title));
+      style = made.code === 0;
+    }
     if (made.code !== 0) return { refused: made.text.slice(-4000) };
     const commit = must(dir, 'rev-parse', 'HEAD');
     if (steers(log, main, commit)) return { steers: commit };
@@ -715,10 +753,16 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
   /** What didn't get onto the branch. Nobody is on it then, and the board says why. */
   function putAside(lane, task, got) {
-    const why = got.steers ? 'It changes files that tell agents what to do, and a person decides about those.' : got.nothing ? 'It changed nothing.' : got.refused ? `This project's own check of a commit says no: ${sentence(got.refused, 300)}` : "It doesn't fit with what others did, after three tries.";
+    const why = got.steers ? 'It changes files that tell agents what to do, and a person decides about those.' : got.nothing ? 'It changed nothing.' : got.refused ? `This project's own check of a commit says no: ${sentence(got.refused.trim().slice(-300), 300)}` : "It doesn't fit with what others did, after three tries.";
     if (got.steers) git(log.root, 'branch', '-f', `${branch}-${task.number}`, got.steers);
+    else if (got.refused || got.torn) { // finished work, so a person gets it as it is
+      must(lane.dir, 'add', '-A');
+      const as = must(lane.dir, 'commit-tree', must(lane.dir, 'write-tree'), '-p', must(lane.dir, 'merge-base', 'HEAD', head()), '-m', clean(task.title, 200));
+      task.kept = `${branch}-${task.number}`;
+      git(log.root, 'branch', '-f', task.kept, as);
+    }
     tell(`${task.id} needs a person. ${why}`);
-    write(lane.me, { type: 'release', task: task.id, tried: why, next: got.steers ? `Look at the branch ${branch}-${task.number}, on the computer of ${clean(person.person, 60)}` : 'Do it by itself, on the newest main branch', ...usedFor(task) });
+    write(lane.me, { type: 'release', task: task.id, tried: why, next: got.steers || task.kept ? `Look at the branch ${branch}-${task.number}, on the computer of ${clean(person.person, 60)}` : 'Do it by itself, on the newest main branch', ...usedFor(task) });
     task.why = why;
     settle(task, 'aside');
   }
