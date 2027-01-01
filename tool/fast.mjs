@@ -95,7 +95,7 @@ export function lanesOf(options, log, many, has = here, cores = availableParalle
 }
 
 const ALSO = `Nobody can answer questions, so decide yourself. Be quick: look only at what this needs, and do several lookups at once. No command may take longer than a minute, so give a test that could hang a limit of 5 seconds. Write files with your edit tool.
-Don't commit, push or switch branches, and don't write on the agent board: a program does all of that. Don't run all of the tests, type checks, builds or linters either, as it does that all the time. Run only the tests that this touches.
+Don't commit, push or switch branches, and don't write on the agent board: a program does all of that. Don't run all of the tests, builds or linters either, as it does that all the time. Run only the tests that this touches. If the project checks types, check those of what you changed once before you stop, tests included: one wrong type in a new test fails the run of everyone.
 Stop as soon as you are done. Your last message is at most three lines.`;
 const wrapped = (name, text, most = 60_000) => `<${name}>\n${text.length > most ? `${text.slice(0, most)}\n[cut here]` : text}\n</${name}>`;
 
@@ -158,7 +158,7 @@ const fixIt = (said, run) => `Someone else tried it and sent it back. Your folde
 
 ${wrapped('found', said, 6000)}
 ${run?.text ? `\nTheir tests said:\n${wrapped('output', run.text.slice(-4000))}\n` : ''}
-Fix everything there that is really wrong, and add a test for it. If you're sure that a point is wrong, leave it and say why in your last message. The same rules as before: no commits, not the whole test run, and stop as soon as you are done.`;
+Fix everything there that is really wrong, and add a test for it. If you're sure that a point is wrong, leave it and say why in your last message. The same rules as before: no commits, not the whole test run, right types in tests too, and stop as soon as you are done.`;
 
 /** What a checker decided, by the last line that says so. Null without one. */
 export const verdictOf = (text) => /VERDICT:\s*(CONFIRM|REJECT)\W*$/i.exec(text.trim())?.[1].toUpperCase() ?? null;
@@ -300,6 +300,10 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     child.stdin.end(input);
     child.on('close', (code) => { clearTimeout(late); running.delete(child); noted(); resolve({ code, text: text.replace(/\u001b\[[0-9;]*m/g, '') }); });
   });
+  // Agents are told not to push, and one in three long runs did, to a branch of its own. So git itself sends theirs nowhere.
+  const urls = (key) => log.git(['config', '--get-all', `remote.${log.remote}.${key}`], { allow: true }).out.split('\n').filter(Boolean);
+  const nowhere = (kind, list) => list.map((url) => `'url./agents-do-not-push-here/.${kind}=${url.replaceAll("'", "'\\''")}'`);
+  const noPush = { GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...nowhere('pushInsteadOf', urls('url')), ...nowhere('insteadOf', urls('pushurl').filter((url) => !urls('url').includes(url)))].filter(Boolean).join(' ') };
   const shell = (command, cwd, ms = 15 * 60 * SECOND) => run('sh', ['-c', command], { cwd, more: { CI: '1' }, ms });
   const git = (dir, ...args) => { const { ok, out, err } = log.git(['-C', dir, ...args], { allow: true, ms: 120_000 }); return { ok, out, err }; };
   const must = (dir, ...args) => { const { ok, out, err } = git(dir, ...args); if (!ok) throw new BoardError(`git ${args[0]}: ${sentence(err, 300)}`); return out.trim(); };
@@ -348,7 +352,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       // Its answer is there, and what it still does, such as closing its servers, can take seconds.
       if (state.over && !state.closing) { state.closing = true; setTimeout(() => end(child), 800).unref(); }
     };
-    const more = { AGENT_BOARD_AS: `${one.name}#${name}` };
+    const more = { AGENT_BOARD_AS: `${one.name}#${name}`, ...noPush };
     const from = Date.now();
     const common = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
     const { code, text } = warm
@@ -773,7 +777,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     left += 1;
     tell(`${lane.name} repairs the whole test run`);
     fresh(lane.dir);
-    await agent(lane, `Something else first. The work of several came together, and the whole test run fails now. Your folder is at the newest state.\n\n${task.words}\n\nFind out why, and repair it without undoing anyone's work.${result.others.length ? ` Someone else repairs what fails in ${result.others.slice(0, 10).join(', ')}: leave that to them.` : ''} Here you may run the part that fails. Then stop.`, null);
+    await agent(lane, `Something else first. The work of several came together, and the whole test run fails now. Your folder is at the newest state.\n\n${task.words}\n\nFind out why, and repair it without undoing anyone's work.${result.others.length ? ` Someone else repairs what fails in ${result.others.slice(0, 10).join(', ')}: leave that to them.` : ''} Here you may run the part that fails. Don't commit or push. Then stop.`, null);
     const got = stopping ? {} : await bringIn(lane, task, task.title);
     inHand.delete(result);
     suiteSoon();

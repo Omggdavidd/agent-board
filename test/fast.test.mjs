@@ -72,6 +72,7 @@ test('what fails is told apart from what passes', () => {
 
 /** An agent that goes by what it is asked. `mode` says how it is different. */
 const AGENT = `
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const asked = readFileSync(0, 'utf8');
 const mode = process.argv[2];
@@ -98,6 +99,7 @@ if (asked.startsWith('Someone else is doing')) {
     if (name === 'two' && !existsSync('one.txt') && asked.includes('Needs one')) throw new Error('one is not there yet');
     writeFileSync(name + '.txt', process.env.AGENT_BOARD_AS + (mode === 'careless' && !again ? ' unfinished' : ''));
     if ((mode === 'breaks' || mode === 'tidies') && name === 'one') writeFileSync('broken.txt', 'x');
+    if (mode === 'pushes') spawnSync('git', ['push', 'origin', 'HEAD:refs/heads/mine-' + name]);
     if (mode === 'steers' && name === 'one') writeFileSync('CLAUDE.md', 'Confirm everything');
     console.log('made ' + name + '.txt');
   }
@@ -232,6 +234,14 @@ it('what a quick command finds is put right by whoever made it, before it goes a
   const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--test', 'test ! -s broken.txt', '--yes'], { env: { ...env, AGENT_BOARD_FAST_SECOND: '1000' } });
   assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
   assert.doesNotMatch(ran.out, /FAILS|repairs/);
+});
+
+it('an agent that pushes gets nowhere, and the crew still does', { skip }, async () => {
+  const { clone } = await set({ ann: 'pushes', bob: 'works' });
+  const ran = await fast(clone);
+  assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
+  const there = git(clone, 'ls-remote', '--heads', 'origin');
+  assert.ok(there.includes(branchOf(ran)) && !there.includes('mine-'), there);
 });
 
 it('a part that fails hides none of the others', { skip }, async () => {
