@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { clean, isTaskId } from '../tool/rules.mjs';
+import { FOLDER, REFS } from '../tool/setup.mjs';
 import { MARKS } from '../tool/who.mjs';
 
 const MOST = 15 * 60_000; // one check. The slowest we saw that still answered took 9 minutes
@@ -67,15 +68,30 @@ const git = (...args) => {
   return stdout.trim();
 };
 
+/** The same case with where its board was, as that commit of the main branch says. A copy has the board in that place, or nobody finds it. */
+export function placed(one) {
+  const wrong = (what) => { throw new Error(`${one.name} can't be checked again: ${what}`); };
+  const commit = (key) => { try { return git('-C', one.from, 'rev-parse', '--verify', '--quiet', `${one[key]}^{commit}`); } catch { return wrong(`there is no commit ${one[key]} in ${one.from}, which is its "${key}".`); } };
+  const [board, main] = ['board', 'main'].map(commit);
+  const file = `${FOLDER}/board.json`;
+  let said;
+  try { said = JSON.parse(git('-C', one.from, 'cat-file', 'blob', `${main}:${file}`)); } catch { wrong(`its "main" has no ${file} that can be read, and that says where the board is.`); }
+  // As in readBoard. The remote must stay a name: an address would lead out of the copy.
+  if (!REFS.includes(said?.ref) || typeof said.remote !== 'string' || !/^(?:\.|[A-Za-z0-9_][A-Za-z0-9._-]*)$/.test(said.remote)) wrong(`${file} in its "main" names a ref or remote that no board can use.`);
+  return { ...one, board, main, ref: said.ref, remote: said.remote };
+}
+
 /** A copy of the repository as it was right before that check. Its remote is a copy too, so nothing reaches the real one. */
 export function asItWas(one, folder) {
   const remote = path.join(folder, 'remote.git');
   git('clone', '--quiet', '--bare', '--no-hardlinks', one.from, remote);
   git('-C', remote, 'remote', 'remove', 'origin');
-  for (const [branch, commit] of [['agent-board', one.board], ['main', one.main]]) git('-C', remote, 'update-ref', `refs/heads/${branch}`, git('-C', remote, 'rev-parse', '--verify', `${commit}^{commit}`));
+  git('-C', remote, 'update-ref', 'refs/heads/main', one.main);
   git('-C', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main');
   const repo = path.join(folder, 'repo');
-  git('clone', '--quiet', remote, repo);
+  const alone = one.remote === '.'; // a board that was on one computer only, in the repository itself
+  git('clone', '--quiet', ...(alone ? [] : ['--origin', one.remote]), remote, repo);
+  git('-C', alone ? repo : remote, 'update-ref', one.ref, one.board);
   // Whoever asks is a person here, and not one of those who did the work.
   git('-C', repo, 'config', 'user.name', 'Replay');
   git('-C', repo, 'config', 'user.email', 'replay@example.test');
@@ -115,7 +131,7 @@ async function once(one, version, app, keep) {
 async function main() {
   const { values, positionals: [file] } = parseArgs({ allowPositionals: true, options: { tool: { type: 'string', multiple: true }, app: { type: 'string', multiple: true }, times: { type: 'string', default: '1' }, at: { type: 'string', default: '3' }, out: { type: 'string' }, yes: { type: 'boolean' } } });
   if (!file) throw new Error('Which cases? node evals/again.mjs <cases.json> --tool old=<folder> --tool new=<folder> --app claude');
-  const cases = readCases(readFileSync(file, 'utf8'), path.dirname(path.resolve(file)));
+  const cases = readCases(readFileSync(file, 'utf8'), path.dirname(path.resolve(file))).map(placed);
   const here = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const versions = (values.tool ?? [`this=${here}`]).map((one) => {
     const [, name, folder] = /^([\w.-]+)=(.+)$/.exec(one) ?? [];

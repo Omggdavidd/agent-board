@@ -28,7 +28,8 @@ It shows how many checks that will be, and starts nothing without `--yes`. Each 
 ]
 ```
 
-- `from` is a folder with the repository. `board` is the last commit on its `agent-board` branch before that check, and `main` is where the main branch was then.
+- `from` is a folder with the repository. `board` is the board's last commit before that check, and `main` is where the main branch was then.
+- The copy has the board where `.agent-board/board.json` in that `main` says it is: on the `agent-board` branch, or hidden on `refs/agent-board/log`. To find its commits: `git log` with that name. A plain clone leaves a hidden one out, so make `from` with `git clone --mirror`. When `main` has no such file, or one of the commits isn't there, nothing starts and it says which case that is.
 - `because` is for work that should be sent back: one of these words has to be in the reason. An agent that sends it back for something else didn't see the fault.
 
 Then decide:

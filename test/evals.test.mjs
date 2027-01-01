@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { judge, readCases, table } from '../evals/again.mjs';
+import { asItWas, judge, placed, readCases, table } from '../evals/again.mjs';
 import { STAND_IN, bare, exec, git, repo } from './helpers.mjs';
 
 const AGAIN = fileURLToPath(new URL('../evals/again.mjs', import.meta.url));
@@ -36,10 +36,53 @@ test('a version that sends everything back does not look good in the table', () 
   assert.match(text, /\| strict · claude \| 1 of 2 \| 1 \| 0 of 1 \| 0 \| 20 s \|/);
 });
 
-test('old work is checked again on a copy, by two versions, and the real repository stays as it was', { skip: STAND_IN }, async () => {
+test('a case whose board can\'t be put back is refused before anything starts', () => {
+  const { dir, clones: [alex] } = repo({ people: ['Alex'] });
+  const first = git(alex, 'rev-parse', 'HEAD');
+  const settings = (text) => {
+    mkdirSync(path.join(alex, '.agent-board'), { recursive: true });
+    writeFileSync(path.join(alex, '.agent-board/board.json'), text);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-qm', 'settings');
+    return { ...good, from: alex, board: first, main: git(alex, 'rev-parse', 'HEAD') };
+  };
+  const hidden = settings('{"ref":"refs/agent-board/log","remote":"upstream"}');
+  assert.deepEqual(placed({ ...hidden, main: 'main' }), { ...hidden, ref: 'refs/agent-board/log', remote: 'upstream' });
+  assert.throws(() => placed({ ...hidden, main: first }), /one can't be checked again: its "main" has no \.agent-board\/board\.json/);
+  assert.throws(() => placed({ ...hidden, board: 'abcdef0' }), /there is no commit abcdef0 in .*"board"/);
+  assert.throws(() => placed({ ...hidden, from: path.join(dir, 'gone') }), /there is no commit/);
+  assert.throws(() => placed(settings('{"ref":')), /no \.agent-board\/board\.json that can be read/);
+  // An address would lead to the real board, and this may only write to a copy.
+  for (const remote of ['https://example.test/r.git', '../remote.git', '--mirror', undefined]) assert.throws(() => placed(settings(JSON.stringify({ ref: 'refs/heads/agent-board', remote }))), /a ref or remote that no board can use/);
+  assert.throws(() => placed(settings('{"ref":"refs/heads/main","remote":"origin"}')), /a ref or remote/);
+  const cases = path.join(dir, 'cases.json');
+  writeFileSync(cases, JSON.stringify([hidden, { ...hidden, name: 'two', main: first }]));
+  const { status, stdout, stderr } = spawnSync(process.execPath, [AGAIN, cases, '--yes'], { encoding: 'utf8', env: bare });
+  assert.deepEqual([status, stdout], [1, '']);
+  assert.match(stderr, /^two can't be checked again/);
+});
+
+test('a board on one computer, or on a remote with another name, is found in the copy', async () => {
+  for (const remote of ['.', 'team']) {
+    const { dir, clones: [alex] } = repo({ people: ['Alex'] });
+    git(alex, 'remote', 'rename', 'origin', 'team');
+    assert.equal((await exec(alex, ['init', '--remote', remote])).code, 0);
+    git(alex, 'add', '-A');
+    git(alex, 'commit', '-qm', 'board');
+    await exec(alex, ['claim', 'web/then']);
+    const [board, main] = [git(alex, 'for-each-ref', '--format=%(objectname)', 'refs/agent-board').split('\n')[0], git(alex, 'rev-parse', 'HEAD')];
+    await exec(alex, ['claim', 'web/later']);
+    const copy = asItWas(placed({ ...good, from: alex, board, main }), mkdtempSync(path.join(dir, 'copy-')));
+    const { out } = await exec(copy, ['status']);
+    assert.match(out, /web\/then/);
+    assert.doesNotMatch(out, /web\/later/);
+  }
+});
+
+for (const [place, ref] of [['on a branch', 'refs/heads/agent-board'], ['that is hidden', 'refs/agent-board/log']]) test(`old work on a board ${place} is checked again on a copy, by two versions, and the real repository stays as it was`, { skip: STAND_IN }, async () => {
   const { dir, remote, clones: [alex] } = repo({ people: ['Alex'] });
   const board = async (...args) => { const out = await exec(alex, args, { env: { AGENT_BOARD_AS: 'Claude#1' } }); assert.equal(out.code, 0, out.err); return out.out; };
-  assert.equal((await exec(alex, ['init', '--branch'])).code, 0);
+  assert.equal((await exec(alex, ['init', ref.startsWith('refs/heads/') ? '--branch' : '--hidden'])).code, 0);
   git(alex, 'add', '-A');
   git(alex, 'commit', '-qm', 'board');
   git(alex, 'push', '-q', 'origin', 'HEAD:main');
@@ -67,7 +110,7 @@ execSync(tool + ' reject web/a "the file says broken" --result ' + result);
   const config = path.join(dir, 'config');
   writeFileSync(config, `${readFileSync(process.env.GIT_CONFIG_GLOBAL, 'utf8')}[agentboard "crew"]\n\teve = node '${agent}'\n`);
   const cases = path.join(dir, 'cases.json');
-  writeFileSync(cases, JSON.stringify([{ name: 'bad', from: remote, board: git(remote, 'rev-parse', 'agent-board'), main: git(remote, 'rev-parse', 'main'), task: 'web/a', right: 'reject', because: ['broken'] }]));
+  writeFileSync(cases, JSON.stringify([{ name: 'bad', from: remote, board: git(remote, 'rev-parse', ref), main: git(remote, 'rev-parse', 'main'), task: 'web/a', right: 'reject', because: ['broken'] }]));
   const tool = path.dirname(path.dirname(AGAIN));
   const out = path.join(dir, 'out');
   mkdirSync(out);
