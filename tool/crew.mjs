@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
 import { BoardError } from './git.mjs';
 import { place, TEAM } from './github.mjs';
+import { FINDS, MOST_FINDS, aboutFind, hunts, isFind, lookFor } from './hunt.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson } from './rules.mjs';
 import { bring } from './packages.mjs';
@@ -33,6 +34,8 @@ const HOLD = 8 * LOOK; // two minutes: how long a fix waits for the other check 
 const LINGER = 12 * LOOK; // three: how long a merge waits for a second check once the first one said yes
 const LONG = 40 * LOOK; // ten minutes: a build that takes longer, and much longer than the others here, goes to a quicker agent
 const LATER = 32 * LOOK; // eight: how long someone who stopped on a task leaves it to the others
+const HUNT_MINUTES = 10; // how long one that has nothing else to do looks for bugs at once
+const HUNT = 4 * HUNT_MINUTES * LOOK;
 const FOLLOW = 7 * 24 * 60 * MINUTE; // how long a finished task's pull request is looked at
 
 /** Commands Antigravity may run without asking: it has no mode that decides by itself. No wall, as node can do anything. */
@@ -255,7 +258,7 @@ ${why === 'goes on with' ? `1. Read it: ${tool} show ${task.id}
    When that is only because it needs the code of another task here, and ${main} doesn't have it: look at that first, before you write anything, and add --after <that task>. Then nobody starts this one before it's there. Commit what you have.
 
 Once the board has your answer, stop at once: no tidying up, and no summary, as nobody reads it. Don't take another task after this one, and don't wait for checks to finish on the pull request.
-${RULES}${hint}`;
+${why === 'starts' ? aboutFind(task.id, tool) : ''}${RULES}${hint}`;
 }
 
 /** Which run of a workflow a check belongs to. The same job can be there twice, for a push and for the pull request. */
@@ -445,6 +448,9 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   if (!(hours > 0 && hours <= 24)) throw new Refused('--hours takes a number up to 24.');
   let runs = Number(options.runs ?? 20);
   if (!(Number.isInteger(runs) && runs > 0 && runs <= 200)) throw new Refused('--runs takes a whole number up to 200.');
+  const finds = Number(options.finds ?? FINDS);
+  if (options.finds !== undefined && !options.hunt) throw new Refused('--finds goes with --hunt: how many bugs it takes in all.');
+  if (!(Number.isInteger(finds) && finds > 0 && finds <= MOST_FINDS)) throw new Refused(`--finds takes a whole number up to ${MOST_FINDS}.`);
   const only = options.tasks === undefined ? null : new Set(options.tasks.split(',').map((id) => id.trim()).filter(Boolean));
   const { preset } = options;
   if (preset !== undefined && !PRESETS.includes(preset)) throw new Refused(`--preset takes ${PRESETS.join(', ')}.`);
@@ -480,6 +486,7 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
    */
   const takenNow = () => new Set([...jobs.values()].filter((one) => {
     const task = board.tasks.get(one.id);
+    if (one.job === 'hunt') return false; // that is no task
     if (one.job === 'build' || task.state === 'to-check' || !task.sentBack) return true;
     return log.now() - task.sentBack.at < HOLD && !(toGo(one) > HOLD); // or it's too long to wait for
   }).map((one) => one.id));
@@ -490,8 +497,9 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   };
   const again = new Map([...(only ?? [])].map((id) => [id, board.tasks.get(id).tries]));
   const canBuild = (one, id) => one.job === 'build' && one.strikes < STRIKES && !one.passed.has(id) && buildsHere(board, id, one.me);
-  /** Who often stops halfway gets something big only when nobody else here can build it. */
+  /** Who often stops halfway gets something big only when nobody else here can build it. So does who found a bug: another one sees whether it is one. */
   const tooBig = (member, task) => {
+    if (isFind(task.id) && same(starters(board, task.id)[0], member.me)) return members.some((one) => one !== member && canBuild(one, task.id));
     const small = (one) => !one.own && !!one.known.small;
     return weight(task) >= 2 && small(member) && members.some((one) => one !== member && !small(one) && canBuild(one, task.id));
   };
@@ -583,14 +591,17 @@ export async function crew(ctx, options, { say, current, put, agreed }) {
   const wide = starts > first || enough(ahead(), members.filter((one) => one.job === 'build').length, paceOf(members)) > first;
   const goesOn = (one) => views(board, log.now()).some((task) => task.state === 'claimed' && same(task.holder, one.me));
   if (!wide && !options.stay) for (const one of members.filter((one) => one.spare && !goesOn(one))) members.splice(members.indexOf(one), 1);
+  const hunt = options.hunt ? hunts({ log, main, members, person, finds, from: board.events.at(-1)?.id ?? '' }) : null;
   // Building and checking take two for each task, and what is sent back takes two more. A second check adds its own.
-  if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length)));
+  if (options.runs === undefined) runs = Math.min(200, Math.max(runs, 4 * (toDo.length + toCheck.length + afterwards.length + (hunt ? finds : 0)) + (hunt ? members.length : 0)));
   const who = members.map((member) => `${member.name} ${member.job === 'build' ? 'builds' : 'checks'}${preset && !member.own ? ` (${member.model?.says ?? 'its own settings'})` : ''}`);
   say(`Your crew: ${[...new Set(who)].map((one) => `${one}${who.filter((other) => other === one).length > 1 ? `, in ${who.filter((other) => other === one).length} sessions` : ''}`).join(', ')}.
 Work: ${toDo.length} to build${toDo.length ? ` (${toDo.slice(0, 6).map((task) => task.id).join(', ')}${toDo.length > 6 ? ', …' : ''})` : ''}, ${toCheck.length} to check${afterwards.length ? `, ${afterwards.length} once the tasks they come after are on the main branch` : ''}.${only ? '' : options.team ? ' From everyone on the team.' : ` Only what ${JSON.stringify(person.person)} put on the board or made. For everyone's: --team`}${theirs.length ? `\nLeft out, because someone else sent it back: ${theirs.slice(0, 6).map((task) => task.id).join(', ')}. Read why, then name it with --tasks.` : ''}
 It runs until that's done, for at most ${hours} ${hours === 1 ? 'hour' : 'hours'} and ${runs} starts${options.runs === undefined ? ', not counting a second check of something big' : ''}, on your own subscriptions.
 Each works in a folder of its own, in ${folder}. ${watches ? 'Pull requests are watched, and go back to a builder when a check fails or a reviewer asks for changes.' : 'Pull requests are not watched: that needs GitHub and its gh command.'}
 They push branches and open pull requests. They are told never to merge.${merges ? `\nThis program merges, as ${merges.as}: what another agent here or someone else tested, with every check on GitHub passed and this repository's rules met. ${allowedBy(board)}` : ''}`);
+  const search = hunt?.plan(board, HUNT_MINUTES);
+  if (search) say(search.text);
   const out = options.build === undefined && options.check === undefined ? Object.keys(APPS).filter((app) => APPS[app].named && here(APPS[app].bin) && !members.some((one) => one.app === app)).map((app) => APPS[app].name) : [];
   if (out.length) say(`${out.join(' and ')} ${out.length === 1 ? 'is' : 'are'} left out, as too many runs stopped halfway in our tests. To use ${out.length === 1 ? 'it' : 'them'} all the same, name everyone with --build and --check.`);
   const guessed = toDo.length + afterwards.length ? guess(ahead(), members, `${preset ? ` --preset ${preset}` : ''}${options.team ? ' --team' : ''}${only ? ` --tasks ${[...only].join(',')}` : ''}`, starts > first) : null;
@@ -619,7 +630,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const pr = pullRequest(place(log), result);
     return pr?.state === 'OPEN' || lost(pr, result);
   });
-  if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay && !unmerged()) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
+  if (!toDo.length && !toCheck.length && !afterwards.length && !options.stay && !search?.some && !unmerged()) return say(`\nThere's nothing to do yet. Add a task first: ${TOOL} add <task> --title "…"  Or use --stay, to wait for work.`);
   if (!options.yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say('\nNothing was started. Agents: show this to the person you work for. Once they say yes, run it again with --yes.');
     if (!(await agreed('\nStart them? [y/N] '))) return say('Nothing was started.');
@@ -708,18 +719,18 @@ They push branches and open pull requests. They are told never to merge.${merges
     const own = path.join(folder, folderName(task.id));
     const last = job === 'check' ? result.commit : existsSync(own) ? null : task.result?.commit;
     const apart = !!last && steers(log, main, last);
-    const { dir: cwd, begun, fresh } = job === 'check' ? atCommit(log, path.join(folder, 'checks', `${member.app}${member.number}`), apart ? main : result.commit) : forTask(log, own, main, apart ? null : last, found.why === 'starts' || (found.why === 'fixes' && !!task.after?.length));
+    const { dir: cwd, begun, fresh } = job === 'hunt' ? atCommit(log, path.join(folder, 'hunts', `${member.app}${member.number}-${found.commit.slice(0, 10)}`), found.commit) : job === 'check' ? atCommit(log, path.join(folder, 'checks', `${member.app}${member.number}`), apart ? main : result.commit) : forTask(log, own, main, apart ? null : last, found.why === 'starts' || (found.why === 'fixes' && !!task.after?.length));
     const theirs = begun && last && !samePerson(task.result.who, person);
     const packed = !!fresh && await bring(log, log.root, cwd);
     if (stopping) return { answered: true }; // while that was copied
-    const prompt = orders(found, { packed, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
+    const prompt = job === 'hunt' ? lookFor(found, { main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, packed: packed ? PACKED : '', rules: RULES, minutes: HUNT_MINUTES, hint: member.own ? '' : member.known.hint }) : orders(found, { packed, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key)));
     for (const { key } of Object.values(APPS)) if (key && APPS[member.app]?.key !== key) delete env[key]; // nobody else's to use
     if (member.model) delete env.CLAUDE_CODE_EFFORT_LEVEL; // it would win from the preset
     const mark = randomUUID();
-    Object.assign(env, { AGENT_BOARD_AS: member.as, AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark });
+    Object.assign(env, { AGENT_BOARD_AS: member.as, AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, ...(job === 'hunt' ? hunt.env : {}) });
     const from = Date.now();
     const then = arrivals;
     copy.put();
@@ -766,11 +777,11 @@ They push branches and open pull requests. They are told never to merge.${merges
         setTimeout(() => stopOne(child), LOOK / 6).unref(); // its command may still be printing
       }, LOOK / 15);
       const shape = { cwd, env, detached: true, stdio: ['pipe', to, to] };
-      const late = setTimeout(() => stopOne(child), Math.min(RUN, Math.max(MINUTE, end - Date.now())));
+      const late = setTimeout(() => stopOne(child), Math.min(job === 'hunt' ? HUNT : RUN, Math.max(MINUTE, end - Date.now())));
       const over = (code) => { clearTimeout(late); clearInterval(early); running.delete(member); noted(); resolve(code); };
       const begin = (again) => {
         const said = again ? GO_ON : prompt;
-        child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt: said, common: clone, job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}`, runs: path.join(log.local, 'runs'), session, again }), shape);
+        child = member.own ? spawn(member.own, { ...shape, shell: true }) : spawn(member.known.bin, member.known.args({ prompt: said, common: clone, job: job === 'hunt' ? 'check' : job, to: { remote: log.remote, branch }, model: member.model?.flags, claim: `${tool} claim ${task.id}`, runs: path.join(log.local, 'runs'), session, again }), shape);
         child.once('error', () => over(null));
         child.once('close', (code) => gone(child).then(() => { // and what it left running, which could still write here
           if (again || !member.known?.resumes || stopping || jobs.get(member).moved || !REFUSAL.test(lastWords(file))) return over(code);
@@ -787,7 +798,10 @@ They push branches and open pull requests. They are told never to merge.${merges
       begin(false);
     });
     closeSync(to);
+    // Git only takes the folder away when nothing in it was changed or added.
+    if (job === 'hunt') log.git(['worktree', 'remove', cwd], { allow: true, late: true, ms: 120_000 });
     if (!look()) return { answered: false, offline: true };
+    if (job === 'hunt') return { answered: false, file, ended };
     now = board.tasks.get(task.id);
     const took = ago(Date.now() - from);
     /** Not for work that was handed back. */
@@ -918,6 +932,7 @@ They push branches and open pull requests. They are told never to merge.${merges
   /** How much longer one that is busy will be, by what it usually takes. */
   const wait = (one) => {
     const its = jobs.get(one);
+    if (its?.job === 'hunt') return 0; // it stops when it's needed
     return its ? toGo(its) : Math.max(0, (one.rests ?? 0) - Date.now());
   };
   /** What a member would take next, before it thinks of the others. */
@@ -1109,9 +1124,51 @@ They push branches and open pull requests. They are told never to merge.${merges
   };
   const elsewhere = (member, id) => members.some((one) => one !== member && canBuild(one, id) && !tooBig(one, board.tasks.get(id)));
 
+  const fetchedAt = { arrivals: null, time: 0 };
+  /** Somewhere to look for bugs, in the main branch as it is now, or null. */
+  const seeks = (member) => {
+    if (!hunt || Date.now() < (member.rests ?? 0)) return null;
+    if (fetchedAt.arrivals !== arrivals || Date.now() - fetchedAt.time > HUNT) {
+      renew(log, main);
+      Object.assign(fetchedAt, { arrivals, time: Date.now() });
+    }
+    return hunt.next(member, board);
+  };
+  /** For who has nothing else: not when what others are on, or take now, may be over and need this one before that is. */
+  const idles = (member) => {
+    if (!hunt || [...jobs.values()].some((one) => one.job !== 'hunt' && toGo(one) < HUNT)) return null;
+    return members.some((one) => one !== member && !jobs.has(one) && wait(one) === 0 && wants(one)) ? null : seeks(member);
+  };
+  /** Work goes before looking for bugs, so who is needed for some stops that. What a hunt of this crew found waits until the others are through. */
+  function recall() {
+    if (![...jobs.values()].some((one) => one.job === 'hunt')) return;
+    const taken = takenNow();
+    const late = hunt.found(board);
+    const free = members.filter((one) => one.strikes < STRIKES && Date.now() >= (one.rests ?? 0) && (!jobs.has(one) || jobs.get(one).job === 'hunt')).sort((a, b) => jobs.has(a) - jobs.has(b));
+    for (const member of free) {
+      const found = pick(board, member, log.now(), { ...scope, taken, leave: (one) => (one.why === 'starts' && late.includes(one.task.id)) || better(member, one) });
+      if (!found) continue;
+      taken.add(found.task.id);
+      const its = jobs.get(member);
+      if (!its?.child || its.moved || started >= runs) continue;
+      its.moved = true;
+      tell(`${member.name} stops looking for bugs, as ${found.task.id} waits for it.`);
+      stopOne(its.child);
+    }
+  }
+  /** What came of a look for bugs. */
+  function looked(member, its, done) {
+    const found = hunt.found(board, member).filter((id) => !its.had.includes(id));
+    const whole = !its.moved && !stopping && !!done.file;
+    hunt.ends(member, found.length, whole, its.moved);
+    for (const id of found) only?.add(id);
+    if (found.length) tell(`${member.name} found ${found.join(', ')} (${ago(Date.now() - its.from)})`);
+    else if (whole) tell(`${member.name} found no bug that a command shows (${ago(Date.now() - its.from)}), and doesn't look again.${done.ended ? ` It stopped with exit code ${done.ended}. Its last words: ${lastWords(done.file)}` : ''}`);
+  }
+
   async function live(member) {
     while (!stopping && member.strikes < STRIKES) {
-      const found = started < runs && online && Date.now() >= (member.rests ?? 0) ? take(member) : null;
+      const found = started < runs && online && Date.now() >= (member.rests ?? 0) ? take(member) ?? idles(member) : null;
       if (!found) {
         await pause(LOOK);
         continue;
@@ -1122,6 +1179,10 @@ They push branches and open pull requests. They are told never to merge.${merges
       jobs.set(member, its);
       started += 1;
       if (options.runs === undefined && job === 'check' && first) runs += 1;
+      if (job === 'hunt') {
+        its.had = hunt.found(board, member);
+        hunt.begins(member, found);
+      }
       let done;
       try {
         // On the board both have begun before either answers, so what the later one finds counts too.
@@ -1137,7 +1198,8 @@ They push branches and open pull requests. They are told never to merge.${merges
         tell(`${member.name} can't start on ${task.id}: ${error.message}`);
         done = { answered: true };
       }
-      if (done.answered) member.strikes = 0;
+      if (job === 'hunt') looked(member, its, done);
+      else if (done.answered) member.strikes = 0;
       else if (!stopping && !done.offline) {
         let refused = false;
         if (!its.moved) {
@@ -1206,6 +1268,7 @@ They push branches and open pull requests. They are told never to merge.${merges
       else if (look()) {
         try {
           keep();
+          recall();
           overtake();
           watch();
           failed = 0;
@@ -1226,7 +1289,7 @@ They push branches and open pull requests. They are told never to merge.${merges
           tell(gaveUp(task));
         }
         const busy = jobs.size > 0;
-        const more = started < runs && members.some((member) => wants(member) || (member.strikes < STRIKES && chance(member)) || member.later?.size && [...member.later].some(([id, until]) => until > Date.now() && board.tasks.get(id).state === 'open'));
+        const more = started < runs && members.some((member) => wants(member) || (member.strikes < STRIKES && chance(member)) || seeks(member) || member.later?.size && [...member.later].some(([id, until]) => until > Date.now() && board.tasks.get(id).state === 'open'));
         idle = busy || more ? 0 : idle + 1;
         if (!idle || checking) since.clear(); // what this crew does now can free it anew
         if (idle > 1 && started >= runs && !checking) stop(`${runs} starts are used up`);
@@ -1260,6 +1323,7 @@ They push branches and open pull requests. They are told never to merge.${merges
   const all = views(board, log.now()).filter((task) => finished.has(task.id) || isHeld(task));
   say(`\nStopped: ${stopping}.`);
   for (const task of all) say(`  ${task.id}: ${task.state === 'done' ? `done, and checked by ${JSON.stringify(label(task.check?.who ?? task.result.who))}` : task.state === 'to-check' ? 'done, but nobody checked it' : task.state === 'claimed' ? 'not finished. Start the crew again to go on with it' : 'sent back, and not fixed yet'}`);
+  for (const id of hunt?.found(board) ?? []) if (!all.some((task) => task.id === id)) say(`  ${id}: found, and ${board.tasks.get(id).state === 'done' ? 'done' : 'nobody fixed it yet. Start the crew again for that'}`);
   const open = new Set(views(board, log.now()).filter((task) => task.state !== 'done').map((task) => folderName(task.id)));
   const { spare, kept } = folders(log, folder, main, open);
   if (kept.length) say(`Folders with work that git doesn't find on the main branch, which is also so after a squash merge:\n${kept.map((dir) => `  ${dir}`).join('\n')}`);
@@ -1318,7 +1382,7 @@ function guess(tasks, members, more, waits) {
   return out.join(' ');
 }
 
-function mainOf(log) {
+export function mainOf(log) {
   for (const ref of [`refs/remotes/${log.remote}/HEAD`, `refs/remotes/${log.remote}/main`, `refs/remotes/${log.remote}/master`, 'refs/heads/main', 'refs/heads/master']) {
     if (!log.git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { allow: true }).ok) continue;
     return log.git(['symbolic-ref', '--quiet', ref], { allow: true }).out.trim() || ref;
@@ -1501,7 +1565,7 @@ function addFolder(log, dir, at) {
 }
 
 /** Gets the main branch as it is now. */
-const renew = (log, main) => {
+export const renew = (log, main) => {
   if (main.startsWith('refs/remotes/')) log.git(['fetch', '--quiet', log.remote, main.split('/').slice(3).join('/')], { allow: true, ms: 120_000 });
 };
 

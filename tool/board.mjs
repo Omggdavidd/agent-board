@@ -13,7 +13,8 @@ import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
-import { crew } from './crew.mjs';
+import { crew, mainOf, renew } from './crew.mjs';
+import { mayRun, withRun } from './hunt.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
@@ -97,6 +98,8 @@ Running several agents
                                     only another app checks. Without one, each app goes by your own settings in it
        --tasks web/a,web/b          only these. Otherwise what you added or made; --team takes everyone's
        --hours 3 --runs 20          when to stop at the latest, or four starts for each task if that's more; --stay waits for more work until then
+       --hunt [--finds 5]           whoever has nothing left to do looks for bugs: once at each state of the main branch, and
+                                    --finds in all, 20 at most. Each needs a command that fails, and is fixed by another one
        --merge                      merges a pull request itself, once another agent's own test and every check on GitHub
                                     passed. Without it a person does. A person has to allow it first: settings merge=crew
        --merged web/base            its code is on the main branch, for when git can't tell and other tasks wait for it
@@ -120,6 +123,9 @@ Adding
   add <task> [--title "…"]          for someone to pick up
        --done-when "…"              what someone else can check. --about "…" is what else its builder has to know
        --after web/base,api/orders  nobody is offered it until those are done
+  add hunt/<name> --title "…" --about "…" --done-when "…" --shown "<command>"
+                                    for a bug you found. The command has to fail because of it: it runs in a clean copy of
+                                    the main branch, and is kept with the end of what it said. If it passes, nothing is written
   say <task> "…"                    a message on a task, whoever has it
   finding <name> "what it is" [--state checked|dead] [--task <task>] [--kind decision]
                                     --from <names> says what it rests on, --leads-to <names> what rests on it. Either one
@@ -176,7 +182,7 @@ const COMMANDS = {
   reject: { args: ['task', 'why'], options: { result: text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
   plan: { args: ['file?'], options: { yes: flag, issues: text, apart: flag }, run: planWork },
-  add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
+  add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text, shown: text }, run: add },
   research: { args: ['about?'], options: { minutes: text, who: text, notes: text, out: text, yes: flag }, run: startResearch },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
@@ -185,7 +191,7 @@ const COMMANDS = {
   checked: { args: ['commit?'], run: checked },
   status: { args: [], options: { json: flag, mine: flag, area: text }, run: showStatus },
   next: { args: [], run: showNext },
-  crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
+  crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, hunt: flag, finds: text, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
   unread: { args: [], run: unread },
@@ -672,13 +678,15 @@ function checked(ctx, { commit: name = 'HEAD' }) {
   throw new Refused(`${commit.slice(0, 10)} was not checked: ${why}.`);
 }
 
-function add(ctx, { task: id }, options) {
-  const { before, board } = put(ctx, {
+async function add(ctx, { task: id }, options) {
+  const { entry, still, said } = await withRun(ctx, {
     type: 'add', task: task(id), title: options.title,
     ...(options.about ? { text: options.about } : {}),
     ...(options['done-when'] ? { doneWhen: options['done-when'] } : {}),
     ...(options.after === undefined ? {} : { after: named(options.after, 'after') }),
-  });
+  }, options.shown, { fits, current, main: () => { const ref = mainOf(ctx.log); renew(ctx.log, ref); return ref; }, secrets: readConfig(ctx.log)?.secrets });
+  const { before, board } = put(ctx, entry, still);
+  if (said) say(said);
   const { waits } = views(board, ctx.log.now()).find((t) => t.id === id);
   say(`${id} is on the board for ${takers(board, id)} to take${waits.length ? `, once ${waits.join(', ')} ${waits.length === 1 ? 'is' : 'are'} done` : ''}.`);
   const near = alike(before, id, options.title);
@@ -1305,6 +1313,7 @@ async function main([name, ...argv]) {
   if (name === 'hook') return runHook(argv);
   if (!Object.hasOwn(COMMANDS, name)) throw new Refused(`There is no "${clean(name, 40)}" command. See: ${TOOL} help`);
   const { args, options } = readArgs(name, argv);
+  mayRun(name);
   if (name === 'start') return start(options);
   if (name === 'init') return init(options);
   if (name === 'uninstall') return uninstall(options);
