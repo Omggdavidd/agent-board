@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { mayUse } from './crew.mjs';
 import { LIMITS, clean, issuesOf } from './rules.mjs';
 import { MARKS } from './who.mjs';
 
@@ -58,11 +59,11 @@ export const SORTERS = [
 ];
 
 /** Asks the first app here whose answer `read` can use: { found, by }, or null. */
-export function askOne(question, read, { run = spawnSync, ms = 90_000 } = {}) {
+export function askOne(question, read, { run = spawnSync, ms = 90_000, may = null } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !MARKS.includes(name) && !/^(?:GIT_|DEEPSEEK_|CLAUDE_CODE_EFFORT_LEVEL$)/.test(name)));
   const cwd = mkdtempSync(path.join(tmpdir(), 'agent-board-'));
   try {
-    for (const { name, bin, args } of SORTERS) {
+    for (const { name, bin, args } of SORTERS.filter(({ bin }) => !may || may.includes(bin))) {
       const { status, stdout } = run(bin, args, { cwd, env, input: question, encoding: 'utf8', timeout: ms, maxBuffer: 1 << 24, windowsHide: true });
       const found = status === 0 && read(stdout);
       if (found) return { found, by: name };
@@ -87,7 +88,7 @@ export function sorted(log, issues, { yes = false, run = spawnSync } = {}) {
     const groups = before.groups?.map((group) => group.map((part) => part.filter((number) => wanted.has(number))).filter((part) => part.length)).filter((group) => group.length);
     return { groups, by: before.by, shown: true };
   }
-  const answer = askOne(question(issues, places(log)), (said) => groupsIn(said, issues.map(({ number }) => number)), { run });
+  const answer = askOne(question(issues, places(log)), (said) => groupsIn(said, issues.map(({ number }) => number)), { run, may: mayUse(log) });
   const found = answer && { groups: answer.found.map(inParts), by: answer.by };
   log.remember('groups', { marks: Object.fromEntries(issues.map((one) => [one.number, mark(one)])), ...found });
   return { ...found, shown: false };

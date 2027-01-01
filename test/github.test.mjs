@@ -5,7 +5,7 @@ import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
-import { doubts, issueTasks, online, place, pushers, withLogins } from '../tool/github.mjs';
+import { doubts, issueTasks, isPublic, online, place, pushers, withLogins } from '../tool/github.mjs';
 import { weight } from '../tool/forecast.mjs';
 import { groupsIn, inGroups, inParts, sorted } from '../tool/group.mjs';
 import { plain, render } from '../tool/online.mjs';
@@ -514,4 +514,25 @@ describe('GitHub issues as tasks', () => {
     assert.match(changed.err, /Nothing was written\. Nobody saw these words/);
     assert.match((await plan('--yes')).out, /All 1 are on the board/);
   });
+});
+
+it('says that everyone can read the board of a public repository, before it is started', { skip: STAND_IN }, async () => {
+  const { dir, clones: [alex] } = await repo();
+  const bin = path.join(dir, 'gh-bin');
+  mkdirSync(bin);
+  const says = (word) => writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\n[ "$1 $2" = "repo view" ] && { ${word ? `echo ${word}` : 'exit 1'}; exit 0; }\nexit 1\n`, { mode: 0o755 });
+  const address = git(alex, 'remote', 'get-url', 'origin');
+  git(alex, 'remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
+  git(alex, 'config', `url.${address}.insteadOf`, 'https://github.com/acme/app.git');
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  const before = process.env.PATH;
+  process.env.PATH = env.PATH;
+  try {
+    const log = openLog({ cwd: alex, ref: 'refs/heads/agent-board', remote: 'origin' });
+    for (const [word, is] of [['PUBLIC', true], ['PRIVATE', false], ['INTERNAL', false], ['', null]]) { says(word); assert.equal(isPublic(log), is, word); }
+  } finally { process.env.PATH = before; }
+  says('PRIVATE');
+  assert.doesNotMatch((await exec(alex, ['start'], { env })).out, /everyone on the internet/);
+  says('PUBLIC');
+  assert.match((await exec(alex, ['start'], { env })).out, /everyone on the internet can read its board[^]*Nothing was changed/);
 });

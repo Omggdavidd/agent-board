@@ -115,6 +115,13 @@ export function pushers(log, tip, { ms = 5_000, again = false } = {}) {
   log.remember('pushers', { source, at: Date.now(), tried: tip, tip: !why && logins.has(tip) ? tip : null, top, unread, why, logins: Object.fromEntries(logins) });
   return { logins, why };
 }
+/** Whether everyone on the internet can read this repository. Null when that can't be told, such as without gh. */
+export function isPublic(log, ms = 5_000) {
+  const at = place(log);
+  const seen = at && spawnSync('gh', ['repo', 'view', at.path, '--json', 'visibility', '--jq', '.visibility'], { encoding: 'utf8', timeout: ms, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' } });
+  return seen?.status === 0 ? seen.stdout.trim() === 'PUBLIC' : null;
+}
+
 const push = (row) => String(row?.id ?? `${row?.before} ${row?.after}`);
 
 function ask(address, ms) {

@@ -2,6 +2,7 @@
 // reads why work was sent back, over the whole board, has an app sort that by cause, and for each cause that came back
 // proposes one check. A person says which of them become tasks.
 import { createHash } from 'node:crypto';
+import { mayUse } from './crew.mjs';
 import { askOne } from './group.mjs';
 import { LIMITS, Refused, clean, isTaskId } from './rules.mjs';
 import { few, quote } from './text.mjs';
@@ -152,7 +153,7 @@ export async function mistakes(ctx, { yes = false }, { say, current, fits, agree
       say(`Work was sent back ${times(all.length)}, in ${count} tasks.${sent.length < all.length ? ` This looks at the newest ${MOST}.` : ''} Looking for what repeats …\n`);
       const before = [...guards(board, all), ...kept.answered, ...open];
       const files = clean(log.git(['ls-tree', '--name-only', '--full-tree', 'HEAD'], { allow: true }).out, 3000, true);
-      const answer = askOne(question(sent, before.slice(-60), inside(files, 3000)), (words) => causesIn(words, sent), { run, ms: 180_000 });
+      const answer = askOne(question(sent, before.slice(-60), inside(files, 3000)), (words) => causesIn(words, sent), { run, ms: 180_000, may: mayUse(log) });
       if (!answer) throw new Refused(`Nobody here could sort them by cause, so nothing is proposed. That takes the claude or codex command, signed in${process.platform === 'win32' ? ', and on Windows as an .exe: one that npm put there is a script, which can\'t be started like this' : ''}. Try again once one of them works.`);
       const fresh = answer.found.filter((one) => !before.some((other) => isSame(one, other))).map((one) => ({ ...one, by: answer.by })).filter((one) => {
         if (ctx.me.unknown) return true; // who can't write is told so when they try to

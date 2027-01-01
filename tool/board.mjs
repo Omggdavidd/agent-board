@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
-import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
+import { doubts, issueTasks, isPublic, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { codeBefore, crew, mainOf, renew } from './crew.mjs';
 import { fast } from './fast.mjs';
 import { mayRun, withRun, writesAs } from './hunt.mjs';
@@ -30,7 +30,7 @@ import { mistakes, wrong } from './mistakes.mjs';
 import { hasRoom, howTo, readPlan, rounds, withGoal } from './plan.mjs';
 import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
-import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
+import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, onlyOf, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
 import { compare } from './compare.mjs';
 import { asked, look as lookAt, told } from './flags.mjs';
@@ -183,6 +183,8 @@ Setting up
        --tokens ask                 counts tokens only for people who turned that on; --tokens count goes back
        --merge person               no crew merges here, whatever the settings say: that takes a commit to change.
                                     --merge choose goes back
+       --only claude,codex          the board starts no other agent app on this project, whoever asks: that takes a
+                                    commit to change. --only all goes back
        --secrets acme_              refuses text with your own tokens in it: anything that starts like this and is long.
                                     Adds to the ones it knows; --secrets none forgets them
        --remote upstream            which remote the team shares; also moves an existing board there
@@ -248,8 +250,8 @@ const COMMANDS = {
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
   join: { args: [], options: { name: text }, run: join },
-  start: { args: [], options: { yes: flag, apps: text, rules: text, merge: text, tokens: text, secrets: text, remote: text }, run: start },
-  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, rules: text, merge: text, tokens: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
+  start: { args: [], options: { yes: flag, apps: text, only: text, rules: text, merge: text, tokens: text, secrets: text, remote: text }, run: start },
+  init: { args: [], options: { 'dry-run': flag, branch: flag, hidden: flag, apps: text, only: text, rules: text, merge: text, tokens: text, secrets: text, remote: text, restore: flag, fresh: flag }, run: init },
   uninstall: { args: [], options: { yes: flag }, run: uninstall },
   doctor: { args: [], run: runDoctor },
   demo: { args: [], options: { page: flag }, run: demo },
@@ -318,6 +320,7 @@ function open({ cwd = process.cwd(), timeout, deadline } = {}) {
   const log = openLog({ ...at, ref: config.ref, remote: config.remote, timeout, deadline });
   log.asksFirst = config.tokens === 'ask';
   log.personMerges = config.merge === 'person';
+  log.only = config.only;
   return log;
 }
 
@@ -1124,13 +1127,15 @@ function prepare(options, command = 'init') {
   const tokenRule = options.tokens ?? existing?.tokens;
   if (options.merge !== undefined && !['person', 'choose'].includes(options.merge)) throw new Refused('--merge takes person or choose.');
   const mergeRule = options.merge ?? existing?.merge;
+  const only = options.only === undefined ? existing?.only : options.only === 'all' ? undefined : [...new Set(options.only.toLowerCase().split(/[\s,]+/).filter(Boolean))];
+  if (options.only !== undefined && only && (!only.length || onlyOf(only) !== only)) throw new Refused('--only takes names of agent apps, such as claude,codex, or all.');
   const secrets = options.secrets === undefined ? existing?.secrets : options.secrets === 'none' ? [] : [...new Set([...(existing?.secrets ?? []), ...options.secrets.split(/[\s,]+/).filter(Boolean)])];
   if (secrets?.some((prefix) => !isPrefix(prefix))) throw new Refused('--secrets takes how your own tokens start, such as acme_ or acme-live-, separated by commas.');
   // GitHub shows a branch to the whole team and keeps a record of who pushed to it. It does neither for other refs.
   const start = remote !== '.' && place(openLog({ ref: REFS[1], remote })) ? REFS[1] : REFS[0];
   const ref = options.branch ? REFS[1] : options.hidden ? REFS[0] : (existing?.ref ?? start);
   const moving = !!existing && (existing.ref !== ref || existing.remote !== remote);
-  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(tokenRule === 'ask' ? { tokens: tokenRule } : {}), ...(mergeRule === 'person' ? { merge: mergeRule } : {}), ...(secrets?.length ? { secrets } : {}) };
+  const config = { ref, remote: options.remote || !existing ? remote : existing.shared, id: existing?.id ?? randomBytes(6).toString('hex'), ...(apps && apps.length < APPS.length ? { apps } : {}), ...(rules === 'short' ? { rules } : {}), ...(tokenRule === 'ask' ? { tokens: tokenRule } : {}), ...(mergeRule === 'person' ? { merge: mergeRule } : {}), ...(only ? { only } : {}), ...(secrets?.length ? { secrets } : {}) };
   const changes = plan(probe.root, config);
   const log = openLog({ ref, remote });
   const me = whoami(log, options);
@@ -1191,6 +1196,7 @@ function init(options) {
   if (list) say(`Wrote${list}`);
   say(`\nThe board is at ${ref} on ${remote === '.' ? 'this computer only, because the repository has no remote' : remote}.${moving && !same ? ' Commit and push this now: until teammates pull it, the board is closed for them.' : ''}`);
   const address = online(log);
+  if (isPublic(log)) say(OPEN_TO_ALL);
   if (tip && !existing) say('It was already there, so a teammate may be about to push these same files. If so, pull theirs and leave these out.');
   if (address) say(`Your team can open it at ${address}`);
   const next = [
@@ -1204,6 +1210,8 @@ function init(options) {
   ];
   say(`\nNext:\n${next.map((step, i) => `  ${i + 1}. ${step}`).join('\n')}`);
 }
+
+const OPEN_TO_ALL = 'This repository is public, so everyone on the internet can read its board too: who works on what, what failed, and what agents wrote.';
 
 /** From nothing to a board the whole team has: looks first, asks once, then does all that `init` leaves to the person. */
 const several = (files) => (files.length > 4 ? `${files.slice(0, 3).join(', ')} and ${files.length - 3} more` : files.join(' and '));
@@ -1236,6 +1244,7 @@ async function start(options) {
     const entries = old && !same ? from.order(old).length : 0;
     const board = entries ? `move the board from ${from.remote === '.' ? 'this computer' : `${from.remote} (${from.ref})`} to ${to} on ${at}, with ${entries === 1 ? 'the 1 entry' : `all ${entries} entries`} it has, and take it away from the old place` : tip ? null : `start the board at ${to}`;
     say(proposal({ root, at, ...git }, { changes, earlier, board }));
+    if (isPublic(log)) say(`\n${OPEN_TO_ALL}`);
     if (!options.yes) {
       // An agent can answer a question on a terminal too, and this one is for the person.
       const person = process.stdin.isTTY && process.stdout.isTTY && !found.me.agent && !found.me.unknown;

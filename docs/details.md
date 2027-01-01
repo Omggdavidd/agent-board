@@ -289,6 +289,10 @@ For anything else it says once why the pull request waits for you. When GitHub r
 
 **Never here.** `init --merge person` writes that into `.agent-board/board.json`. Once it's on your main branch, no crew merges and nobody can turn it on from the board: changing it takes a commit. `init --merge choose` goes back.
 
+**Work for a client?** Each app sends the code it works on to the company behind it. `init --only claude,codex` writes into `.agent-board/board.json` which apps may see this project. Then the board starts no other one here: not in a crew, not to sort issues, not for research, also when someone names it. Once it's on your main branch, changing it in a folder of one's own has no effect. `init --only all` goes back. It can't keep a person from opening another app in the folder.
+
+When you add the board to a public repository, it says so first, as everyone can read such a board.
+
 What the board says about who allowed or checked what isn't proven: an agent that a crew started can't turn merging on, but one that hides that it is an agent can. That's why a crew that merges says first who allowed it. So this guards against mistakes and not against an agent that sets out to cheat. If a merge deploys something people use, keep a required approval on GitHub.
 
 **When one stops halfway,** out of credits for example, its last words are shown and its task goes to another builder at once, who goes on in the same folder. It gets something else after a short rest, and the second time in a row it's out. When there is no other builder, it's started on the same task once more. A dropped connection doesn't count. When the company behind an app refuses to go on, that app isn't started on the same work again while someone else can do it, and everything else goes first. Only then it gets one more try. Who handed a task back gets it again too, twice at most, once other work has been merged and there is nothing else for them to do. A build that takes more than ten minutes and two and a half times as long as the others here goes to another one too, once, when that one has nothing else to do. A big task gets half as long again.

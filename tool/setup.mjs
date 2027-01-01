@@ -458,6 +458,9 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
   return lines;
 }
 
+/** The apps a project allows, by name. Anything that can't be read as that allows none: better too few than one too many. */
+export const onlyOf = (value) => (Array.isArray(value) && value.every((app) => typeof app === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(app)) ? value : []);
+
 /** Where a board is kept, from the file that says so. */
 export function readBoard(from, log) {
   let value;
@@ -474,5 +477,5 @@ export function readBoard(from, log) {
   if (!REFS.includes(value?.ref) || typeof value.remote !== 'string' || !okRemote(value.remote)) throw new BoardError(`${from} names a ref or remote this board can't use.`);
   const mine = log.config('agentboard.remote');
   if (mine && !okRemote(mine)) throw new BoardError("The git setting agentboard.remote names a remote this board can't use.");
-  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, tokens: value.tokens === 'ask' ? 'ask' : undefined, merge: value.merge === 'person' ? 'person' : undefined, secrets: Array.isArray(value.secrets) ? value.secrets.filter(isPrefix) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
+  return { ref: value.ref, remote: mine ?? value.remote, shared: value.remote, apps: Array.isArray(value.apps) ? value.apps.filter((app) => APPS.includes(app)) : undefined, rules: value.rules === 'short' ? 'short' : undefined, tokens: value.tokens === 'ask' ? 'ask' : undefined, merge: value.merge === 'person' ? 'person' : undefined, only: value.only === undefined ? undefined : onlyOf(value.only), secrets: Array.isArray(value.secrets) ? value.secrets.filter(isPrefix) : undefined, id: /^[0-9a-f]{12}$/.test(value.id) ? value.id : null };
 }

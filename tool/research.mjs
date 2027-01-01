@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { here } from './crew.mjs';
+import { here, mayUse, notHere } from './crew.mjs';
 import { publicUrl } from './guard.mjs';
 import { chosen } from './models.mjs';
 import { LIMITS, Refused, clean } from './rules.mjs';
@@ -365,10 +365,12 @@ export async function research(ctx, { about: said }, options, { say, current, pu
   if (text.length < 12) throw new Refused('Say a bit more about the work, so they know what to look for.');
   const title = plain(isFile ? (/^#\s+(.+)$/m.exec(whole)?.[1] ?? path.basename(said)) : said.split('\n')[0], 100);
 
-  const found = readers();
+  const may = mayUse(ctx.log);
+  const found = readers().filter((app) => !may || may.includes(app));
   const wanted = options.who === undefined ? found : [...new Set(options.who.split(',').map((one) => one.trim().toLowerCase()).filter(Boolean))];
   for (const app of wanted) {
     if (!Object.hasOwn(READERS, app)) throw new Refused(`${clean(app, 40)} can't be held to reading the web only. These can: ${Object.keys(READERS).join(', ')}.`);
+    if (may && !may.includes(app)) throw new Refused(notHere(app, may));
     if (!here(READERS[app].bin)) throw new Refused(`${READERS[app].name} isn't on this computer.`);
   }
   if (!wanted.length) throw new Refused(`This needs one of these apps on this computer: ${Object.keys(READERS).filter((app) => !READERS[app].note).join(', ')}.${here('grok') ? ' Or Grok, if you name it: --who grok' : ''}`);

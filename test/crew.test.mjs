@@ -1130,6 +1130,31 @@ it('a repository that says a person merges is merged by no crew, whatever the bo
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).merge, undefined);
 });
 
+it('only the apps that a project allows are started, also when just the main branch says so', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', cleo: 'works' });
+  const look = async (...args) => exec(clone, ['crew', ...args, '--tasks', 'web/one', '--dry-run'], { env });
+  assert.match((await exec(clone, ['init', '--only', 'ann,../x'], { env })).err, /--only takes names of agent apps/);
+  assert.equal((await exec(clone, ['init', '--only', 'ann'], { env })).code, 0);
+  assert.match((await look('--build', 'ann')).out, /Ann builds/);
+  for (const more of [[], ['--fast']]) assert.match((await look('--build', 'ann', '--check', 'cleo', ...more)).err, /cleo isn't allowed on this project\. Only ann may see it/);
+  git(clone, 'add', '.');
+  git(clone, 'commit', '-qm', 'only Ann');
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const file = path.join(clone, '.agent-board/board.json');
+  const { only: _, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+  for (const other of [rest, { ...rest, only: ['ann', 'cleo'] }]) { // an agent can change the file in a checkout
+    writeFileSync(file, JSON.stringify(other));
+    assert.match((await look('--build', 'ann', '--check', 'cleo')).err, /cleo isn't allowed/);
+  }
+  writeFileSync(file, JSON.stringify({ ...rest, only: 'ann' }));
+  assert.match((await look('--build', 'ann')).err, /No app may see it/, 'what cannot be read allows nobody');
+  git(clone, 'checkout', '--', '.');
+  await exec(clone, ['init', '--rules', 'full'], { env }); // another update keeps it
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).only, ['ann']);
+  await exec(clone, ['init', '--only', 'all'], { env });
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).only, undefined);
+});
+
 it('a crew does not merge when main holds a board file that cannot be read', { skip }, async () => {
   const { clone, env } = await onGitHub({ ann: 'works', cleo: 'works' });
   await exec(clone, ['settings', 'merge=crew'], { env });

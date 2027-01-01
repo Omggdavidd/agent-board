@@ -15,6 +15,7 @@ import { repeats, sentBack } from './mistakes.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson, shows } from './rules.mjs';
 import { bring } from './packages.mjs';
+import { onlyOf } from './setup.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
 
@@ -100,10 +101,12 @@ export function crewOf({ build, check }, log, has = here, cores = availableParal
   const names = (list) => list.split(',').map((one) => one.trim().toLowerCase()).filter(Boolean);
   let jobs;
   let spares = 0;
+  const may = mayUse(log);
   if (build === undefined && check === undefined) {
-    const there = Object.keys(APPS).filter((app) => log.config(`agentboard.crew.${app}`) || (!APPS[app].key && has(APPS[app].bin))); // one that costs per use is named
+    const there = Object.keys(APPS).filter((app) => !may || may.includes(app)).filter((app) => log.config(`agentboard.crew.${app}`) || (!APPS[app].key && has(APPS[app].bin))); // one that costs per use is named
     const chosen = there.filter((app) => !APPS[app].named || log.config(`agentboard.crew.${app}`));
     const found = chosen.length > 1 ? chosen : there; // two are needed, so that another one checks
+    if (!found.length && may) throw new Refused(`This project only allows ${may.join(' and ') || 'no app at all'}, as .agent-board/board.json says, and that isn't on this computer.`);
     if (!found.length) throw new Refused(`None of these agent apps is on this computer: ${Object.keys(APPS).join(', ')}. For another one, see: crew in the help.`);
     // With one app, a second session of it checks: never the one that did the work.
     const checker = found.includes('antigravity') && found.length > 1 ? 'antigravity' : found.at(-1);
@@ -116,6 +119,7 @@ export function crewOf({ build, check }, log, has = here, cores = availableParal
   const count = {};
   return jobs.map(([said, job], at) => {
     const app = ALSO[said] ?? said;
+    if (may && !may.includes(app)) throw new Refused(notHere(app, may));
     const own = /^[a-z][a-z0-9-]*$/.test(app) ? log.config(`agentboard.crew.${app}`) : null;
     const known = Object.hasOwn(APPS, app) ? APPS[app] : null;
     if (!own && !known) throw new Refused(`I don't know how to start ${JSON.stringify(clean(said, 40))}. Say how, for this computer only: git config agentboard.crew.${/^[a-z][a-z0-9-]*$/.test(app) ? app : '<name>'} "<command that reads its task from standard input>"`);
@@ -1421,6 +1425,25 @@ export function personMerges(log, main) {
     return `${file} on the main branch can't be read, and it may say that a person merges. So no crew does.`;
   }
 }
+
+/**
+ * Which agent apps this project may be shown to, as a list, or null for any. Both this folder and the main branch may say so,
+ * and then only what both allow: an agent can change the file in its own folder, but not on main without a merge.
+ */
+export function mayUse(log) {
+  const lists = log.only ? [log.only] : [];
+  let main = null;
+  try { main = mainOf(log); } catch { /* no main branch yet, so nothing there */ }
+  const file = '.agent-board/board.json';
+  if (main && log.git(['ls-tree', '--full-tree', '--name-only', main, file], { allow: true }).out.trim()) {
+    try {
+      const { only } = JSON.parse(log.git(['cat-file', 'blob', `${main}:${file}`]).out);
+      if (only !== undefined) lists.push(onlyOf(only));
+    } catch { lists.push([]); } // it may hold a limit, and nobody can tell which
+  }
+  return lists.length ? lists.reduce((all, one) => all.filter((app) => one.includes(app))) : null;
+}
+export const notHere = (app, may) => `${clean(app, 40)} isn't allowed on this project. ${may.length ? `Only ${may.join(' and ')} may see it` : 'No app may see it'}, as .agent-board/board.json says. A person can change that with a commit: ${TOOL} init --only ${[...may, 'another'].join(',')}`;
 
 /** Who let crews merge, so the one who starts this can see whether that was a person they know of. */
 function allowedBy(board) {
