@@ -20,6 +20,8 @@ import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
+import * as app from './screens.mjs';
+import { sweepPictures } from './pictures.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
 import { goals, onMain, readIt } from './goals.mjs';
 import { mistakes } from './mistakes.mjs';
@@ -96,6 +98,17 @@ Looking
        --in ~/Documents             the same, for the projects in this folder
   online                            the address of the page your whole team can open
   accounts                          which GitHub account pushed the entries under each name
+
+Looking at the app
+  screens                           how to write screens.json: how this project's app starts, and which screens it has.
+                                    When it's there, opens each of them and says what doesn't work
+  look [path or screen]             opens one place in a browser of its own: what it says, what can be clicked or typed
+                                    in, its errors, and a picture as on a laptop and as on a phone
+       --do "click Sign in"         what to do there first; may be repeated. Also "type Email = a@example.com",
+                                    "press Enter" and "wait for Saved". An app that runs already: look http://localhost:3000/
+  shots [--task <task>]             pictures of every screen, before and after: your last commit, or a task's result.
+                                    They stay on this computer
+       --env NAME                   with any of these: passes on a variable that looks like a key or password
 
 Running several agents
   crew                              starts the agent apps on this computer, gives each one task at a time, and goes on until
@@ -207,6 +220,9 @@ const COMMANDS = {
   crew: { args: [], options: { build: text, check: text, preset: text, tasks: text, team: flag, hours: text, runs: text, stay: flag, merge: flag, merged: text, 'dry-run': flag, yes: flag }, run: startCrew },
   clash: { args: [], options: { known: flag, all: flag, json: flag, days: text, main: text, brief: flag, commit: text, where: text }, run: clashCommand },
   show: { args: ['task'], run: showTask },
+  screens: { args: [], options: { env: { type: 'string', multiple: true } }, run: (ctx, _args, options) => app.screens(ctx, options, eyes(ctx)) },
+  look: { args: ['where?'], options: { do: { type: 'string', multiple: true }, env: { type: 'string', multiple: true } }, run: (ctx, args, options) => app.look(ctx, args, options, eyes(ctx)) },
+  shots: { args: [], options: { task: text, env: { type: 'string', multiple: true } }, run: (ctx, _args, options) => app.shots(ctx, options, eyes(ctx)) },
   unread: { args: [], run: unread },
   wait: { args: [], options: { minutes: text, mine: flag }, run: wait },
   settings: { args: ['change?'], run: settings },
@@ -1358,7 +1374,7 @@ async function main([name, ...argv]) {
   if (name === 'page' && (options.all || options.in !== undefined)) return allProjects(options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.
-  if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash', 'goals'].includes(name)) await log.syncClock();
+  if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash', 'goals', 'screens', 'look', 'shots'].includes(name)) await log.syncClock();
   const { as, ...rest } = options;
   // Only looked up when it's asked for: `checked` runs in CI, where nobody has a name.
   let me;
@@ -1372,6 +1388,7 @@ async function main([name, ...argv]) {
   if (WRITES.has(name)) {
     whileYouWorked(ctx);
     sweepRuns(path.join(log.local, 'runs'));
+    sweepPictures(log);
   }
 }
 
@@ -1402,6 +1419,9 @@ function whileYouWorked(ctx) {
   else if (fresh.length) say(`\nSince you last wrote.${theirs(ctx)}\n${fresh.map((event) => `- ${change(event, { board, me })}`).join('\n')}`);
   log.remember('unread', { ...seen, [mine]: board.events.at(-1)?.id });
 }
+
+/** What the commands that open the app need from here. */
+const eyes = (ctx) => ({ say, current, tool: TOOL, secrets: readConfig(ctx.log)?.secrets, tell: (words) => tell(ctx, words) });
 
 function startCrew(ctx, _args, options) {
   if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);

@@ -87,7 +87,13 @@ describe('all projects on one page', { concurrency: !WINDOWS }, () => {
         assert.equal(one.back, true);
         assert.deepEqual(one.groups.working.map((t) => t.id), ['api/limits']);
       }
-      for (const at of ['/p/shop', '/p/other/', '/p/shop/../../board.mjs', '/p/shop/secret', '/reader.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
+      const shot = `shots/${Date.now()}-abcdef/home-390-after.png`;
+      for (const name of ['shop', 'other']) {
+        mkdirSync(path.dirname(path.join(home, name, '.git/agent-board', shot)), { recursive: true });
+        writeFileSync(path.join(home, name, '.git/agent-board', shot), name);
+      }
+      assert.equal(await (await fetch(`${page.url}/p/shop/${shot}`)).text(), 'shop', 'a picture of that project');
+      for (const at of [`/${shot}`, `/p/other/${shot}`, `/p/shop/${shot.replace('after', 'before')}`, `/p/shop/shots/../../config`, `/p/shop/shots/..%2f..%2fconfig`, '/p/shop', '/p/other/', '/p/shop/../../board.mjs', '/p/shop/secret', '/reader.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
     } finally {
       page.close();
     }

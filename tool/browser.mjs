@@ -132,6 +132,28 @@ function entry(who, what, at, where, parts) {
 /** A label that ends in a colon is too long for the column of labels, and goes in front of the text. */
 const fact = (label, text, tone = '') => (label ? el('p', label.endsWith(':') ? 'text' : `text fact ${tone}`, el('span', 'label', `${label} `), el('span', '', text)) : el('p', 'text', text));
 
+/** What `shots` took of this result, on this computer: what changed, before and after. A click opens one in full. */
+function pictures({ at, rows }) {
+  const same = rows.filter((one) => one.changed === 0 && !one.why && (!one.sideways || one.asBefore));
+  const box = el('div', 'pictures', el('p', 'by', el('b', '', 'Pictures'), el('span', '', 'on this computer only'), ago(at)));
+  for (const one of rows.filter((row) => !same.includes(row))) {
+    const much = one.changed === null ? '' : one.changed < 0.001 ? ', hardly changed' : `, ${(one.changed * 100).toFixed(1)}% changed`;
+    box.append(el('p', 'text', `${one.name} at ${one.width} wide${much}`));
+    if (one.why) box.append(el('p', 'text warn', one.why));
+    if (one.sideways) box.append(el('p', 'text warn', `${one.sideways} wide, so it scrolls sideways${one.asBefore ? ', as before' : ''}`));
+    for (const [label, file] of [['Before', one.before], ['After', one.after]]) {
+      if (!file) { box.append(el('p', 'soft', `${label}: no picture`)); continue; }
+      const image = el('img', '');
+      Object.assign(image, { src: file, alt: `${one.name} at ${one.width} wide, ${label.toLowerCase()}`, loading: 'lazy' });
+      const open = el('a', one.width < 700 ? 'narrow' : '', label, image);
+      Object.assign(open, { href: file, target: '_blank', rel: 'noreferrer' });
+      box.append(open);
+    }
+  }
+  if (same.length) box.append(el('p', 'text soft', `Looks the same: ${same.map((one) => `${one.name} at ${one.width}`).join(', ')}`));
+  return [box];
+}
+
 function build(t) {
   const says = hint(t);
   const task = el('span', 'task', el('span', 'title', t.title || t.id), t.title || t.project ? el('span', 'id', t.project ? el('span', 'from', t.project) : null, t.title ? t.id : '') : null, says ? el('span', 'hint', says) : null);
@@ -147,6 +169,7 @@ function build(t) {
     if (t.helped) did.append(fact('Helped by', t.helped.map(({ who, how }) => `${who.person} (${how})`).join(', ')));
     more.append(did);
   }
+  if (t.pictures) more.append(...pictures(t.pictures));
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   for (const one of t.check?.also ?? []) more.append(entry(one.who, 'Checked it too', one.at, one.where, [['', one.checked], ['Ran', runs(one)]]));
   if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));

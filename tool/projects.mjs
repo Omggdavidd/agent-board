@@ -9,6 +9,7 @@ import { openLog } from './git.mjs';
 import { place } from './github.mjs';
 import { amount } from './text.mjs';
 import { asset, listen, repoName } from './page.mjs';
+import { pictureAt } from './pictures.mjs';
 import { FOLDER, REFS, readBoard } from './setup.mjs';
 
 const DEEP = 4; // folders inside the one that was named, such as Projects/work/shop
@@ -320,10 +321,11 @@ export async function serveAll(folders, port) {
       await within(NEW, found.all.map((one) => fresh(one, 'brief', Math.min(EVERY * 2 ** Math.max(0, one.fails - 1), LONGEST))));
       return json(together(found));
     }
-    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|last\.json|board\.json)$/.exec(address) ?? [];
+    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|last\.json|board\.json|shots\/[\w./-]+)$/.exec(address) ?? [];
     const one = key && known.find((project) => project.key === key);
     if (!one) return asset(address) ? [200, ...asset(address)] : null;
     if (!file) return [200, ...asset('/')];
+    if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
     const inTime = await within(NEW, [file === 'board.json' ? fresh(one, 'board', OWN) : fresh(one, 'last', 0)]);
     const problem = file === 'last.json' ? null : (one.problem ?? (inTime ? null : 'No answer yet from where this board is kept.'));
     return json({ ...(one.page ?? { repo: one.name, now: Date.now(), groups: null, accounts: [], findings: [], events: [] }), problem, back: true });

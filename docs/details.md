@@ -67,6 +67,47 @@ It runs the command twice, in clean copies. First on the code before, which is w
 - run: node .agent-board/board.mjs checked
 ```
 
+## Looking at the app
+
+A test can pass while the page is broken. So an agent can open the app and look. It needs Chrome, Chromium or Edge on this computer, and nothing else. It doesn't touch the browser you use: it starts its own, without a window and with an empty profile that is thrown away.
+
+Put a `screens.json` in the top folder of your repository, or ask your agent to. `screens` tells it how:
+
+```json
+{
+  "start": "npm run dev",
+  "url": "http://localhost:{port}",
+  "screens": [
+    { "name": "home", "path": "/" },
+    { "name": "signed-in", "path": "/login", "do": ["type Email = a@example.com", "click Sign in"], "expect": "Welcome back" }
+  ]
+}
+```
+
+`start` gets a free port in `PORT`. Does your app not read that? Then write `{port}` in the command: `npx vite --port {port} --strictPort`. `expect` is words that can be seen when all went well; without it, a broken page can pass for a good one. The steps are `click`, `type`, `press` and `wait for`. They find a thing by the words or label someone sees, and by a CSS selector only when nothing is called that.
+
+- **`screens`** opens each one and says what doesn't work.
+- **`look /login --do "click Sign in"`** opens one place. It says what the page says, what can be clicked or typed in, the errors in its console and the requests that failed, and keeps a picture at 1280 and at 390 wide. Does the app run already? `look http://localhost:3000/` needs no `screens.json`.
+- **`shots --task web/orders`** takes every screen at both widths, of that task's result and of the code before it, each in a clean copy with a server of its own. It makes one page with the pictures next to each other, what changed first. Without `--task` it goes by your last commit. The task on `page` shows them too.
+
+Once `screens.json` is on the main branch, a crew tells whoever builds or checks something people see to take these pictures, look at both widths and say what they saw.
+
+**Where the pictures go.** Into `.git/agent-board/shots/` on this computer, for a week. They never go on the board. An agent that opens one does send it to the company behind its model, as with any file it reads. So use made-up data in the app.
+
+**What it can reach.** It only opens addresses on this computer: `localhost`, names that end in `.localhost`, `127.0.0.1` and `[::1]`. A page can't load anything from elsewhere either, or send anything there. Does yours need a font from another computer? `"allow": ["fonts.gstatic.com"]` lets pages load from that one, and nothing opens it as a page. That is for the browser. The app itself is code from your repository, run with your rights: like `check`, it gets no keys from your environment unless you name them with `--env`, and it can still read your files and use the network.
+
+**What it can't do:**
+
+- A clean copy has only what's in git, and the packages of this checkout when the lockfile is the same. So an app that needs a `.env` file doesn't start there, or starts without it. Give it values that work without one.
+- Both starts use the same database, if your app has one outside its folder. Steps that add things then change what the second one shows.
+- A page with the time or anything random on it differs each time, so it always counts as changed.
+- It looks at one tab. A new one is closed, and it says so. It can't click inside a frame (`iframe`), choose a file, drag, or see what only shows when the mouse is over it. At 390 wide the page gets a phone's width and touch, but the browser still says it's one on a computer.
+- A picture ends at 8000 high, and says so.
+- On Linux it needs Chrome's own sandbox, which it never turns off. So it doesn't run as root, and not in every container.
+- It doesn't work on Windows yet, and says so.
+
+It looks for a browser in the usual places, then for one that Playwright has put here. To name one: `git config agentboard.browser "<full path of the program>"`.
+
 ## Branches that clash
 
 `clash` fetches, then compares your branch, with the changes you haven't committed yet, with every branch that got a commit in the last 14 days (`--days` changes that). It first merges main into both sides, on paper only. So a branch that is merely old isn't called a clash with yours, and one that was squash-merged is left out. A branch you started from another one is compared from where they split, and a branch and its pushed copy count as one. What's left is what git would really stop on. Your files, index, branches and stash aren't touched. The fetch forgets branches that are gone from the remote, as `git fetch --prune` does, unless you set up your own way of fetching.
@@ -397,7 +438,7 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 - **It can't make a check honest.** `check --run` notes the command and its exit code on the checker's computer, and `confirm` or `reject` puts that on the board. It's a report by that computer, not proof. Someone may also confirm without running anything, because not all work is code; the board then says they ran nothing.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.
 - **The hooks run code from your repository.** They take the board out of your last commit, into `.git/agent-board/run/`, and run that, only in the repository they were approved for. So an edit nobody committed changes nothing. A worktree inside another checkout uses the outer one's commit. If a different repository above or inside yours carries this board's id, such as a second clone inside the first, the hooks can't tell which one you approved, so they run neither and say nothing there. On a branch without the board, one inside yours is the only one with that id, so its board does run in there. An agent that can write to the folder your project is in can replace the whole project, hooks and all, so don't give an agent that folder. The same goes for a project kept straight under `/tmp`, which some sandboxes let agents write to. A commit does decide what runs: a branch you check out can bring its own version, and so can an agent whose sandbox lets it write to `.git` (Claude Code's lets it commit). They also trust the `git` and `node` your computer finds first, so keep folders an agent can write to out of the front of your `PATH`. In a worktree outside the project, `.git` is a file, and an agent that can change it can point the hooks, and any git command there, at a repository of its own. Review changes to `.agent-board/` as you would any code. Don't tell Codex to always allow this command: an agent that can commit could then run anything outside the sandbox.
-- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that, `gh`, and the agents you start with `crew` and `research`, it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
+- **It goes by the clock.** A quiet task is free after 45 minutes, so once an hour a command asks your git host's website for the time. Apart from that, `gh`, the agents you start with `crew` and `research`, and what you let a page load with `allow` in [`screens.json`](#looking-at-the-app), it contacts nothing but your remote. Where the host doesn't answer, a computer with the wrong time can take a task too early.
 - **It doesn't lock files.** It starts agents only while you run `crew` or `research`, and merges only in a crew, where [you chose that](#who-merges).
 
 It's tested with git 2.39 and newer. Before 2.45, git can't compare branches the way `clash` needs, so `clash` says that conflicts are unknown, `done` can't warn, and `doctor` tells you why; the rest works.
