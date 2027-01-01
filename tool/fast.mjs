@@ -100,8 +100,8 @@ const buildIt = (task) => `Do one task in this repository. Others do other tasks
 
 ${wrapped('task', task.words)}
 
-When it's a bug, find the cause and fix it there, not only for what the task names: which other inputs come to the same cause? They have to work too. Add a test that failed before. Where the task says what was decided, do that. What worked before has to work afterwards.
-Someone else checks this next, and what they send back costs everyone minutes. So before you stop, look at your own changes once with their eyes. What do they newly treat differently, and did the task ask for each of those? Undo what it didn't ask for. Do they hold on to anything for longer, such as a connection or memory? Does what reads text from outside stay quick on a very long one? Try what you aren't sure of.
+When it's a bug, find the cause and fix it there, not only for what the task names: which other inputs come to the same cause? They have to work too. Add a test that failed before. An example in the task has to run to its end without an error. Where the task says what was decided, do that. What worked before has to work afterwards.
+Someone else checks this next, and what they send back costs everyone minutes. So before you stop, look at your own changes once with their eyes. What do they newly treat differently, and did the task ask for each of those? Undo what it didn't ask for. Do they hold on to anything for longer, such as a connection or memory? Do they now show or send out something that stayed inside before, such as the details of an unexpected error? Does what reads text from outside stay quick on a very long one? Try what you aren't sure of.
 ${ALSO}`;
 const nextOne = (task) => `The next one. Your folder is at the newest state, with your work and that of others in it.
 
@@ -124,9 +124,21 @@ ${wrapped('changes', diff)}
 
 ${run ? `Your tests, run on it just now: exit code ${run.code ?? 'none, as they took too long'}.\n${wrapped('output', run.text.slice(-6000))}` : 'There is no test of yours to run.'}
 
-Decide. Two questions. Is what the task asked for done, completely? Work out the cause yourself, and try two or three other inputs that come to the same cause and that the task doesn't name: when one of them still goes wrong in the same way, only part of it is done. And does something that worked before now give another answer, throw, or get refused? Look at the changes with that one in mind: list what they newly treat differently, and if your tests don't cover one of those, try it with a quick run. Where it reads text from outside, try a very long one too: it has to stay quick.
+Decide. Two questions. Is what the task asked for done, completely? When it has an example, run that as it stands: if it now ends in another error, it isn't done. Work out the cause yourself, and try two or three other inputs that come to the same cause and that the task doesn't name: when one of them still goes wrong in the same way, only part of it is done. And does something that worked before now give another answer, throw, or get refused? Look at the changes with that one in mind: list what they newly treat differently, and if your tests don't cover one of those, try it with a quick run. One to look for: does it now show, send or keep something it didn't before, such as the details of an unexpected error? Where it reads text from outside, try a very long one too: it has to stay quick.
 A test of yours that asks for more than the task says is wrong, not the work. Something rare, that takes two unusual things together, is no reason to send it back, and neither is taste or style.
 Be done within about two minutes, and give every test that could hang a limit of 5 seconds. ${VERDICT} Before a REJECT, say everything that is wrong, each with the input, what it gives now and what it should give, in few words. Before a CONFIRM, say in one or two lines what you ran and saw.`;
+/** For a hard task two check at once, each with one of the two questions, as one who does both takes the longest of all. */
+const ONLY_FIRST = 'Someone else looks at the second question at the same time. So you answer only the first, with the two or three other inputs, and what your own tests say. Be done within a minute.';
+const whatBroke = (task, diff, base) => `Someone did the task below. Someone else checks whether it is done. You answer one question only: does something that worked before now give another answer, throw, get refused, leak, or hang?
+
+${wrapped('task', task.words)}
+
+Your folder has the work, together with that of others. The changes:
+
+${wrapped('changes', diff)}
+
+The code before is at ${base}: git show ${base}:<file>. List for yourself what the changes newly treat differently, with what people really do with this code. Then run the likely ones in one go, and compare. Where it reads text from outside, try a very long one too. Look whether it now shows, sends or keeps something it didn't before, such as the details of an unexpected error. What the task asked to change is no fault. Something rare, that takes two unusual things together, isn't one either, and neither is taste or style.
+Be done within a minute, and give every test that could hang a limit of 5 seconds. Don't change, commit or push anything, and don't write on the agent board. ${VERDICT} Before a REJECT, say what is wrong, each with the input, what it gives now and what it gave before, in few words.`;
 const rightNow = (task, diff, run) => `${task.answer ? `Whoever fixed it says: ${task.answer.slice(0, 1500)}\n\n` : ''}What you sent back was worked on. Your folder is at the newest state. This is only what changed since:
 
 ${wrapped('changes', diff, 40_000)}
@@ -176,6 +188,7 @@ function pool(all) {
     }
   };
   return {
+    has: (fits) => free.some(fits),
     take: (fits, first = false) => new Promise((go) => { waiting[first ? 'unshift' : 'push']({ fits, go }); give(); }),
     back: (one) => { free.push(one); give(); },
   };
@@ -400,7 +413,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   });
   const fresh = (dir) => { must(dir, 'reset', '-q', '--hard', head()); git(dir, 'clean', '-fdq'); };
   const agent = async (lane, prompt, task) => {
-    const said = await turn(lane.seat, lane.dir, prompt, { session: lane.session, name: `build-${lane.name}`, task, on: (child) => { lane.child = child; } });
+    const said = await turn(lane.seat, lane.dir, prompt, { session: lane.session, name: `build-${lane.name}`, task, effort: isHard(task) ? 'high' : 'medium', on: (child) => { lane.child = child; } });
     if (said.ok) lane.session = said.session;
     return said;
   };
@@ -485,6 +498,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     }
   }
   // The hardest go first: what starts late and is sent back twice is what everyone waits for at the end.
+  // Until it's known which are hard, and when nothing said so, all of them count as hard.
+  const isHard = (task) => !task || task.mend || !hard.size || hard.has(task.number) || task.sent > 0;
   const areaOf = (task) => areas.get(task.number) ?? `only ${task.number}`;
   const alike = (a, b) => { const [one, other] = [stems(a.title), stems(b.title)]; return [...one].filter((word) => other.has(word)).length / Math.max(1, Math.min(one.size, other.size)); };
 
@@ -506,8 +521,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     lane.took.push(task);
     return () => build(lane, task);
   }
-  async function work(lane) {
+  async function work(lane, known) {
     lane.dir = await room(`build-${lane.name.toLowerCase()}`, base);
+    await known;
     while (left && !stopping && lane.failed < 2) {
       const job = pick(lane);
       if (job) await job().catch((error) => { if (!stopping) tell(`${lane.name}: ${sentence(error.message, 300)}`); });
@@ -620,8 +636,13 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       const first = [told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file) })), alsoAsk(touches(files))].filter(Boolean).join('\n\n');
       // Who looked at all of it before looks at what came since. Anyone new looks at everything.
       const second = !task.mend && it.session && task.found;
-      said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}`), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second ? 'medium' : 'high', ms: second ? JUDGE * 0.7 : JUDGE });
+      const fits = (one) => !apart || kin(one.app) !== kin(lane.seat.app);
+      const split = round === 1 && !task.mend && it.session && hard.has(task.number) && sessions.has(fits);
+      const other = split ? lookToo(task, diff, await sessions.take(fits, true)) : null;
+      said = await turn(who, it.dir, start + (task.mend ? mendedRight(diff, suite) : second ? rightNow(task, git(all, 'show', '--format=%s', task.commits.at(-1)).out, ran) : `${judgeIt(task, diff, ran)}${first && `\n\n${first}`}${split ? `\n\n${ONLY_FIRST}` : ''}`), { session: it.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: task.mend || second || !isHard(task) ? 'medium' : 'high', ms: second || split ? JUDGE * 0.7 : JUDGE });
       if (!verdictOf(said.text) && !stopping && !who.own && WARM[who.app]) said = await turn(who, it.dir, `You are out of time, and what you ran last was stopped. Start nothing that could hang. At most one more short look, then decide with what you found: everything that is wrong in few words. ${VERDICT}`, { session: said.session, name: `check-${task.number ?? task.id}`, task: task.mend ? null : task, check: true, effort: 'medium', ms: JUDGE / 2 });
+      const also = await other;
+      if (also && verdictOf(also.text) === 'REJECT') said = { ...said, text: `${verdictOf(said.text) === 'REJECT' ? `${said.text.replace(/VERDICT:.*$/is, '')}\n\nAnother checker found too:\n` : ''}${also.text}` };
     } finally {
       sessions.back(who);
     }
@@ -647,6 +668,16 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     Object.assign(task, { found: said.text, answer: '' });
     lane.fixes.push({ fix: true, task, it: { ...it, session: said.session }, ran, round, diff, at: Date.now(), lanes: [] });
     wake();
+  }
+  /** The second question of a check, by someone who wrote no tests for it. Whatever goes wrong here, the first one still decides. */
+  async function lookToo(task, diff, who) {
+    try {
+      return await turn(who, await room(`look-${task.number}`, task.commits.at(-1)), whatBroke(task, diff, base), { name: `look-${task.number}`, task, check: true, ms: JUDGE * 0.7 });
+    } catch (error) {
+      return { text: error.message };
+    } finally {
+      sessions.back(who);
+    }
   }
   async function fix(lane, job) {
     const { task, it, ran, round, diff } = job;
@@ -690,8 +721,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
 
   try {
     suiteSoon();
-    sortThem().catch(() => {});
-    const working = lanes.map(work);
+    // A few begin at once. The others wait the ten seconds until it's known what is hardest, as that decides when all of it is over.
+    const known = Promise.race([sortThem().catch(() => {}), wait(16 * SECOND)]);
+    const working = lanes.map((lane, at) => work(lane, at < 4 ? null : known));
     setTimeout(flush, 200 * (SECOND / 1000)).unref(); // the first claims, as soon as everyone has something
     await Promise.all(working.map((one) => one.catch((error) => tell(sentence(error.message, 300)))));
     clearTimeout(late);
