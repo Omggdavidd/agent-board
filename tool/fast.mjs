@@ -68,7 +68,9 @@ export function commandsOf(root) {
   // What a person's own check of a pull request would run too, where the project has it under one of the usual names.
   const first = ['typecheck', 'type-check', 'check-types', 'lint'].filter((name) => scripts[name] && !/--(?:fix|write)\b/.test(scripts[name])).map((name) => `${js?.[1] === 'npm' || !js ? 'npm run' : js[1]} ${name}`);
   const test = own ? `${js?.[1] ?? 'npm'} test` : is('Cargo.toml') ? 'cargo test' : is('go.mod') ? 'go test ./...' : is('pytest.ini') || is('conftest.py') || /\[tool\.pytest|pytest/.test(read('pyproject.toml')) ? 'pytest -q' : /^test:/m.test(read('Makefile')) ? 'make test' : null;
-  return { install: js?.[2] ?? null, test: [...first, ...(test ? [test] : [])] };
+  // Some tests run on what was built, and fail without it.
+  const build = scripts.build ? `${js?.[1] === 'npm' || !js ? 'npm run' : js[1]} build` : null;
+  return { install: js?.[2] ?? null, test: [...first, ...(test ? [test] : [])], ...(build && { build }) };
 }
 
 /**
@@ -448,7 +450,15 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const ready = suite ? room('tests', base).then(async (dir) => {
     // Each part by itself: one that fails before anyone changed anything says nothing about what is done here.
     const good = [];
-    for (const part of parts) if (!stopping) if ((await shell(quietly(part), dir)).code === 0) good.push(part); else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
+    const passes = async (command) => (await shell(quietly(command), dir)).code === 0;
+    let { build } = options.test ? {} : found;
+    for (const part of parts) {
+      if (stopping) break;
+      if (await passes(part)) good.push(part);
+      else if (!stopping && build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; }
+      else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
+    }
+    if (good.includes(found.build)) tell(`The whole test run begins with ${found.build}, as ${good.at(-1)} fails without it.`);
     suite = good.join(' && ');
     runs.set(base, { code: 0, text: '' });
     return dir;

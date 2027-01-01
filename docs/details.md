@@ -376,7 +376,7 @@ node .agent-board/board.mjs crew --fast
 
 **What another agent didn't confirm isn't in it.** It is taken out again and stays on a branch of its own on your computer, with the reason. When other work was already built on it, it can't be taken out: then the pull request is a draft and says so at the top. The same goes when the tests fail on the sum of everything and nobody could repair it.
 
-**Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. What fails on your main branch already is left out, and it says so. Your own commands: `--test "pnpm test:unit"`.
+**Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. If one of them fails on your main branch, it runs your `build` script first and tries again, as some tests need what it makes. What still fails is left out, and it says so. Your own commands: `--test "pnpm test:unit"`.
 
 **Good to know**
 - A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.

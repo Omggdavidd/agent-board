@@ -41,6 +41,8 @@ test('a project says itself how it is installed and tested', () => {
   write('package.json', '{"scripts":{"test":"vitest run","typecheck":"tsc","lint":"eslint --fix ."}}');
   assert.deepEqual(commandsOf(dir).test, ['pnpm typecheck', 'pnpm test'], 'nothing that changes files');
   assert.match(commandsOf(dir).install, /^pnpm install --frozen-lockfile/);
+  write('package.json', '{"scripts":{"test":"vitest run","build":"tsc"}}');
+  assert.equal(commandsOf(dir).build, 'pnpm build');
 });
 
 test('only the last line decides, and only when it says so', () => {
@@ -170,6 +172,16 @@ it('when everything together fails, someone repairs it and another one looks at 
   const ran = await fast(clone);
   assert.match(ran.out, /FAILS[^]*repairs the whole test run[^]*Bob confirmed the whole test run/, ran.err + ran.out);
   assert.match(ran.out, /The whole test run passes on all of it together/);
+});
+
+it('tests that need what a build makes get it first', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works' });
+  writeFileSync(path.join(clone, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0', scripts: { build: 'echo 1 > built.txt', test: 'test -s built.txt' } }));
+  writeFileSync(path.join(clone, '.gitignore'), 'built.txt\n');
+  git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'a project'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes'], { env });
+  assert.match(ran.out, /begins with npm run build, as npm test fails without it[^]*The whole test run passes on all of it together/, ran.err + ran.out);
+  assert.doesNotMatch(ran.out, /fails on the main branch already/);
 });
 
 it('a test run that failed before anyone changed anything is nobody\'s here to repair', { skip }, async () => {
