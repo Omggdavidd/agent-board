@@ -17,11 +17,12 @@ export const FEWEST = 4;
 const MOST = 5; // in our test one agent got seven, and broke something while it fixed the last ones
 const ROOM = 60_000; // characters of file names
 
-const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|go|rs|java|kts?|cs|fsx?|c|cc|cpp|cxx|h|hh|hpp|m|mm|swift|php|scala|clj[cs]?|exs?|erl|hs|ml|lua|dart|zig|nim|jl|r|sh|sql|css|scss|less|html?)$/i;
+export const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|rb|go|rs|java|kts?|cs|fsx?|c|cc|cpp|cxx|h|hh|hpp|m|mm|swift|php|scala|clj[cs]?|exs?|erl|hs|ml|lua|dart|zig|nim|jl|r|sh|sql|css|scss|less|html?)$/i;
 /** Tests, and what only they use. */
 export const TESTS = /(?:^|\/)(?:fixtures?|testdata|__(?:tests|mocks|snapshots)__|(?:[\w-]+[-_.])?(?:tests?|specs?|e2e))(?:\/|$)|[._-](?:test|spec|snap)\.\w+$|(?:^|\/)(?:test_[^/]*|conftest\.py)$/i;
 const ELSE = /(?:^|\/)(?:node_modules|vendor|dist|third[_-]?party|(?:[\w-]+[-_.])?(?:examples?|playground|benchmarks?|benches)|\.[^/]+)(?:\/|$)|[._-](?:bench|stories|d)\.\w+$|\.min\.\w+$/i;
-const isAside = (file) => TESTS.test(file) || ELSE.test(file);
+/** Files beside the code itself: tests, examples, what others made. */
+export const isAside = (file) => TESTS.test(file) || ELSE.test(file);
 
 /** The code files as one list, or the folders they are in when there are too many of them. */
 function places(log) {

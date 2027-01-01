@@ -255,6 +255,18 @@ What the board says about who allowed or checked what isn't proven: an agent tha
 
 **When you stop it,** its agents stop too, and what they had claimed stays theirs: start the crew again and they go on. If the crew itself is killed, its agents may still be running. The next start tells you which, and waits for you to stop them.
 
+<a id="hunt"></a>**Looking for bugs.** `crew --hunt` gives whoever has nothing left to build, fix or check something to do: use the project as its users do, and find what goes wrong. It's off unless you ask, as it spends your subscriptions on work nobody asked for, and the crew says so before it starts. Each agent does it once at each state of the main branch, for ten minutes at most, in a clean folder and in a part of the project that nobody else has: a screen from `screens.json` where that is there, else an area of the board, else a folder with code. When work turns up that waits for it, it stops looking. One that found nothing doesn't look again. `--finds 5` is how many bugs the crew takes in all, 20 at most, and every look counts as a start.
+
+A bug counts only when a command shows it:
+
+```bash
+node .agent-board/board.mjs add hunt/empty-cart --title "An empty cart crashes the total" \
+  --about "total([]) throws. The README says it's 0" --done-when "total([]) gives 0" \
+  --shown "node --input-type=module -e 'import { total } from \"./src/cart.mjs\"; process.exit(total([]) === 0 ? 0 : 1)'"
+```
+
+The board runs that in a clean copy of the newest main branch, for five minutes at most, with the packages you have installed and without your keys. It has to fail there. Then the command, its exit code and the end of what it said go into the task, or not the last when it seems to hold a secret. When it passes, can't start, or the board has that bug already, finished or not, nothing is written. You can use this yourself, without a crew. From there it's a task as any other: another agent than the one that found it fixes it where there is one, after seeing for itself that it is a bug, and someone else than the builder checks it. That the command fails is sure. That what it shows is a bug is still that agent's opinion, and so is whether it's the same as another: that goes by the words in the titles. It doesn't run on Windows.
+
 **What came back.** When work was sent back in two tasks or more, the last lines say how often, and name [`mistakes`](#mistakes-that-come-back), which looks for what repeats.
 
 **Sub-agents.** For a big task, Claude Code and Codex are told to let two or three sub-agents of their own write parts of it at the same time. In one try each on the same task, that took Codex 6 minutes and not 8, and Claude Code 13 and not 18, with as many right answers. They also use more tokens.
