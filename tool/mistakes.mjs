@@ -20,9 +20,13 @@ export const KINDS = {
   rule: { says: "a line in the project's rules", done: 'the line is where agents here read their rules, such as AGENTS.md, and says what to do instead. The result says why no type, lint rule or test can catch this' },
 };
 
+/** What was wrong, without the line above it that says why nothing was run (notRun in proof.mjs): that is no mistake, and two that share it would look alike. */
+const wrong = (why) => why.replace(/^Not run: [^\n]*\n\s*(?=\S)/, '');
+
 /** Every time work was sent back and why, oldest first: by a checker, by a second one, or by a crew for what GitHub said. */
 export const sentBack = (board) => board.events.filter((event) => event.type === 'reject').map(({ id, task, why, at, of, who, author }) => ({
-  id, task, why, at,
+  id, task, at,
+  why: wrong(why),
   by: [who, author], // who sent it back, and whose work it was
   commit: board.events.find((one) => of && one.type === 'done' && one.task === task && one.id.startsWith(of))?.commit,
 }));

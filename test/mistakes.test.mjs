@@ -3,6 +3,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { KINDS, asTask, causesIn, mistakes, repeats, sentBack } from '../tool/mistakes.mjs';
+import { notRun } from '../tool/proof.mjs';
 import { LIMITS, Refused, decide, isTaskId, replay } from '../tool/rules.mjs';
 import { STAND_IN, bare, exec, git, team } from './helpers.mjs';
 
@@ -210,6 +211,12 @@ it('reads why a checker, a second one and a crew sent work back', () => {
   assert.equal(sent[2].commit, undefined);
   assert.match(repeats(sent, 'board'), /^Work was sent back 3 times, in 2 tasks\. To look for what repeats[^]*board mistakes$/);
   assert.equal(repeats([sent[0], sent[2]], 'board'), '', 'one task that took long says nothing about the others');
+});
+
+it('leaves out why nothing was run, which is no mistake', () => {
+  const back = (why) => sentBack({ events: [{ type: 'reject', task: 'web/a', why }] })[0].why;
+  assert.equal(back(notRun('it only shows on a phone', 'The menu stays open\nNot run: this line is hers')), 'The menu stays open\nNot run: this line is hers');
+  assert.equal(back('Not run: the whole reason is this'), 'Not run: the whole reason is this');
 });
 
 it('does all of it from the command line, and never for an agent of a crew or for who turned the board off', { skip: STAND_IN }, async () => {
