@@ -140,6 +140,8 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 ![A finished task: Sam's Claude did it, Ana's Codex checked it, and what each of them ran](docs/task.png)
 
+**A page nobody looked at.** Tests can pass while the page is broken. `look` opens your app in a browser of its own, and tells an agent what's on the page, what fails, and what it looks like as on a laptop and as on a phone. `shots` puts every screen before and after a change next to each other. [How to set it up](docs/details.md#looking-at-the-app).
+
 **Everyone doing everything.** `area web --does "Sam" --checks "Kim, Codex"` says who builds and who checks. An agent that isn't Sam's is told so before it starts there. `next` gives each agent what is theirs to do.
 
 **The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too, and `--from` says what it rests on. Whoever starts on `api/…` is shown what the team found that seems to be about it, and why earlier results there were sent back. When a finding turns out wrong, everything built on it says so.

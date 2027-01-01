@@ -160,11 +160,14 @@ test('a new task is read by taking it, and one that is held already by reading i
   assert.match(told('goes on with'), / show web\/a\n2\. .* claim web\/a/);
 });
 
-test('Antigravity may read the output of its own test runs, and no other file outside its folder', () => {
+test('Antigravity may read the output of its own test runs, and its pictures, and no other file outside its folder', () => {
   const [{ known }] = crewOf({ check: 'antigravity', build: 'claude' }, settings(), () => true).filter((one) => one.app === 'antigravity');
-  const args = known.args({ prompt: 'p', common: '/c', job: 'check', runs: '/c/.git/agent-board/runs' });
-  const { permissions } = JSON.parse(args[args.indexOf('--settings') + 1]);
-  assert.deepEqual(permissions.allow.filter((rule) => !rule.startsWith('command(')), ['read_file(/c/.git/agent-board/runs)']);
+  const reads = (more) => {
+    const args = known.args({ prompt: 'p', common: '/c', job: 'check', runs: '/c/.git/agent-board/runs', ...more });
+    return JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow.filter((rule) => !rule.startsWith('command('));
+  };
+  assert.deepEqual(reads(), ['read_file(/c/.git/agent-board/runs)']);
+  assert.deepEqual(reads({ shots: '/c/.git/agent-board/shots' }), ['read_file(/c/.git/agent-board/runs)', 'read_file(/c/.git/agent-board/shots)']);
 });
 
 test('a second check looks at what was sent back first, and a first one is told nothing of the kind', () => {

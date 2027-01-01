@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
+import { pictureAt, picturesOf } from './pictures.mjs';
 import { MOST, apps, asTask, deadBelow, helpers, links, nameOf, notesOf, people, tokens } from './known.mjs';
 import { SKEW, areaFor, buildsHere, clean, runReport, seen, shown, sortedAreas, takers } from './rules.mjs';
 import { amount, change, groups, named, tokensText } from './text.mjs';
@@ -14,7 +15,7 @@ const PORTS = 20; // how many to try after the one that was asked for
 const EVERY = 10_000; // one look at the remote serves every open tab for this long
 
 /** What every answer carries: nothing is kept, and the page can load and call only itself. */
-export const HEAD = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin', 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+export const HEAD = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin', 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
 /** The page's own files by address, as [type, text], or undefined. */
 export const asset = (url) =>
@@ -62,7 +63,7 @@ export function serve(log, port) {
   return listen((url) => {
     if (asset(url)) return [200, ...asset(url)];
     if (url === '/last.json') return json(forPage(board.last(), log, null));
-    if (url !== '/board.json') return null;
+    if (url !== '/board.json') return pictureAt(log, url);
     const now = board.load({ every: EVERY });
     return json(forPage(now, log, board.problem));
   }, port);
@@ -132,6 +133,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
   const areas = sortedAreas(board).map(({ name, does, checks }) => ({ name, does: does.map(seen), checks: checks.map(seen) }));
   const all = links(board);
   const spent = tokens(board);
+  const pictures = log?.local ? picturesOf(log) : new Map(); // only on the computer where they were taken
   // The page names three at most. All of them, under each thing, could be more than an answer can hold.
   const wrong = (key) => {
     const dead = deadBelow(board, key);
@@ -143,7 +145,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     const checks = t.state === 'to-check' && area?.checks.length ? area.checks.map(seen) : null;
     const helped = helpers(board, t).map(({ who, how }) => ({ who, how }));
     const used = tokensText(board, t, shown);
-    return { ...t, notes: notesOf(board, t), ...(used ? { tokens: used } : {}), ...(helped.length ? { helped } : {}), ...wrong(asTask(board, t.id)), ...(t.holder && t.seen > base.now + SKEW ? { ahead: true } : {}), area: t.id.includes('/') ? t.id.split('/')[0] : null, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}) };
+    return { ...t, notes: notesOf(board, t), ...(used ? { tokens: used } : {}), ...(helped.length ? { helped } : {}), ...wrong(asTask(board, t.id)), ...(t.holder && t.seen > base.now + SKEW ? { ahead: true } : {}), area: t.id.includes('/') ? t.id.split('/')[0] : null, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}), ...(pictures.has(t.result?.commit) ? { pictures: pictures.get(t.result.commit) } : {}) };
   };
   return names({
     ...base,
@@ -223,6 +225,7 @@ table{width:100%;border-spacing:0;font-variant-numeric:tabular-nums}th{font-weig
 .mark{width:20px;height:20px;flex:none;fill:currentColor;display:grid;place-items:center}.letter{border:1px solid var(--line);border-radius:6px;font-size:11px;font-weight:600}.ring{border:1.5px dashed var(--soft);border-radius:50%}
 .more{padding:14px 14px 18px;display:grid;gap:16px;border-top:1px solid var(--line)}.more>p:last-child>a{color:var(--soft)}.more a:hover{color:var(--ink)}.entry{display:grid;gap:4px}.by{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:center;color:var(--soft);font-size:13px}.by b{color:var(--ink);font-weight:600}.by .mark{width:16px;height:16px;color:var(--ink)}.by>*{min-width:0;overflow-wrap:anywhere}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch}.fact{display:grid;grid-template-columns:76px minmax(0,1fr);gap:0 12px}.label{color:var(--soft)}.warn .label{color:inherit}
+.pictures{display:grid;gap:14px 20px;grid-template-columns:repeat(2,minmax(0,1fr));max-width:80ch;align-items:start}.pictures>.by,.pictures>.text{grid-column:1/-1}.pictures a{min-width:0;color:var(--soft);font-size:13px}.pictures img{display:block;width:100%;max-height:420px;object-fit:cover;object-position:top;border:1px solid var(--line);border-radius:6px;margin-top:4px}.pictures .narrow img{width:auto;max-width:100%}
 .empty{color:var(--soft)}aside{display:grid;gap:28px;align-content:start;min-width:0}.list{display:grid;gap:14px}[tabindex="-1"]:focus{outline:none}
 .did{display:grid;grid-template-columns:16px minmax(0,1fr);gap:10px}.did .mark,.app .mark{width:16px;height:16px}.did .mark{margin-top:3px}
 .line,.words,.when{overflow-wrap:anywhere;font-size:13px}.line b{font-weight:500}.line{color:var(--soft)}.line b{color:var(--ink)}.words{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}details[open]>.words{-webkit-line-clamp:none}.when{color:var(--soft)}.when.warn{color:var(--warn)}
