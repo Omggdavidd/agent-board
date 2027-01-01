@@ -13,7 +13,7 @@ import { BoardError, openLog } from './git.mjs';
 import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs';
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
-import { crew } from './crew.mjs';
+import { crew, mainOf } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
@@ -21,7 +21,9 @@ import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people,
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
-import { howTo, readPlan, rounds } from './plan.mjs';
+import { goals, onMain, readIt } from './goals.mjs';
+import { mistakes } from './mistakes.mjs';
+import { howTo, readPlan, rounds, withGoal } from './plan.mjs';
 import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
@@ -104,16 +106,24 @@ Running several agents
                                     deepseek is one of the apps, with a key of your own. Yet another app, another account
                                     or other settings, on this computer only:
                                     git config agentboard.crew.<name> "<command that reads its task from standard input>"
+  mistakes [--yes]                  reads why work was sent back, over the whole board, has claude or codex sort it by cause, and
+                                    for each cause seen in two tasks or more proposes one check that would have caught it.
+                                    Asks first; then each is a task called guard/<name>. An agent's --yes holds only for
+                                    what was shown before, and what you turned down isn't proposed again
 
 Adding
+  goals                             how to write GOALS.md with the person: what this is for, how you measure it, what must
+                                    never break, and how you decide. With the file there, reads it back and says what is
+                                    missing, too long or can't be checked. Once it's on the main branch, the agents of a
+                                    crew, and whoever plans, are told to read it
   research <file or "what it is">   before a big piece of work: your agents look at what others built, where it failed, who
                                     knows it best and what is proven. Another app opens the sources again. Writes
                                     research.md, and puts what held up on the board. Shows what it will do and asks first
        --minutes 20                 how long at most. --who claude,codex,grok picks the apps
        --notes <folder>             what you saved from places they can't read: text, links, pictures
   plan                              how to turn a page, an issue or an idea into tasks for several agents at once
-  plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
-                                    all of them on the board
+  plan <file> [--yes]               shows its goal, the tasks in it and what can run at the same time, and asks first; then
+                                    puts all of them on the board. The goal goes with each task
   plan --issues 12,15-18 [--yes]    the same from open GitHub issues. --issues all takes those that the team wrote and
                                     nobody is assigned to. Those about the same code become one task, for one agent;
                                     --apart makes one of each
@@ -177,6 +187,8 @@ const COMMANDS = {
   say: { args: ['task', 'text'], run: simple('say') },
   plan: { args: ['file?'], options: { yes: flag, issues: text, apart: flag }, run: planWork },
   add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
+  goals: { args: [], run: (ctx) => goals(ctx, { say, tool: TOOL, main: mainHere(ctx.log) }) },
+  mistakes: { args: [], options: { yes: flag }, run: startMistakes },
   research: { args: ['about?'], options: { minutes: text, who: text, notes: text, out: text, yes: flag }, run: startResearch },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
@@ -689,7 +701,10 @@ function add(ctx, { task: id }, options) {
 async function planWork(ctx, { file }, { yes, issues, apart }) {
   if (issues !== undefined && file) throw new Refused('Give a file or --issues, not both.');
   if (apart && issues === undefined) throw new Refused('--apart goes with --issues: one task for each of them.');
-  if (!file && issues === undefined) return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n')).trimEnd());
+  if (!file && issues === undefined) {
+    const main = mainHere(ctx.log);
+    return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n'), onMain(ctx.log, main) === null ? '' : readIt(main)).trimEnd());
+  }
   const page = () => {
     try {
       return file.includes('\n') ? file : readFileSync(file, 'utf8');
@@ -702,7 +717,7 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
   const isThere = (id) => board.tasks.has(id) || (!file && inGroup.has(id));
   let unsaid = false; // groups that nobody saw before
   const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, isThere) };
-  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
+  const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about || read.goal ? { text: withGoal(about, read.goal) } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
   if (!file) {
     const held = read.tasks.filter(({ task: id }) => !board.tasks.has(id) && inGroup.has(id)).map(({ task: id }) => id);
     if (held.length) notes.push(`On the board already, in a group: ${held.map((id) => `${id} in ${inGroup.get(id)}`).join(', ')}`);
@@ -731,7 +746,13 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
     }
   }
   const parts = rounds(read, isThere);
-  for (const one of parts.flat()) fits(ctx, entries([one])[0]); // before anyone reads and agrees to it
+  for (const one of parts.flat()) {
+    const { length } = withGoal(one.text, read.goal);
+    if (read.goal && length > LIMITS.text) throw new Refused(`This plan can't be used yet. Nothing was written.\n- ${one.task} has ${length} characters with the goal, which goes with every task; the most is ${LIMITS.text}. Say either in fewer words.`);
+    fits(ctx, entries([one])[0]); // before anyone reads and agrees to it
+  }
+  if (read.goal) say(`What you want, as your agent understood it. If this is wrong, so is everything below:\n${block(read.goal)}\n`);
+  else if (file) say('It doesn\'t say what all of this is for. Agents: say back to the person, in your own words, what they want, for whom, and what would make them say it\'s wrong. Once they say yes, put it at the top of the file as: Goal: …\n');
   if (notes.length) say(`${notes.join('\n')}\n`);
   const count = parts.flat().length;
   const there = read.tasks.filter(({ task: id }) => board.tasks.has(id));
@@ -1148,7 +1169,7 @@ async function start(options) {
 function agreed(question) {
   const ask = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
-    ask.on('close', () => resolve(false)); // Ctrl-C or Ctrl-D
+    ask.on('close', () => resolve(null)); // Ctrl-C or Ctrl-D
     ask.question(question, (answer) => {
       resolve(/^\s*y(es)?\s*$/i.test(answer));
       ask.close();
@@ -1312,7 +1333,7 @@ async function main([name, ...argv]) {
   if (name === 'page' && (options.all || options.in !== undefined)) return allProjects(options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.
-  if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash'].includes(name)) await log.syncClock();
+  if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash', 'goals'].includes(name)) await log.syncClock();
   const { as, ...rest } = options;
   // Only looked up when it's asked for: `checked` runs in CI, where nobody has a name.
   let me;
@@ -1360,6 +1381,21 @@ function whileYouWorked(ctx) {
 function startCrew(ctx, _args, options) {
   if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
   return crew(ctx, options, { say, current, put, agreed });
+}
+
+/** The main branch as this clone knows it, or null where there is none yet. */
+function mainHere(log) {
+  try {
+    return mainOf(log);
+  } catch (error) {
+    if (error instanceof BoardError) return null;
+    throw error;
+  }
+}
+
+function startMistakes(ctx, _args, options) {
+  if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
+  return mistakes(ctx, options, { say, current, fits, agreed, tool: TOOL });
 }
 
 function startResearch(ctx, args, options) {

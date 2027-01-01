@@ -104,7 +104,7 @@ Afterwards the board shows both sides: who did it, who checked it, and what each
 
 ## 5. Put all your agents to work
 
-First the work. Write down what you want, in a page, an issue or a few sentences, and ask your agent to plan it on the board. It runs `plan`, which tells it how, reads the code, and shows you a list: what each task is, when it's done, and what has to come first.
+First the work. Write down what you want, in a page, an issue or a few sentences, and ask your agent to plan it on the board. It runs `plan`, which tells it how, says back what you want and waits for your yes, reads the code, and shows you a list: what each task is, when it's done, and what has to come first.
 
 Read that list as you would a quote from a builder. Is anything missing? Is there something you never asked for? Would you know that a task is done from its "done when"? Say what to change, or say yes. Only then is it on the board. For one more task later: `add web/dark-mode --title "…" --done-when "…"`.
 

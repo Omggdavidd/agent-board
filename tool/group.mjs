@@ -53,16 +53,15 @@ const SORTERS = [
   { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--disable', 'apps', '-s', 'read-only', '-c', 'model_reasoning_effort="low"', '-'] },
 ];
 
-/** Asks the first app here that answers, or null. */
-function ask(log, issues, run) {
-  const asked = question(issues, places(log));
+/** Asks the first app here whose answer `read` can use: { found, by }, or null. */
+export function askOne(question, read, { run = spawnSync, ms = 90_000 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !MARKS.includes(name) && !/^(?:GIT_|DEEPSEEK_|CLAUDE_CODE_EFFORT_LEVEL$)/.test(name)));
   const cwd = mkdtempSync(path.join(tmpdir(), 'agent-board-'));
   try {
     for (const { name, bin, args } of SORTERS) {
-      const { status, stdout } = run(bin, args, { cwd, env, input: asked, encoding: 'utf8', timeout: 90_000, maxBuffer: 1 << 24, windowsHide: true });
-      const groups = status === 0 && groupsIn(stdout, issues.map(({ number }) => number));
-      if (groups) return { groups, by: name };
+      const { status, stdout } = run(bin, args, { cwd, env, input: question, encoding: 'utf8', timeout: ms, maxBuffer: 1 << 24, windowsHide: true });
+      const found = status === 0 && read(stdout);
+      if (found) return { found, by: name };
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -84,8 +83,8 @@ export function sorted(log, issues, { yes = false, run = spawnSync } = {}) {
     const groups = before.groups?.map((group) => group.map((part) => part.filter((number) => wanted.has(number))).filter((part) => part.length)).filter((group) => group.length);
     return { groups, by: before.by, shown: true };
   }
-  const found = ask(log, issues, run);
-  if (found) found.groups = found.groups.map(inParts);
+  const answer = askOne(question(issues, places(log)), (said) => groupsIn(said, issues.map(({ number }) => number)), { run });
+  const found = answer && { groups: answer.found.map(inParts), by: answer.by };
   log.remember('groups', { marks: Object.fromEntries(issues.map((one) => [one.number, mark(one)])), ...found });
   return { ...found, shown: false };
 }

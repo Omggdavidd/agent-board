@@ -87,6 +87,8 @@ Most people have one agent working and the others idle. Start with a page about 
 
 > Read docs/idea.md and plan it on the board, for several agents at once.
 
+What you want beyond this one piece of work goes in `GOALS.md`: what it's for, how you measure it, what must never break, and how you decide. Run `node .agent-board/board.mjs goals`, and your agent writes that page with you. From then on a crew reads it before it builds or checks. [What goes in it](docs/details.md#goals).
+
 Is it a big project? Let them look around first: what others built, where it failed, who knows it best, and what is proven. Another app opens each source again, and what is left says what to copy, what to avoid, where to do better and what to test first. It takes 20 minutes at most, and asks before it starts:
 
 ```bash
@@ -95,9 +97,13 @@ node .agent-board/board.mjs research docs/idea.md
 
 [How it looks, and what it can't read](docs/details.md#research).
 
-Your agent splits the work into tasks that each say when they are done and what has to come first, and shows you the list:
+Your agent first says back what you want, in its own words. Correct it there: after your yes it splits the work into tasks that each say when they are done and what has to come first, and shows you the list:
 
 ```text
+What you want, as your agent understood it. If this is wrong, so is everything below:
+    | Shop owners see their orders the moment they come in, on a phone too.
+    | It's wrong if they have to reload.
+
 3 tasks. Up to 2 agents can work at the same time.
 
 Round 1, can start right away
@@ -142,7 +148,7 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 **Everyone doing everything.** `area web --does "Sam" --checks "Kim, Codex"` says who builds and who checks. An agent that isn't Sam's is told so before it starts there. `next` gives each agent what is theirs to do.
 
-**The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too, and `--from` says what it rests on. Whoever starts on `api/…` is shown what the team found that seems to be about it, and why earlier results there were sent back. When a finding turns out wrong, everything built on it says so.
+**The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too, and `--from` says what it rests on. Whoever starts on `api/…` is shown what the team found that seems to be about it, and why earlier results there were sent back. `mistakes` looks for what was sent back for the same reason in two tasks or more, and proposes a check for each, such as a lint rule or a test, so that nobody has to remember it. [How that works](docs/details.md#mistakes-that-come-back). When a finding turns out wrong, everything built on it says so.
 
 **Help nobody hears about.** Someone's notes, finding or caught mistake is in the work you finish? They get credit for it, without anyone typing that. `people` shows who did what. Only work that someone else checked counts, so nobody gets ahead by saying done.
 

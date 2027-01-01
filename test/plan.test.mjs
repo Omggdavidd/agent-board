@@ -5,8 +5,8 @@ import { describe, it } from 'node:test';
 import { render } from '../tool/online.mjs';
 import { forPage } from '../tool/page.mjs';
 import { next } from '../tool/next.mjs';
-import { MOST_TASKS, readPlan, rounds } from '../tool/plan.mjs';
-import { Refused, decide, replay } from '../tool/rules.mjs';
+import { MOST_TASKS, readPlan, rounds, withGoal } from '../tool/plan.mjs';
+import { LIMITS, Refused, decide, replay } from '../tool/rules.mjs';
 import { brief, concerns, show, status } from '../tool/text.mjs';
 import { exec, git, team } from './helpers.mjs';
 
@@ -42,13 +42,25 @@ const task = (name, after = '') => `## ${name}\nDo ${name}\nDone when: it runs\n
 
 describe('a page of work', () => {
   it('is read as tasks, with what each asks for', () => {
-    const { tasks, left, wrong } = readPlan(PAGE.replaceAll('\n', '\r\n'));
+    const { goal, tasks, left, wrong } = readPlan(PAGE.replaceAll('\n', '\r\n'));
     assert.deepEqual(wrong, []);
-    assert.deepEqual(left, ['Goal', 'not/a-task (in a code block)']);
+    assert.equal(goal, 'Sell things. After: nothing is read here.');
+    assert.deepEqual(left, ['not/a-task (in a code block)']);
     assert.deepEqual(tasks.map((one) => [one.task, one.title, one.after]), [['web/base', 'Set up the app', []], ['web/list', 'Show all orders', ['web/base', 'api/orders']], ['api/orders', 'Read orders', []]]);
     assert.match(tasks[0].text, /Leave api\/ alone\.\n```\n## not\/a-task/);
     assert.equal(tasks[0].doneWhen, 'npm test passes');
     assert.equal(tasks[1].doneWhen, '- /orders lists them\n- newest first');
+  });
+
+  it('starts with its goal, in any way people write one', () => {
+    const goal = (top, rest = task('web/a')) => { const read = readPlan(`${top}\n${rest}`); assert.deepEqual(read.wrong, [], top); assert.deepEqual(read.tasks.map((one) => one.task), ['web/a'], top); return read.goal; };
+    for (const top of ['Goal: Sell', '**Goal:** Sell', '# Shop\n\nWords.\n\n- Goal: Sell\n', '## Goal\n\nSell\n', '## Goal: Sell', '# goal\nSell', '## **The goal**\nSell', 'GOAL\uff1aSell', '<!-- Goal: what? -->\nGoal: Sell\n\n---']) assert.equal(goal(top), 'Sell', top);
+    assert.equal(goal('Goal: Sell things,\nfor shops.\n\n- Wrong if slow.\n\n## Notes\nNot this'), 'Sell things,\nfor shops.\n\n- Wrong if slow.');
+    for (const top of ['', 'Goal:', '## Goal\n\u2026', '<!-- Goal: what? -->', 'The goalkeeper: a game', 'Goals are for later']) assert.equal(goal(top), '', top);
+    assert.equal(goal('', '## web/a\nA\nGoal: a fast list\nDone when: it runs\n'), '', 'inside a task it is about that task');
+    assert.equal(goal('', `${task('web/a')}\n## Goal\nSell`), 'Sell');
+    assert.match(readPlan(`Goal: Sell\n${task('a')}## Goal\nGive away\n`).wrong.join(), /two goals/);
+    assert.match(readPlan(`Goal: ${'x'.repeat(601)}\n${task('a')}`).wrong.join(), /goal has 601 characters; the most is 600/);
   });
 
   it('is put in rounds of what can run at the same time', () => {
@@ -214,7 +226,7 @@ describe('plan', () => {
     const shown = await exec(alex, ['plan', 'plan.md'], { env: { AGENT_BOARD_AS: 'Claude' } });
     assert.equal(shown.code, 0, shown.err);
     assert.match(shown.out, /3 tasks\. Up to 2 agents can work at the same time/);
-    assert.match(shown.out, /not read as one: "Goal"/);
+    assert.match(shown.out, /^What you want[^\n]*\n\s+\| Sell things\.[^]*not read as one: "not\/a-task/);
     assert.match(shown.out, /Nothing is on the board yet/);
     const count = () => Number(git(alex, 'ls-remote', 'origin').split('\n').length && git(path.join(alex, '../remote.git'), 'for-each-ref', '--format=%(refname)').split('\n').filter((ref) => /board/.test(ref)).map((ref) => git(path.join(alex, '../remote.git'), 'rev-list', '--count', ref))[0]);
     const before = count();
@@ -226,6 +238,26 @@ describe('plan', () => {
     assert.match((await exec(sam, ['claim', 'web/list'])).err, /comes after web\/base \(nobody is on it\), api\/orders/);
     assert.match((await exec(sam, ['claim', 'web/base'])).out, /What it asks for[\s\S]*Leave api\/ alone[\s\S]*npm test passes/);
     assert.match((await exec(alex, ['plan', 'plan.md', '--yes'])).out, /Already on the board[^\n]*web\/base, web\/list, api\/orders[\s\S]*nothing new/);
+  });
+
+  it('shows the goal above everything, and gives it to whoever builds and checks a task', async () => {
+    const { clones: [alex, sam] } = await team();
+    const plan = (page, ...more) => exec(alex, ['plan', '-', ...more], { input: page });
+    assert.match((await exec(alex, ['plan'])).out, /Say it back BEFORE you split anything[^]*wait for their yes[^]*Write a file[^]*Goal: Shop owners/);
+    const without = await plan(task('web/a'));
+    assert.match(without.out, /^It doesn't say what all of this is for\.[^]*put it at the top of the file as: Goal: [^]*1 task\./);
+    const page = `Goal: Shops sell on a phone.\nWrong if it needs an app.\n\n## web/a\nA\nKeep it small.\nDone when: it runs\n${task('web/b')}`;
+    assert.match((await plan(page)).out, /^What you want, as your agent understood it[^\n]*\n\s+\| Shops sell on a phone\.\n\s+\| Wrong if it needs an app\.\n\n2 tasks/);
+    // A task that has no room left for it is named before anyone agrees to the plan.
+    const long = await plan(`Goal: Sell\n${task('web/a')}## web/long\nLong\n${'word '.repeat(395)}\nDone when: it runs\n`, '--yes');
+    assert.match(long.err, /web\/long has \d+ characters with the goal, which goes with every task; the most is 2000/);
+    assert.match((await exec(alex, ['status'])).out, /nothing/i);
+    assert.match((await plan(page, '--yes')).out, /All 2 are on the board/);
+    const told = /about it[^]*Keep it small\.[^]*Goal of the whole plan, and this is one part of it: Shops sell on a phone\.\n[^]*needs an app[^]*done when/;
+    assert.match((await exec(sam, ['claim', 'web/a'], { env: { AGENT_BOARD_AS: 'Codex' } })).out, told);
+    await exec(sam, ['done', 'web/a', 'did it', '--proof', 'saw it'], { env: { AGENT_BOARD_AS: 'Codex' } });
+    assert.match((await exec(alex, ['show', 'web/a'], { env: { AGENT_BOARD_AS: 'Claude' } })).out, told);
+    assert.match((await exec(alex, ['show', 'web/b'])).out, /about it[^]*Goal of the whole plan/, 'also where the task itself says no more than its title');
   });
 
   it('writes none of it when one part is refused', async () => {
@@ -243,6 +275,16 @@ describe('plan', () => {
     assert.match((await exec(alex, ['plan', '-'], { input: task('c', 'b') })).out, /Round 1, once what they come after is done\n[\s\S]*after: b \(on the board, not done yet\)/);
     assert.match((await exec(alex, ['plan', '-'], { input: task('c', 'b') + task('d') })).out, /Round 1, can start right away/);
   });
+});
+
+it('the goal is in the words of a task, which every version of the board shows', () => {
+  // As an entry from before there were goals: a task, and what it's about.
+  const b = board();
+  b.act(alex, 'add', 'web/a', { title: 'A', text: withGoal('Small.', 'Sell'), doneWhen: 'it runs' });
+  assert.deepEqual(Object.keys(b.log[0].raw).toSorted(), ['at', 'doneWhen', 'task', 'text', 'title', 'type', 'v', 'who']);
+  assert.equal(b.read().tasks.get('web/a').about, 'Small.\n\nGoal of the whole plan, and this is one part of it: Sell');
+  assert.equal(withGoal('', ''), '');
+  assert.ok(withGoal('', 'x'.repeat(600)).length < LIMITS.text / 2);
 });
 
 it('a task can say that it is big or small, and other lines about a size stay words', () => {

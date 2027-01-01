@@ -947,6 +947,30 @@ it('a checker is not started inside a result that changes what steers agents', {
   assert.match(logs(clone), /CLAUDE\.md here: false/);
 });
 
+it('a crew says at its end that work came back, and its agents are told of the goals on main, and of no others', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', cleo: 'works' });
+  writeFileSync(path.join(clone, 'GOALS.md'), 'For shops');
+  git(clone, 'add', 'GOALS.md');
+  git(clone, 'commit', '-qm', 'goals');
+  git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  writeFileSync(path.join(clone, 'GOALS.md'), 'A DRAFT');
+  teach(dir, ["const mode = process.argv[2];", "const mode = process.argv[2];\nconst goals = /git show (\\S+:GOALS\\.md)/.exec(orders)?.[1];\nconsole.log('GOALS FOR ' + orders.split(' ')[0] + ':', goals && run('git', ['show', goals], { encoding: 'utf8' }));"],
+    ["writeFileSync('work.txt', process.env.AGENT_BOARD_AS)", "writeFileSync('work.txt', String(Date.now()))"],
+    ["  board('confirm'", "  if (!/was sent back before/.test(orders)) { board('reject', task, 'An empty list crashes it', '--result', id); process.exit(0); }\n  board('confirm'"]);
+  const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
+  assert.equal(ran.code, 0, ran.err);
+  assert.match(ran.out, /Stopped: [^]*web\/two: done[^\n]*\nWork was sent back 2 times, in 2 tasks\. To look for what repeats[^\n]*node \.agent-board\/board\.mjs mistakes\n/);
+  assert.match(logs(clone), /GOALS FOR Do: For shops/);
+  assert.match(logs(clone), /GOALS FOR Check: For shops/);
+  assert.doesNotMatch(logs(clone), /DRAFT/);
+  // What was sent back before this crew began is no news at its end.
+  await exec(clone, ['add', 'web/three', '--title', 'Three'], { env });
+  teach(dir, ['if (!/was sent back before/.test(orders))', 'if (false)']);
+  const next = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--yes'], { env });
+  assert.match(next.out, /web\/three: done/);
+  assert.doesNotMatch(next.out, /Work was sent back/);
+});
+
 it('two people start their crews on one plan: neither stops early, and nothing starts before the code it needs is in', { skip }, async () => {
   const { dir, clones: [alex, sam] } = await team();
   const agent = path.join(dir, 'agent.mjs');
@@ -1045,6 +1069,7 @@ it('what is still found in work that was sent back twice is a task of its own, a
   board('confirm'`]);
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'cleo', '--tasks', 'web/one', '--merge', '--hours', '0.02', '--yes'], { env });
   assert.equal(ran.out.match(/Cleo sent back web\/one/g).length, 2);
+  assert.doesNotMatch(ran.out, /Work was sent back/, 'one task that took long says nothing about the others');
   assert.match(ran.out, /What Cleo still found in web\/one is a task of its own now: web\/one-rest[^]*Cleo confirmed web\/one[^]*Merged pull request 1[^]*Cleo confirmed web\/one-rest/);
 });
 

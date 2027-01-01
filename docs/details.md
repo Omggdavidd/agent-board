@@ -85,6 +85,19 @@ Up to 12 findings go on the board, as the kind `research`, so nobody looks for t
 
 We haven't measured yet whether work that starts from research ends up better.
 
+## Goals
+
+`goals` is for one page, `GOALS.md` at the top of your repository, that says what an agent otherwise has to guess. Your agent writes it with you: `goals` tells it how, and it asks you one thing at a time. The page has four parts:
+
+- **What this is for,** and for whom.
+- **How we measure it.** Each line has a command in backticks, or says what to look at.
+- **What must never break.**
+- **How we decide** when two good things pull apart. At most seven lines, each a choice, such as "fewer settings over more".
+
+With the file there, `goals` reads it back and says which part is missing, which measure nobody can check, which line is no choice, and when it's over 4,000 characters. It goes by the words on the page, so it can tell that a command is there, and not that it measures the right thing.
+
+It counts only as it is on your main branch, by what this clone last fetched. Then the builders and checkers of a crew, and whoever asks how to plan, are told to read it there, and to have their own helpers read it. Their orders name the file and never quote it. An agent can propose a change to it, but no crew merges one: that is yours to do. An agent you start yourself isn't told by the board, so name the file in your `AGENTS.md` too.
+
 ## A plan
 
 Several agents are only faster than one if there is enough they can do at the same time. `plan` is for that. Without a file it tells an agent how to split work up. With one it reads the tasks in it, says what's wrong with them, shows them in the rounds they can be done in, and asks. Then all of them go on the board in one push, or none does. An agent can't press yes at a prompt: it shows you the list, and runs it again with `--yes` once you agree. That is what it's told to do. Nothing proves that it asked.
@@ -94,6 +107,8 @@ Several agents are only faster than one if there is enough they can do at the sa
 The page is Markdown, so you can write or change it yourself:
 
 ```markdown
+Goal: Shop owners see every order the moment it comes in, on a phone too. It's wrong if they have to reload.
+
 ## web/orders
 Show all orders, newest first
 Use the table in web/ui. Leave the API alone.
@@ -102,6 +117,7 @@ After: web/base, api/orders
 Size: big
 ```
 
+- **The goal** is what you want, for whom, and what would make you say it's wrong, in your agent's words. It's told to say that back to you, and to wait for your yes, before it splits anything: a misunderstanding is cheapest there. `plan` shows it above everything, and says so when there is none. It goes with every task, at the end of what the task is about, so that the one who builds and the one who checks know what all of it is for. Older copies of the board show it too. At most 600 characters, and with a task's own text 2,000.
 - **What makes a good task.** One branch and one pull request, about ten minutes of an agent's work, and files that no other task touches at the same time. What several need, such as a schema, is a small task of its own that comes first. Each task costs a check and a merge too, about five minutes in all, so leave together what only makes sense together.
 - **What makes it slow.** Two things, in our own runs. A big task that others come after: split it where its parts meet, with what one gives the other written down in both, so they can be built at the same time. And a last task that joins all the others, such as the commands of a tool: make it a small frame that finds its parts by itself, and let each task add its own.
 - **Size** is `small`, `big` or left out. Big is more than about 800 lines with its tests. A crew starts those first, gives them to its quickest builder, and has two others check them at the same time. An older copy of the board doesn't show it.
@@ -170,7 +186,7 @@ The agents are still told never to merge. The crew program does it, with your `g
 - Every check on GitHub is over, and passed or was skipped, at two looks a minute apart. That minute usually goes by while the other agent is still testing. If the repository has workflows and none of them ran, it doesn't merge.
 - GitHub's own rules are met, such as an approval. It never goes past them.
 - Nobody's last review on the team asks for changes, or has only comments. An approval after that clears it, and asking them to look again doesn't.
-- It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, and nothing in `.github`, where its own checks are. Links count too, with everything they lead to on main, and so does a file that got such a name on main meanwhile. A file that `AGENTS.md` only mentions doesn't.
+- It changes nothing that steers agents, such as `AGENTS.md` or `.claude` in any folder, nothing in `.github`, where its own checks are, and not [`GOALS.md`](#goals). Links count too, with everything they lead to on main, and so does a file that got such a name on main meanwhile. A file that `AGENTS.md` only mentions doesn't.
 
 For anything else it says once why the pull request waits for you. When GitHub refuses because another merge came first, it tries again, and any other refusal it tells you. It merges one at each look, and waits while GitHub works out what that changed for the next. Two that are fine apart can still break each other: only GitHub's "require branches to be up to date" stops that, and then you bring each one up to date yourself. `settings merge=person` takes it back, also for a crew that is running.
 
@@ -181,6 +197,8 @@ What the board says about who allowed or checked what isn't proven: an agent tha
 **When one stops halfway,** out of credits for example, its last words are shown and its task goes to another builder at once, who goes on in the same folder. It gets something else after a short rest, and the second time in a row it's out. When there is no other builder, it's started on the same task once more. A dropped connection doesn't count. When the company behind an app refuses to go on, that app isn't started on the same work again while someone else can do it, and everything else goes first. Only then it gets one more try. Who handed a task back gets it again too, twice at most, once other work has been merged and there is nothing else for them to do. A build that takes more than ten minutes and two and a half times as long as the others here goes to another one too, once, when that one has nothing else to do. A big task gets half as long again.
 
 **When you stop it,** its agents stop too, and what they had claimed stays theirs: start the crew again and they go on. If the crew itself is killed, its agents may still be running. The next start tells you which, and waits for you to stop them.
+
+**What came back.** When work was sent back in two tasks or more, the last lines say how often, and name [`mistakes`](#mistakes-that-come-back), which looks for what repeats.
 
 **Sub-agents.** For a big task, Claude Code and Codex are told to let two or three sub-agents of their own write parts of it at the same time. In one try each on the same task, that took Codex 6 minutes and not 8, and Claude Code 13 and not 18, with as many right answers. They also use more tokens.
 
@@ -258,6 +276,27 @@ node .agent-board/board.mjs done api/cart "Faster total" --run "npm test" --buil
 Later someone writes `finding price-cache "Two people on one account see each other's prices" --state dead`. They're told at once what rests on it, and from then on `cart-total` and `api/cart` say that something under them is a dead end. Nothing is reopened by itself: a person or an agent decides whether it matters.
 
 A claim shows up to three findings that share words with the task. That's a guess by words, not by meaning, so `findings <word>` is still worth a try.
+
+## Mistakes that come back
+
+```bash
+node .agent-board/board.mjs mistakes
+```
+
+It reads why work was sent back, over the whole board: by checkers, and by a crew for what GitHub said. Claude or Codex, whichever is here, sorts that by cause. A cause counts only when it was seen in two different tasks or more, and for each one you're shown the cause, those tasks, and one check that would have caught it by itself. It's told to take the first of these that fits:
+
+1. The code or its types, so that the mistake can't be written.
+2. A lint rule.
+3. A test.
+4. A line in the project's rules, when nothing that runs can catch it.
+
+It asks first. At a terminal you answer for each one. An agent shows you all of them, and its `--yes` holds only for what was shown before. Then each is a task called `guard/<name>`, for anyone to build. It's done when the check fails on the mistake as it was, passes on the code of today, and runs with the repository's other checks. The task names up to three commits where the mistake can be found. A line in the rules can't fail on anything, so for that one the result has to say why nothing stronger works.
+
+- **It's a guess.** The app gets the reasons and the names of the files at the top of your project, and doesn't see the code. What it answers has to name reasons that exist, and nothing of it is used otherwise. Whether two reasons have one cause, and whether the check is a good one, is for you to judge. We have tried this with stand-ins for the apps only, and haven't measured how good the proposals are.
+- **Not twice.** What is on the board as a `guard/` task isn't proposed again, whoever put it there, and neither is what you turned down. It tells by the name and by the work it came from, and the app is told to leave those out. What you turned down is kept in this clone only, so a teammate can still be shown it.
+- **What you haven't answered** is shown again each time, without asking the app.
+- **What it reads.** The newest 120 reasons, and the first 500 characters of each. They go to the app's company, on your own plan, as with any other work you give it.
+- **On Windows** it needs `claude` or `codex` as an `.exe`. What npm puts there is a script, which can't be started like this.
 
 ## Notes for the next one
 
