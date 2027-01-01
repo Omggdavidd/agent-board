@@ -18,12 +18,12 @@ const MISSING = /(?:cannot find (?:module|package)|failed to resolve import|can'
 const MISSING_ELSEWHERE = /no module named ['"]?([\w.]+)|cannot load such file -- ([\w./-]+)/gi;
 
 /** What a command found missing before the change only because nobody installed it there: then it says nothing about the code. */
-function notInstalled(text, before, now, files) {
+export function notInstalled(text, before, now, files) {
   for (const [, from] of text.matchAll(MISSING)) {
     const name = /^(?:@[^/\\]+[/\\])?[^/\\]+/.exec(from.split(/node_modules[/\\]/).at(-1))?.[0];
     if (!name || (/^[./\\]|^\w:[/\\]/.test(from) && !/node_modules[/\\]/.test(from))) continue; // a file of its own
     const has = (folder) => ['.', ...files.filter((file) => path.posix.basename(file) === 'package.json').map(path.posix.dirname)].some((dir) => existsSync(path.join(folder, dir, 'node_modules', name)));
-    if (has(now) && !has(before)) return name;
+    if ((now === null || has(now)) && !has(before)) return name;
   }
   for (const [, python, ruby] of text.matchAll(MISSING_ELSEWHERE)) {
     const name = (python ?? ruby).split(python ? '.' : '/').find(Boolean);
@@ -32,14 +32,25 @@ function notInstalled(text, before, now, files) {
   return null;
 }
 
+/** A file of the project's own that the run wanted and that only came with the change: without it the code before never ran. */
+export function missingOwn(text, added, folder) {
+  const names = [...text.matchAll(MISSING)].map(([, name]) => name).concat([...text.matchAll(MISSING_ELSEWHERE)].map(([, python, ruby]) => python ? python.replaceAll('.', '/') : ruby));
+  for (const name of names) {
+    const bare = name.replaceAll('\\', '/').replace(/^(?:\.{1,2}\/)+/, '').replace(/^file:\/\//, '').replace(/\.\w+$/, '');
+    const own = added.find((file) => { const one = file.replace(/\.\w+$/, ''); return (one === bare || one.endsWith(`/${bare}`) || bare.endsWith(`/${one}`) || one === `${bare}/index` || one.endsWith(`/${bare}/index`)) && !existsSync(path.join(folder, file)); });
+    if (own) return own;
+  }
+  return null;
+}
+
 /** The words of a command, without the files that the shell's own test only asks about: one that isn't there is then what it shows. */
 const needed = (command) => words(command.replace(/(^|[;&|!(]|\b(?:if|while|until)\s)\s*(?:test|\[\[?)\s+(?:!\s+)?-[edfsrwxL]\s+\S+/g, '$1 '));
 
 /** Runs one of them in a copy: { code, text, end }, where `end` is the last of what it said. */
-async function tried(command, folder, { runs, say, most, keep }) {
+export async function tried(command, folder, { runs, say, most, keep, env, ms }) {
   const said = output(runs);
-  if (!said) throw new Refused("The output of a run can't be kept in this clone's .git folder, so --proves can't tell what happened. Run this outside your app's sandbox.");
-  const { code, pid } = await ends(command, { folder, stdio: said.stdio, say, keep });
+  if (!said) throw new Refused("The output of a run can't be kept in this clone's .git folder, so nothing here can tell what happened. Run this outside your app's sandbox.");
+  const { code, pid } = await ends(command, { folder, stdio: said.stdio, say, keep, env, ms });
   if (keep && pid) try { process.kill(-pid, 'SIGKILL'); } catch { /* nothing is left: a server of the code before must not answer for the commit */ }
   const end = said.end(code === 0, code === 0 ? undefined : most);
   return { code, end, text: readFileSync(said.file, 'utf8') };
@@ -81,6 +92,8 @@ export async function prove(log, me, task, commit, commands, { say, runs = path.
         if (run.code === null) throw new Refused(`${JSON.stringify(command)} was stopped on the code before, so it has no exit code, and that is no proof.\n${run.end}\n${OTHERWISE}`);
         const never = neverBegan(command, { ...run, folder: old });
         if (never) throw new Refused(`${JSON.stringify(command)} ${never.why} on the code before, and that is no proof: it says nothing about the code. ${never.tip}\n${COPY}\n${run.end}\n${OTHERWISE}`);
+        const own = missingOwn(run.text, added, old);
+        if (own) throw new Refused(`${JSON.stringify(command)} failed on the code before because ${JSON.stringify(own)} isn't there, and that is no proof: nothing of the code ran. A new file shows what it does with --run.\n${run.end}\n${OTHERWISE}`);
         say(`${run.end}\nIt fails there, as it should: exit code ${run.code}.`);
         wrong.push({ command, ...run });
       }

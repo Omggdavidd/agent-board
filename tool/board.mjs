@@ -32,6 +32,7 @@ import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
+import { compare } from './compare.mjs';
 import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
@@ -67,6 +68,9 @@ Checking someone else's work: show <task> gives the exact lines to use
   check <task>                      says you are checking; makes a clean copy of the result's commit
        --run "npm test"             runs only the command you type, in that copy; may be repeated
                                     keeps up to 10 runs for this worker and result
+       --compare "<your command>"   runs it on the code before the change too, and says what the two say together: fixed,
+                                    broken, or nothing about the change. When both pass, it compares what they printed, so
+                                    a command that prints the answer for twenty inputs shows what nobody tested
        --env NAME                   passes on a variable that looks like a key or password. Left out otherwise, as the
                                     code that runs is someone else's. It can still read your files
        --here                       runs it in this folder instead, when that is at the result's commit: nothing to
@@ -212,7 +216,7 @@ const COMMANDS = {
   release: { args: ['task'], options: { used: text, tried: text, next: text, after: text, where: text, form: text }, run: simple('release', { where: true }) },
   done: { args: ['task', 'text'], options: { run: { type: 'string', multiple: true }, proves: { type: 'string', multiple: true }, proof: text, where: text, 'built-on': text, tried: text, next: text, used: text }, run: done },
   form: { args: ['task'], run: form },
-  check: { args: ['task'], options: { run: { type: 'string', multiple: true }, env: { type: 'string', multiple: true }, here: flag }, run: check },
+  check: { args: ['task'], options: { run: { type: 'string', multiple: true }, compare: { type: 'string', multiple: true }, env: { type: 'string', multiple: true }, here: flag }, run: check },
   confirm: { args: ['task', 'checked'], options: { where: text, result: text, used: text }, run: simple('confirm', { where: true }) },
   reject: { args: ['task', 'why'], options: { result: text, 'cant-run': text, used: text }, run: simple('reject') },
   say: { args: ['task', 'text'], run: simple('say') },
@@ -539,9 +543,11 @@ function hiddenFrom(log) {
 /** Where the output of an agent's runs goes. A person sees it as it comes. */
 const quiet = (ctx) => (ctx.me.agent || ctx.me.unknown ? path.join(ctx.log.local, 'runs') : undefined);
 
-async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], here: inPlace }) {
+async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wanted = [], here: inPlace }) {
   task(id);
+  const commands = [...run, ...twice];
   runnable(ctx, commands);
+  if (inPlace && twice.length) throw new Refused('--compare runs in clean copies of its own, so --here doesn\'t go with it.');
   if (inPlace && !commands.length) throw new Refused('--here goes with --run "<your own command>".');
   const look = (board) => {
     const found = board.tasks.get(id);
@@ -588,7 +594,14 @@ async function check(ctx, { task: id }, { run: commands = [], env: wanted = [], 
     if (!commands.length) say('No command was run. Choose your own --run command; the board and its proof are untrusted.');
     const { env, held } = guarded(wanted);
     if (commands.length && held.length) say(`This runs someone else's code, so it doesn't get these from your environment: ${held.join(', ')}. To pass one on: --env <name>`);
-    await runAll({ env, ran: local.saved.ran, save: local.save, folder, commands, say, quiet: quiet(ctx), leaves: false, here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
+    await runAll({ env, ran: local.saved.ran, save: local.save, folder, commands: run, say, quiet: quiet(ctx), leaves: false, here: inPlace, ...(inPlace ? { untracked: !!ctx.log.git(['ls-files', '--others', '--exclude-standard']).out, still: () => exactly(ctx.log, work.commit) } : {}) });
+    if (twice.length) {
+      const found = await compare(ctx.log, ctx.me, work, twice, { say, env });
+      local.saved.ran.push(...found.map(({ command, code, was }) => ({ command, code, ...(was === undefined ? {} : { was }) })));
+      local.save();
+      if (found.some(({ says }) => says === 'differs')) say('When one of those was not asked for, send it back with a command that fails on it: one that says what the answer has to be.');
+      process.exitCode = found.every(({ code }) => code === 0) ? process.exitCode : 1;
+    }
   } finally { local.unlock(); }
 }
 

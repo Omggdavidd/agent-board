@@ -332,7 +332,7 @@ export function watch(keep, child) {
 export const codeOf = (code, signal) => (signal ? 128 + (constants.signals[signal] ?? 0) : Number.isInteger(code) && code >= 0 ? Math.min(code, 255) : null); // Windows has far higher ones than the board takes
 
 /** Runs one command, and gives how it ended: { code, signal, stopped }. What stops the board stops it too, and then it has no code. */
-export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say, keep = null }) => new Promise((resolve) => {
+export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say, keep = null, ms = null }) => new Promise((resolve) => {
   const child = spawn(command, { cwd: folder, shell: true, stdio, env, detached: !!keep });
   const over = keep && watch(keep, child);
   let stopped = false;
@@ -340,9 +340,15 @@ export const ends = (command, { folder, stdio = 'inherit', env = runEnv(), say, 
     stopped = true;
     if (!keep) child.kill(signal);
   };
+  const late = ms && setTimeout(() => {
+    say(`That took more than ${Math.round(ms / 60_000)} minutes, so it was stopped.`);
+    stopped = true;
+    try { process.kill(keep ? -child.pid : child.pid, 'SIGKILL'); } catch { /* it just ended */ }
+  }, ms);
   for (const signal of SIGNALS) process.on(signal, stop);
   child.once('error', (error) => say(`Could not start: ${error.message}`));
   child.once('close', (code, signal) => {
+    clearTimeout(late);
     for (const one of SIGNALS) process.off(one, stop);
     over?.();
     resolve({ code: stopped ? null : codeOf(code, signal), signal, stopped, pid: child.pid });

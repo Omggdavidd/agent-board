@@ -154,7 +154,9 @@ export function readRuns(raw, { result = false } = {}) {
     if (!command || findSecret(run.command) || findSecret(command)) return null;
     // An older copy leaves this out, and has a run that passed.
     const before = result && run.code === 0 && Number.isInteger(run.before) && run.before > 0 && run.before <= 255 ? { before: run.before } : {};
-    runs.push({ command, code: run.code, ...before, ...(run.here === true ? { here: true } : {}), ...(run.untracked === true ? { untracked: true } : {}) });
+    // How a checker's own command ended on the code before. An older copy leaves it out, and has the run on the result.
+    const was = !result && run.code !== null && Number.isInteger(run.was) && run.was >= 0 && run.was <= 255 ? { was: run.was } : {};
+    runs.push({ command, code: run.code, ...before, ...was, ...(run.here === true ? { here: true } : {}), ...(run.untracked === true ? { untracked: true } : {}) });
   }
   return runs;
 }
@@ -721,13 +723,13 @@ export function decide(board, raw, now) {
   return stored;
 }
 
-export const ran = (entry) => entry.ran.filter(({ before }) => !before).map(({ command, code, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+export const ran = (entry) => entry.ran.filter(({ before }) => !before).map(({ command, code, was, here, untracked }) => `${JSON.stringify(clean(command, 120))} (exit ${code ?? 'unknown'}${was === undefined ? '' : `, and ${was} on the code before`}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 /** Copies from before runs were kept drop a result with no proof in words, so the commands are written there too. */
 export const proofOf = (runs) => (runs?.length ? clean(`Ran ${runs.map(({ command }) => command).join(' && ')}`, 300) : '');
 /** Whether a run shows that something is wrong. With 126 and 127 a shell says that there was nothing it could run. */
 export const showsFault = ({ code }) => !!code && code !== 126 && code !== 127;
 /** What the runs of a result or a rejection show, [our words, their command] for each: what it fixed, or what is wrong with it. */
-export const shows = (entry) => (entry?.ran ?? []).filter((run) => showsFault(run) || run.before).map(({ command, before }) => [before ? 'Failed before, passes now' : 'Shown by', clean(command, 300)]);
+export const shows = (entry) => (entry?.ran ?? []).filter((run) => showsFault(run) || run.before || run.was).map(({ command, code, before, was }) => [before || (was && !code) ? 'Failed before, passes now' : was === 0 ? 'Passed before, fails now' : 'Shown by', clean(command, 300)]);
 /** An answer to a result, and those of others who were still checking it then. */
 export const answers = (first) => (first ? [first, ...(first.also ?? [])] : []);
 /** Entries from before runs were kept say nothing about them, which isn't the same as running nothing. */
