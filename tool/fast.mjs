@@ -468,10 +468,12 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   // How this project writes its commit messages: as most of the last ones, or as its own check asks.
   const lately = must(log.root, 'log', '-30', '--no-merges', '--format=%s', base).split('\n');
   let style = lately.length >= 5 && lately.filter((one) => STYLED.test(one)).length >= lately.length * 0.6;
+  /** All an agent changed, but for the store that pnpm makes in the folder when it may write nowhere else. */
+  const stage = (dir) => { must(dir, 'add', '-A'); git(dir, 'reset', '-q', '--', ':(top,glob)**/.pnpm-store/**'); };
   const land = (dir, title) => inTurn(async () => {
     const at = must(dir, 'merge-base', 'HEAD', head());
     must(dir, 'reset', '-q', '--soft', at);
-    must(dir, 'add', '-A');
+    stage(dir);
     if (git(dir, 'diff', '--cached', '--quiet').ok) return { nothing: true };
     // With the checks this project has for a commit, as anyone else's would be.
     const hooks = path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim()); // not through git() here, which turns them off
@@ -479,7 +481,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const commitAs = (message) => { const job = () => run('git', ['-C', dir, 'commit', '-q', '-m', message]); return checked('pre-commit') || checked('commit-msg') ? asClone(dir, job) : job(); };
     let made = await commitAs(style ? styled(title) : clean(title, 200));
     if (made.code !== 0 && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
-      must(dir, 'add', '-A');
+      stage(dir);
       made = await commitAs(styled(title));
       style = made.code === 0;
     }
@@ -756,7 +758,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const why = got.steers ? 'It changes files that tell agents what to do, and a person decides about those.' : got.nothing ? 'It changed nothing.' : got.refused ? `This project's own check of a commit says no: ${sentence(got.refused.trim().slice(-300), 300)}` : "It doesn't fit with what others did, after three tries.";
     if (got.steers) git(log.root, 'branch', '-f', `${branch}-${task.number}`, got.steers);
     else if (got.refused || got.torn) { // finished work, so a person gets it as it is
-      must(lane.dir, 'add', '-A');
+      stage(lane.dir);
       const as = must(lane.dir, 'commit-tree', must(lane.dir, 'write-tree'), '-p', must(lane.dir, 'merge-base', 'HEAD', head()), '-m', clean(task.title, 200));
       task.kept = `${branch}-${task.number}`;
       git(log.root, 'branch', '-f', task.kept, as);
