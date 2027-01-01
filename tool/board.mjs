@@ -715,7 +715,7 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
     if (!apart && ours.length >= FEWEST) {
       say(`Looking which of these ${ours.length} issues are about the same code …`);
       const found = sorted(ctx.log, ours.map((one) => ({ number: issuesOf(one.task)[0], title: one.title, body: one.text })), { yes });
-      if (found.groups?.some((group) => group.length > 1)) {
+      if (found.groups?.some((group) => group.flat().length > 1)) {
         unsaid = !found.shown;
         read.tasks = [...inGroups(ours, found.groups, place(ctx.log).path), ...read.tasks.filter((one) => !ours.includes(one))];
         notes.push(`${found.by} put together what is likely about the same code, so that one agent does it in one pull request. For one task each: --apart`);

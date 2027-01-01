@@ -4,7 +4,7 @@ import { chmodSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, read
 import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
+import { codeBefore, copyOfTool, crewOf, merge, neverStarted, isQuicker, orders, personMerges, pick, pullRequest, ready, said, saidBefore, STEERS, steers, trouble } from '../tool/crew.mjs';
 import { chosen } from '../tool/models.mjs';
 import { openLog } from '../tool/git.mjs';
 import { DEFAULTS, replay } from '../tool/rules.mjs';
@@ -173,8 +173,55 @@ test('a second check looks at what was sent back first, and a first one is told 
   // Not after a try that was only given up, and not after GitHub's no: nobody has looked at the work then.
   assert.doesNotMatch(told(worker('Codex')), /task of its own/);
   assert.match(told(worker('Codex'), worker('Codex')), /sent back 2 times already[^]*add web\/a-rest --title[^]*--after web\/a\n/);
+  assert.match(told(worker('Codex'), worker('Codex')), /this counts above step 3: once what was sent back is fixed and the last fix broke nothing, confirm it/);
+  const rest = orders({ job: 'check', task: { id: 'web/a-rest', tries: 1, caught: [worker('Codex'), worker('Codex')] }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main' });
+  assert.match(rest, /above step 3[^]*Name what is new when you confirm\./);
+  assert.doesNotMatch(rest, /-rest-rest/);
   assert.doesNotMatch(told(), /sent back before|rare corner/);
   assert.doesNotMatch(told({ person: 'Alex', agent: 'Crew' }), /sent back before|rare corner/);
+});
+
+test('a check looks for what stopped working, against the code the result was made from', () => {
+  const told = (id, more) => orders({ job: 'check', task: { id }, result: { id: 'b'.repeat(40) }, why: 'checks' }, { main: 'origin/main', ...more });
+  assert.match(told('web/a', { base: 'c'.repeat(12) }), /git diff c{12}\.\.\.HEAD[^]*What worked before and doesn't now\?[^\n]*git show c{12}:<file>[^\n]*Only what was asked can allow one[^]*Reject for what ordinary use runs into/);
+  assert.match(told('web/a'), /git diff origin\/main\.\.\.HEAD/);
+  assert.doesNotMatch(told('web/a'), /git show/); // git couldn't tell
+  assert.match(told('issue/3-7-12'), /each of its 3 issues, with what the maintainers decided there\. That counts above an earlier check/);
+  assert.doesNotMatch(told('issue/3'), /each of its/);
+  // And who builds is told the same, so that it doesn't have to come back.
+  const builds = (why) => orders({ job: 'build', task: { id: 'web/a' }, why }, { main: 'origin/main' });
+  assert.match(builds('starts'), /What worked before anyone began on it has to work afterwards too/);
+  assert.match(builds('fixes'), /maintainers decided counts above what a check says/);
+  assert.doesNotMatch(builds('starts'), /above what a check says/);
+});
+
+test('the code before a result is where its branch left main, also once it was merged', { skip }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agent-board-before-'));
+  try {
+    const run = (...args) => git(dir, '-c', 'user.name=A', '-c', 'user.email=a@example.com', ...args);
+    let count = 0;
+    const commit = () => { run('commit', '-qm', `${(count += 1)}`, '--allow-empty'); return run('rev-parse', 'HEAD').trim(); };
+    const log = { git: (args) => { const { status, stdout } = spawnSync('git', args, { cwd: dir, encoding: 'utf8' }); return { ok: status === 0, out: stdout }; } };
+    git(dir, 'init', '-q', '-b', 'main');
+    commit();
+    const from = commit();
+    run('switch', '-qc', 'work');
+    commit();
+    const done = commit();
+    run('switch', '-q', 'main');
+    const moved = commit();
+    assert.deepEqual(codeBefore(log, 'main', done), { base: from.slice(0, 12) });
+    run('merge', '-q', '--no-ff', '-m', 'm', 'work');
+    commit();
+    assert.deepEqual(codeBefore(log, 'main', done), { base: from.slice(0, 12) });
+    // On the main branch itself, or from somewhere else: git can't tell.
+    assert.deepEqual(codeBefore(log, 'main', moved), {});
+    assert.deepEqual(codeBefore(log, 'main', run('rev-parse', 'main').trim()), {});
+    run('switch', '-q', '--orphan', 'other');
+    assert.deepEqual(codeBefore(log, 'main', commit()), {});
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the last words of an app are the line that says why it stopped', () => {
@@ -486,6 +533,7 @@ if (mode === 'quits') { console.log('You are out of credits'); process.exit(3); 
 if (mode === 'hangs') { board('claim', task); console.log('HANGING'); setInterval(() => {}, 1000); }
 else if (orders.startsWith('Check')) {
   const id = /--result (\\S+)/.exec(orders)[1];
+  console.log('BEFORE:', /which is at (\\w+):/.exec(orders)?.[1]);
   console.log('CLAUDE.md here:', existsSync('CLAUDE.md'));
   if (mode === 'messy') { writeFileSync('readme.txt', 'changed by a test'); }
   board('check', task, ...(orders.includes('--here') ? ['--here'] : []), '--run', mode === 'messy' ? 'true' : 'test -s work.txt');
@@ -522,6 +570,7 @@ it('a crew does what is on the board, has it checked by another, and stops', { s
   const { dir, clone } = await set({ ann: 'works', bob: 'works' });
   const ran = await exec(clone, ['crew', '--build', 'ann', '--check', 'bob', '--yes'], { env });
   assert.equal(ran.code, 0, ran.err);
+  assert.equal(logs(clone).match(new RegExp(`BEFORE: ${git(clone, 'rev-parse', 'origin/main').trim().slice(0, 12)}`, 'g'))?.length, 2);
   assert.match(ran.out, /Ann finished web\/one/);
   assert.match(ran.out, /Bob confirmed web\/two/);
   assert.match(ran.out, /Stopped: there is nothing left to do/);
@@ -655,6 +704,14 @@ it('with a lot of separate work a builder gets a second session, and both start'
   const lots = Array.from({ length: 8 }, (_, n) => `lots/${n}`);
   await exec(clone, ['plan', '-', '--yes'], { input: lots.map((id) => `## ${id}\nTask\nDone when: it runs\n`).join(''), env });
   assert.match((await exec(clone, ['crew', '--dry-run', '--tasks', 'lots/0'], { env: { ...env, ...alone } })).out, /Your crew: Claude builds, Codex checks\./);
+  // One big task is what it all waits for, so a second session gains little by the guess. But the other one could start now.
+  await exec(clone, ['plan', '-', '--yes'], { input: '## two/big\nTask\nDone when: it runs\nSize: big\n## two/small\nTask\nDone when: it runs\nSize: small\n## two/next\nTask\nDone when: it runs\nAfter: two/big\n', env });
+  const dry = async (tasks) => (await exec(clone, ['crew', '--dry-run', '--tasks', tasks], { env: { ...env, ...alone } })).out;
+  assert.match(await dry('two/big,two/small'), /Your crew: Claude builds, in 2 sessions, Codex checks\./);
+  assert.match(await dry('two/big,two/next'), /Your crew: Claude builds, Codex checks\./); // it can't start yet
+  assert.doesNotMatch(await dry('two/big,two/small'), /Two are enough/);
+  await exec(clone, ['area', 'two', '--does', 'Sam'], { env });
+  assert.match(await dry('two/big,two/small'), /Your crew: Claude builds, Codex checks\./); // nobody here may take them
   const ran = going(clone, ['--tasks', lots.join(',')], alone);
   await ran.says(/Your crew: Claude builds, in 2 sessions, Codex checks\.[^]*Claude starts lots\/\d\n[^]*Claude starts lots\/\d\n/);
   ran.child.kill('SIGINT');

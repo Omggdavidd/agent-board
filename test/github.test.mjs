@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { openLog } from '../tool/git.mjs';
 import { doubts, issueTasks, online, place, pushers, withLogins } from '../tool/github.mjs';
 import { weight } from '../tool/forecast.mjs';
-import { groupsIn, inGroups } from '../tool/group.mjs';
+import { groupsIn, inGroups, inParts, sorted } from '../tool/group.mjs';
 import { plain, render } from '../tool/online.mjs';
 import { isTaskId, issuesOf } from '../tool/rules.mjs';
 import { bare, exec, git, gitAsync, repo, STAND_IN, moved } from './helpers.mjs';
@@ -468,13 +468,30 @@ describe('GitHub issues as tasks', () => {
     assert.match((await exec(clone, ['plan', '--apart'], { env })).err, /--apart goes with --issues/);
   });
 
+  it('keeps the parts a person saw, and asks again about groups an older version kept', () => {
+    const issues = Array.from({ length: 8 }, (_, n) => ({ number: n + 1, title: `t${n}`, body: '' }));
+    let kept = null;
+    let asked = 0;
+    const log = { git: () => ({ out: '' }), recall: () => kept, remember: (_, what) => { kept = JSON.parse(JSON.stringify(what)); } };
+    const run = () => { asked += 1; return { status: 0, stdout: '1,2,3,4,5,6,7,8: a.js' }; };
+    assert.deepEqual(sorted(log, issues, { run }), { groups: [[[1, 2, 3, 4], [5, 6, 7, 8]]], by: 'Claude', shown: false });
+    // Number 1 was closed since. The rest stays as it was shown, and isn't shared out again.
+    assert.deepEqual(sorted(log, issues.slice(1), { yes: true, run }), { groups: [[[2, 3, 4], [5, 6, 7, 8]]], by: 'Claude', shown: true });
+    assert.deepEqual(sorted(log, issues.slice(4), { yes: true, run }).groups, [[[5, 6, 7, 8]]]);
+    assert.equal(asked, 1);
+    kept.groups = [[1, 2, 3, 4, 5, 6, 7, 8]];
+    assert.equal(sorted(log, issues, { yes: true, run }).shown, false);
+    assert.equal(asked, 2);
+  });
+
   it('reads groups only when every issue is in exactly one, and splits what is too much for one agent', () => {
     assert.deepEqual(groupsIn('**1, 2**: a.js\n> #3: b.js', [1, 2, 3]), [[1, 2], [3]]);
     for (const said of ['', '1, 2: a', '1, 2: a\n2, 3: b', '1, 2, 3: a\n4: b', 'Group one: 1, 2, 3']) assert.equal(groupsIn(said, [1, 2, 3]), null, said);
     const tasks = Array.from({ length: 11 }, (_, n) => ({ task: `issue/${n + 99990}`, title: 'x'.repeat(140), text: 't', doneWhen: 'd', after: [] }));
     const numbers = tasks.map(({ task }) => Number(task.slice(6)));
-    const made = inGroups(tasks, [[numbers[0]], numbers.slice(1)], 'acme/app');
-    assert.deepEqual(made.map(({ task, after }) => [issuesOf(task).length, after.length]), [[8, 0], [2, 1], [1, 0]]);
+    const made = inGroups(tasks, [[numbers[0]], numbers.slice(1)].map(inParts), 'acme/app');
+    assert.deepEqual(made.map(({ task, after }) => [issuesOf(task).length, after.length]), [[5, 0], [5, 1], [1, 0]]);
+    assert.deepEqual(inGroups(tasks, [numbers.slice(0, 7), numbers.slice(7)].map(inParts), 'acme/app').map(({ task, after }) => [issuesOf(task).length, after.length]), [[4, 0], [3, 1], [4, 0]]); // as even as it can be
     assert.ok(weight({ id: 'issue/1-2-3-4' }) === 2 && weight({ id: 'issue/1' }) === 1 && weight({ size: 'big' }) === 2);
     assert.equal(made[1].after[0], made[0].task);
     for (const { task, title, text } of made) assert.ok(isTaskId(task) && title.length <= 140 && text.length < 2000 && (text === 't' || text.endsWith(` --after ${task}`)), task);
