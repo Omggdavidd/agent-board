@@ -50,17 +50,21 @@ test('packages, and what runs when they are installed', () => {
 });
 
 test('an old test that expects something else now', () => {
-  const flags = (diff) => flagsIn(filesOf(diff), { expects: true });
+  const flags = (diff) => flagsIn(filesOf(diff), { expects: true, readOld: () => diff.split('\n').filter((line) => line.startsWith('-')).map((line) => line.slice(1)).join('\n') });
   const was = '    expect(warned).toHaveBeenCalledOnce()';
   const [one, ...more] = flags(change('src/a.test.ts', ['    expect(warned).toHaveBeenCalledTimes(2)'], [was]));
   assert.deepEqual([one.kind, one.file, more.length], ['expects', 'src/a.test.ts', 0]);
-  assert.match(told([one]), /send it back:\n {2}"src\/a\.test\.ts" 1 line of what it expected went or changed, such as "expect\(warned\)/);
+  assert.match(told([one]), /send it back:\n {2}"src\/a\.test\.ts" 1 line that it had went or changed, such as "expect\(warned\)/);
   for (const line of ['  assert.equal(a, 1);', '    assert x == 1', '\tt.Errorf("no")', 'assert_eq!(a, 1);', '  a.should.equal(1)']) assert.equal(flags(change('test/a.test.ts', ['x'], [line]))[0]?.kind, 'expects', line);
   assert.deepEqual(flags(change('src/a.test.ts', [`${was};`], [was])), [], 'only how it is written');
   assert.deepEqual(flags(change('src/a.test.ts', [], [was]) + change('src/b.test.ts', [was])), [], 'moved');
+  assert.equal(flags(change('src/a.test-d.ts', [], ['        if (res.status === done) {'])).length, 0);
+  assert.equal(flags(change('src/tests/a.test-d.ts', ["if (res?.status === done) {"], ['        if (res.status === done) {']))[0]?.kind, 'expects', 'how it is used');
+  assert.deepEqual(flags(change('src/a.test.ts', [], ["import { a } from 'b';", '});', '    isSuccess,', '// remark', "it('adds', () => {"])).map(({ kind }) => kind), ['test']);
   assert.deepEqual(flags(change('src/a.test.ts', [was, '    expect(other).toBe(1)'])), [], 'only more');
   assert.deepEqual(flags(change('src/a.ts', ['x'], ['  assert(ok)'])), [], 'no test');
-  assert.deepEqual(flagsIn(filesOf(change('src/a.test.ts', ['x'], [was]))), [], 'only where it is asked for');
+  assert.deepEqual(flagsIn(filesOf(change('src/a.test.ts', ['x'], [was])), { expects: true, readOld: () => null }), [], 'the test came with this crew');
+  assert.deepEqual(flagsIn(filesOf(change('src/a.test.ts', ['x'], [was])), { readOld: () => was }), [], 'only where it is asked for');
 });
 
 test('tests that went, or are skipped', () => {

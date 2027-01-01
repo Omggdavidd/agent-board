@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
-import { commandsOf, joined, lanesOf, verdictOf } from '../tool/fast.mjs';
+import { commandsOf, failsIn, joined, lanesOf, verdictOf } from '../tool/fast.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
 
 const skip = STAND_IN || SIGNALS;
@@ -62,6 +62,12 @@ test('two tests added at the same place are both kept, and anything else that is
   const both = joined(ours, base, theirs);
   assert.ok(both.includes("test('b'") && both.includes("test('c'") && !/[<>|=]{7}/.test(both));
   assert.equal(joined(...files('a\nours\nc\n', 'a\nb\nc\n', 'a\ntheirs\nc\n')), null, 'both changed what was there');
+});
+
+test('what fails is told apart from what passes', () => {
+  const text = [' ✓ src/good.test.ts (4 tests)', ' FAIL  src/bad.test.tsx > adds > up', 'TypeCheckError: no', ' ❯ src/query/c.test.ts:12:4', 'src/d.ts(3,5): error TS2345: no', '✖ adds (test/e.test.mjs)', 'Error: version 1.2.3 of x.y'].join('\n');
+  assert.deepEqual(failsIn(text), ['src/bad.test.tsx', 'src/query/c.test.ts', 'src/d.ts', 'test/e.test.mjs']);
+  assert.deepEqual(failsIn(''), []);
 });
 
 /** An agent that goes by what it is asked. `mode` says how it is different. */

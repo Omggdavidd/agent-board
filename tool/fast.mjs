@@ -163,6 +163,16 @@ Fix everything there that is really wrong, and add a test for it. If you're sure
 /** What a checker decided, by the last line that says so. Null without one. */
 export const verdictOf = (text) => /VERDICT:\s*(CONFIRM|REJECT)\W*$/i.exec(text.trim())?.[1].toUpperCase() ?? null;
 
+/** The files that the output of a failed test run names as failing. Those that pass are often named too. */
+export function failsIn(text) {
+  const files = new Set();
+  for (const line of text.split('\n')) {
+    if (!/\bfail|\berror\b|[✗✖×]|❯ \S+:\d/i.test(line)) continue;
+    for (const [file] of line.matchAll(/[\w@.-]+(?:\/[\w@.-]+)*\.\w+(?=[:(\s>)]|$)/g)) if (CODE.test(file)) files.add(file);
+  }
+  return [...files].slice(0, 200);
+}
+
 /**
  * Two who add tests at the same place of one file both want theirs, and no agent is needed for that. Null when more is
  * torn than such a place, or when the brackets no longer add up.
@@ -445,7 +455,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let asked = false;
   const failing = []; // on the main branch already
   const quietly = (command) => `nice -n 12 sh -c '${command.replaceAll("'", "'\\''")}'`;
-  let repairing = false;
+  const inHand = new Set(); // the repairs at work, each { files }
   const mends = [];
   const runs = new Map();
   const good = []; // the parts that pass there
@@ -490,7 +500,10 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       await agent(lane, `Your work isn't in yet: this fails with it, and passed before anyone began.\n${wrapped('output', `$ ${part}\n${text.slice(-4000)}`)}\nPut it right without undoing what the task asked for, run that command again, and stop.`, task);
     }
   }
-  async function wholeRun(gently = true) {
+  // One at a time, as all of them use one folder: two at once once made each other fail, and a finished job was called broken.
+  let turnOf = Promise.resolve();
+  const wholeRun = (gently = true) => { const mine = turnOf.then(() => oneRun(gently)); turnOf = mine.catch(() => {}); return mine; };
+  async function oneRun(gently) {
     const dir = await ready;
     if (!dir) return { code: 0, text: '' };
     const at = head();
@@ -502,7 +515,15 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (stopping) return result;
     runs.set(at, result);
     tell(`the whole test run on ${landings} ${landings === 1 ? 'piece' : 'pieces'} together: ${result.code === 0 ? 'passes' : 'FAILS'}, in ${minutes(Date.now() - began)}`);
-    if (result.code !== 0 && !repairing && left) { repairing = true; mends.push(result); wake(); }
+    // What fails for the first time gets someone of its own. It doesn't wait until what failed before is repaired.
+    const others = new Set([...inHand].flatMap((one) => one.files));
+    const files = failsIn(result.text);
+    if (result.code !== 0 && left && (!inHand.size || (inHand.size < 3 && files.some((file) => !others.has(file))))) {
+      const repair = { files, others: [...others], text: result.text };
+      inHand.add(repair);
+      mends.push(repair);
+      wake();
+    }
     return result;
   }
   function suiteSoon() {
@@ -752,9 +773,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     left += 1;
     tell(`${lane.name} repairs the whole test run`);
     fresh(lane.dir);
-    await agent(lane, `Something else first. The work of several came together, and the whole test run fails now. Your folder is at the newest state.\n\n${task.words}\n\nFind out why, and repair it without undoing anyone's work. Here you may run the part that fails. Then stop.`, null);
+    await agent(lane, `Something else first. The work of several came together, and the whole test run fails now. Your folder is at the newest state.\n\n${task.words}\n\nFind out why, and repair it without undoing anyone's work.${result.others.length ? ` Someone else repairs what fails in ${result.others.slice(0, 10).join(', ')}: leave that to them.` : ''} Here you may run the part that fails. Then stop.`, null);
     const got = stopping ? {} : await bringIn(lane, task, task.title);
-    repairing = false;
+    inHand.delete(result);
     suiteSoon();
     if (!got.commit) return settle(task, 'done'); // the run at the very end decides
     task.commits.push(got.commit);

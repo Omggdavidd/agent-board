@@ -40,7 +40,8 @@ const SETTINGS = /(?:^|\/)(?:\.github\/(?:workflows|actions)\/|\.circleci\/|\.gi
 const SKIPS = /\b(?:describe|it|test|suite|context|bench)(?:\.\w+)*\.(?:skip|only|todo|fixme)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|@(?:pytest\.mark\.(?:skip|xfail)|unittest\.skip|Disabled|Ignore)\b|\bpytest\.skip\(|\bt\.Skip(?:f|Now)?\(|#\[ignore\b|^\s*(?:describe|it|test|suite)\b.*\bskip:\s*(?:true|['"`])/;
 const TEST = /^\s*(?:(?:it|test|specify)(?:\.\w+(?:\([^)]*\))?)*\s*\(|(?:async\s+)?def\s+test_\w*|func\s+Test\w+\(|#\[(?:tokio::)?test\]|@Test\b|(?:it|test|specify)\s+['"])/;
 
-const EXPECTS = /\b(?:expect|assert\w*|should|verify|require)\b\s*[.(!]|\bt\.(?:Error|Fatal)f?\(|^\s*assert\s|\.(?:to[A-Z]\w*|should)\(/;
+// Not a line that only brings something in, names a test, closes one or remarks on it.
+const SAYS = /^(?!\s*(?:import\b|from\b|export\b|\/\/|\/?\*|#(?!\[)|(?:describe|it|test)\b[.(]))(?=.*\w.*\w.*\w)/;
 const bare = (text) => text.replace(/[\s;,]/g, '');
 
 /** What a test is called, without what is around it. One whose name is on the next line has none here, and isn't counted. */
@@ -93,8 +94,10 @@ export function flagsIn(files, { read = () => null, readOld = () => null, own = 
       if (fresh.length) add('package', file, fresh[0][0], `${fresh.length === 1 ? 'a line' : `${fresh.length} lines`} of what it installs changed`);
     }
     if (TESTS.test(file) && CODE.test(file)) {
-      const other = gone || !expects ? [] : taken.filter(([, text]) => EXPECTS.test(text) && !stays.has(bare(text)));
-      if (other.length) add('expects', file, null, `${other.length} ${other.length === 1 ? 'line' : 'lines'} of what it expected went or changed, such as ${JSON.stringify(clean(findSecret(other[0][1], own) ? '(left out)' : other[0][1].trim(), 160))}`);
+      // As it was before anyone here began: what one of them wrote and another changed is their own business.
+      const then = expects && !gone ? new Set((readOld(was ?? file) ?? '').split('\n').map(bare)) : null;
+      const other = !then ? [] : taken.filter(([, text]) => then.has(bare(text)) && SAYS.test(text) && !/^[\w\s,{}]*$/.test(text) && !stays.has(bare(text)));
+      if (other.length) add('expects', file, null, `${other.length} ${other.length === 1 ? 'line' : 'lines'} that it had went or changed, such as ${JSON.stringify(clean(findSecret(other[0][1], own) ? '(left out)' : other[0][1].trim(), 160))}`);
       if (gone) { const many = without(taken, came); if (many || !taken.some(([, text]) => TEST.test(text))) add('test', file, null, `deleted${many ? `, with ${many} test${many === 1 ? '' : 's'} that ${many === 1 ? 'is' : 'are'} nowhere else now` : ''}`); } else {
         const fewer = without(taken, came) - without(added, went);
         if (fewer > 0) add('test', file, null, `has ${fewer} test${fewer === 1 ? '' : 's'} fewer`);
@@ -117,7 +120,7 @@ const KINDS = {
   install: 'Runs by itself when someone installs this',
   package: 'Brings in other people\'s code. Was it asked for, and is it the one that was meant?',
   test: 'Tests that no longer run. Was that asked for?',
-  expects: 'A test that was there before expects something else now. Did the task ask for exactly that? If not, what worked before gives another answer now, and the test was changed to fit: send it back',
+  expects: 'A test that was there before was changed. Run it as it was on the work. When it fails, or its types no longer fit, people who use this the same way are broken too. Unless the task asks for exactly that, send it back',
   steers: 'Changes what runs or tells agents what to do. Was that asked for?',
 };
 /** The flags in words, a few of each kind; '' without any. */
