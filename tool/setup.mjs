@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BoardError } from './git.mjs';
 import { append, child, drop, spans } from './jsonedit.mjs';
+import { onlyOf } from './rules.mjs';
 import { isPrefix } from './secrets.mjs';
 import { TOOL } from './text.mjs';
 
@@ -457,9 +458,6 @@ export function doctor(root, log, me, now, { id, apps, remotes }) {
   }
   return lines;
 }
-
-/** The apps a project allows, by name. Anything that can't be read as that allows none: better too few than one too many. */
-export const onlyOf = (value) => (Array.isArray(value) && value.every((app) => typeof app === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(app)) ? value : []);
 
 /** Where a board is kept, from the file that says so. */
 export function readBoard(from, log) {

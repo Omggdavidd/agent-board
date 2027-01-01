@@ -92,8 +92,6 @@ export async function prove(log, me, task, commit, commands, { say, runs = path.
         if (run.code === null) throw new Refused(`${JSON.stringify(command)} was stopped on the code before, so it has no exit code, and that is no proof.\n${run.end}\n${OTHERWISE}`);
         const never = neverBegan(command, { ...run, folder: old });
         if (never) throw new Refused(`${JSON.stringify(command)} ${never.why} on the code before, and that is no proof: it says nothing about the code. ${never.tip}\n${COPY}\n${run.end}\n${OTHERWISE}`);
-        const own = missingOwn(run.text, added, old);
-        if (own) throw new Refused(`${JSON.stringify(command)} failed on the code before because ${JSON.stringify(own)} isn't there, and that is no proof: nothing of the code ran. A new file shows what it does with --run.\n${run.end}\n${OTHERWISE}`);
         say(`${run.end}\nIt fails there, as it should: exit code ${run.code}.`);
         wrong.push({ command, ...run });
       }

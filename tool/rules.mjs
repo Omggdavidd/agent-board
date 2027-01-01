@@ -896,3 +896,6 @@ export function checksHere(board, task, who) {
 export function sortedAreas(board) {
   return [...(board?.areas?.values() ?? [])].sort((a, b) => (a.name === 'all') - (b.name === 'all') || a.name.localeCompare(b.name));
 }
+
+/** The apps a project allows, by name. Anything that can't be read as that allows none: better too few than one too many. */
+export const onlyOf = (value) => (Array.isArray(value) && value.every((app) => typeof app === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(app)) ? value : []);

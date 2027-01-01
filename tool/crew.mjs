@@ -13,9 +13,8 @@ import { onMain, readIt } from './goals.mjs';
 import { FINDS, MOST_FINDS, aboutFind, hunts, isFind, lookFor } from './hunt.mjs';
 import { repeats, sentBack } from './mistakes.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
-import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, same, samePerson, shows } from './rules.mjs';
+import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, onlyOf, same, samePerson, shows } from './rules.mjs';
 import { bring } from './packages.mjs';
-import { onlyOf } from './setup.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
 
@@ -1435,6 +1434,7 @@ export function personMerges(log, main) {
  */
 export function mayUse(log) {
   const lists = log.only ? [log.only] : [];
+  let unread = false;
   let main = null;
   try { main = mainOf(log); } catch { /* no main branch yet, so nothing there */ }
   const file = '.agent-board/board.json';
@@ -1442,11 +1442,11 @@ export function mayUse(log) {
     try {
       const { only } = JSON.parse(log.git(['cat-file', 'blob', `${main}:${file}`]).out);
       if (only !== undefined) lists.push(onlyOf(only));
-    } catch { lists.push([]); } // it may hold a limit, and nobody can tell which
+    } catch { lists.push([]); unread = true; } // it may hold a limit, and nobody can tell which
   }
-  return lists.length ? lists.reduce((all, one) => all.filter((app) => one.includes(app))) : null;
+  return lists.length ? Object.assign(lists.reduce((all, one) => all.filter((app) => one.includes(app))), unread && { unread }) : null;
 }
-export const notHere = (app, may) => `${clean(app, 40)} isn't allowed on this project. ${may.length ? `Only ${may.join(' and ')} may see it` : 'No app may see it'}, as .agent-board/board.json says. A person can change that with a commit: ${TOOL} init --only ${[...may, 'another'].join(',')}`;
+export const notHere = (app, may) => (may.unread ? ".agent-board/board.json on your main branch can't be read, and it may say that a person merges, or which apps may see this project. So no agent starts. Repair it there first." : `${clean(app, 40)} isn't allowed on this project. ${may.length ? `Only ${may.join(' and ')} may see it` : 'No app may see it'}, as .agent-board/board.json says. A person can change that with a commit: ${TOOL} init --only ${[...may, 'another'].join(',')}`);
 
 /** Who let crews merge, so the one who starts this can see whether that was a person they know of. */
 function allowedBy(board) {

@@ -21,6 +21,7 @@ const OWN = [
   [/\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? (?:\d{1,2} )?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? (?:\d{1,2},? )?\d{0,4}/g, '<time>'],
   [/\b\d{13}\b/g, '<time>'],
   [/\b\d+(?:[.,]\d+)?\s?(?:ns|µs|us|ms|s|secs?|seconds?|m|mins?|minutes?)\b/g, '<long>'],
+  [/^(\s*Duration\s+<long>) \(.*\)$/gm, '$1'], // how Vitest divides the time
   [/\b(duration_ms:?|heapUsed:?|rss:?) ?\d+(?:\.\d+)?/gi, '$1 <n>'],
   [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>'],
   [/(\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])):\d{2,5}\b/g, '$1:<port>'],

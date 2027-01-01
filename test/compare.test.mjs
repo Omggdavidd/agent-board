@@ -20,6 +20,7 @@ test('what differs by itself from run to run is no difference', () => {
   const lines = (at, n) => plain(`started ${at} on http://localhost:${n}\n\u001b[32m✓\u001b[0m adds (${n % 90}ms)\nDuration  ${n / 100}s (transform ${n}ms)\n(node:${n}) a warning\nwrote /var/folders/wg/k_5m/T/run-${n}/x.txt and ${'/private/tmp/here'}/a.mjs:3\nid 3f2b8c1e-0000-4000-8000-${String(n).padStart(12, '0')}\n# duration_ms ${n}.25`, '/private/tmp/here');
   assert.deepEqual(lines('2027-01-01T04:10:11.123Z', 4123), lines('2027-01-02T14:09:01.9Z', 51877));
   assert.match(lines('10:11', 1).join('\n'), /<here>\/a\.mjs:3/, 'a place in the code stays');
+  assert.deepEqual(plain('   Duration  1.02s (transform 43%, import 40%, tests 16%)'), plain('   Duration  980ms (tests 52%, import 30%, transform 17%)'));
   assert.notDeepEqual(plain('total 41'), plain('total 42'));
   assert.notDeepEqual(plain('/about/me'), plain('/about/me/'));
   assert.notDeepEqual(plain('200 {"id":12345}'), plain('200 {"id":54321}'));
