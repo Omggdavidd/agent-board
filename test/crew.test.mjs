@@ -23,6 +23,9 @@ test('a crew is made from the apps on this computer, and the one that checks is 
   // Grok only joins when it is named, or when there is nobody else to check.
   assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'grok', 'agy'), 2)), ['Claude1 build', 'Codex1 build', 'Antigravity1 check']);
   assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'grok'), 2)), ['Claude1 build', 'Grok1 check']);
+  // Copilot checks when others can build.
+  assert.deepEqual(jobs(crewOf({}, settings(), has('claude', 'codex', 'copilot', 'agy'), 2)), ['Claude1 build', 'Codex1 build', 'Antigravity1 check', 'Copilot1 check']);
+  assert.deepEqual(jobs(crewOf({}, settings(), has('copilot', 'agy'), 2)), ['Copilot1 build', 'Antigravity1 check']);
   assert.deepEqual(jobs(crewOf({ build: 'grok', check: 'claude' }, settings(), has('claude', 'grok'))), ['Grok1 build', 'Claude1 check']);
   // On a computer with room for it, a second session of each is there for when there is enough to do.
   const many = crewOf({}, settings(), has('claude', 'codex', 'agy'), 8);

@@ -61,7 +61,8 @@ const exactly = (command) => [`[${command[0]}]${command.slice(1)}`, `${command} 
  * `named` means that it only joins when a person names it, and `small` that it gets no big task. That is Grok today: once
  * its memory is full and it has summed up, xAI's service often refuses its next request (late December 2026), which ends
  * the run. It also took more than twice as long as the others here. `resumes` means that the same session can go on
- * after that, which is tried once.
+ * after that, which is tried once. `checks` means that it checks when nobody said who does what and there are others to
+ * build: twice Copilot's own safety check ended its first build after eight minutes, and it was quick at small things.
  */
 const APPS = {
   claude: { name: 'Claude', bin: 'claude', args: ({ job, to, model = [] }) => ['-p', ...model, '--permission-mode', 'auto', '--disallowedTools', ...[...refused(job), ...toMain(job, to)].map((command) => `Bash(${command}:*)`)], hint: '\nWrite files with your Write or Edit tool, not from a shell command: a long command can be refused.', usual: { build: 8, check: 2, fix: 8 }, helpers: true },
@@ -86,7 +87,7 @@ const APPS = {
     args: ({ common, model = FLAGS.deepseek('deepseek-flash', 'high') }) => ['exec', ...model, '--ignore-user-config', '--disable', 'apps', '--sandbox', 'workspace-write', '--add-dir', common, ...['approval_policy="never"', 'sandbox_workspace_write.network_access=true', 'shell_environment_policy.exclude=["DEEPSEEK_API_KEY"]', 'model_provider="deepseek"', 'model_providers.deepseek={name="DeepSeek",base_url="https://api.deepseek.com/",wire_api="responses",env_key="DEEPSEEK_API_KEY"}'].flatMap((one) => ['-c', one]), '-'],
     note: "DeepSeek's own service gets the code it works on. Its terms don't say whether that is used for training, how long it's kept or where, and its privacy policy stores personal data in China. So ask your team first. Each use is paid for with your key.",
   },
-  copilot: { name: 'Copilot', bin: 'copilot', args: ({ prompt }) => ['-p', prompt, '--assisted-approval', '--no-ask-user'], given: true },
+  copilot: { name: 'Copilot', bin: 'copilot', args: ({ prompt }) => ['-p', prompt, '--assisted-approval', '--no-ask-user'], given: true, checks: true },
 };
 const ALSO = { gemini: 'antigravity', agy: 'antigravity' };
 
@@ -110,9 +111,11 @@ export function crewOf({ build, check }, log, has = here, cores = availableParal
     if (!found.length) throw new Refused(`None of these agent apps is on this computer: ${Object.keys(APPS).join(', ')}. For another one, see: crew in the help.`);
     // With one app, a second session of it checks: never the one that did the work.
     const checker = found.includes('antigravity') && found.length > 1 ? 'antigravity' : found.at(-1);
-    const build = (found.length > 1 ? found.filter((app) => app !== checker) : found).map((app) => [app, 'build']);
+    const rest = found.length > 1 ? found.filter((app) => app !== checker) : found;
+    const checks = rest.filter((app) => APPS[app].checks && rest.length > 1);
+    const build = rest.filter((app) => !checks.includes(app)).map((app) => [app, 'build']);
     spares = Math.max(0, Math.min(build.length, Math.floor(cores / 2) - build.length));
-    jobs = [...build, [checker, 'check'], ...build.slice(0, spares)];
+    jobs = [...build, [checker, 'check'], ...checks.map((app) => [app, 'check']), ...build.slice(0, spares)];
   } else jobs = [...names(build ?? '').map((app) => [app, 'build']), ...names(check ?? '').map((app) => [app, 'check'])];
   if (!jobs.length) throw new Refused('Say who builds and who checks: crew --build claude,codex --check grok');
   if (jobs.length > 12) throw new Refused('A crew has at most 12 agents.');
