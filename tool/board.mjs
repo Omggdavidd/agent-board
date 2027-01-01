@@ -15,13 +15,14 @@ import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
-import { holdsUp } from './forecast.mjs';
+import { forecast, holdsUp } from './forecast.mjs';
 import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
 import { howTo, readPlan, rounds } from './plan.mjs';
+import { isRecent, readers, research } from './research.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
 import { asUsed, isOff as uncounted, reading, spend } from './spend.mjs';
@@ -105,6 +106,11 @@ Running several agents
                                     git config agentboard.crew.<name> "<command that reads its task from standard input>"
 
 Adding
+  research <file or "what it is">   before a big piece of work: your agents look at what others built, where it failed, who
+                                    knows it best and what is proven. Another app opens the sources again. Writes
+                                    research.md, and puts what held up on the board. Shows what it will do and asks first
+       --minutes 20                 how long at most. --who claude,codex,grok picks the apps
+       --notes <folder>             what you saved from places they can't read: text, links, pictures
   plan                              how to turn a page, an issue or an idea into tasks for several agents at once
   plan <file> [--yes]               shows the tasks in it and what can run at the same time, and asks first; then puts
                                     all of them on the board
@@ -171,6 +177,7 @@ const COMMANDS = {
   say: { args: ['task', 'text'], run: simple('say') },
   plan: { args: ['file?'], options: { yes: flag, issues: text, apart: flag }, run: planWork },
   add: { args: ['task'], options: { title: text, about: text, 'done-when': text, after: text }, run: add },
+  research: { args: ['about?'], options: { minutes: text, who: text, notes: text, out: text, yes: flag }, run: startResearch },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
   people: { args: [], options: { json: flag }, run: showPeople },
@@ -743,6 +750,8 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
   if (near.length) say(`\n${near.join('\n')}`);
   const late = holdsUp(parts.flat().map(({ task: id, after }) => ({ id, after })));
   for (const { task: id, size } of parts.flat()) if (size === 'big' && late.get(id).size) say(`\n${id} is big, and ${few([...late.get(id)], 6)} can't start before it. In two parts that meet at a written-down point, it would be over sooner.`);
+  const work = forecast(parts.flat().map(({ task: id, after, size }) => ({ id, after, size })), 1).alone;
+  if (file && (count >= 5 || work > 45 || parts.flat().some((one) => one.size === 'big')) && !isRecent(board, ctx.log.now()) && readers().length) say(`\nThis is a big one: about ${work} minutes of work for one agent. It pays to see first what others built and where they failed. It takes at most 20 minutes, and nothing starts without a yes: ${TOOL} research ${file.includes('\n') || !/^[\w./-]+$/.test(file) ? '<the page>' : file}`);
   // Someone outside can change an issue between the look at it and the yes, so a yes counts only for the words shown.
   const strangers = Object.fromEntries(parts.flat().filter((one) => one.theirs).map((one) => [one.task, createHash('sha256').update(`${one.title}\n${one.text}`).digest('hex')]));
   const before = ctx.log.recall('issues') ?? {};
@@ -1351,6 +1360,30 @@ function whileYouWorked(ctx) {
 function startCrew(ctx, _args, options) {
   if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
   return crew(ctx, options, { say, current, put, agreed });
+}
+
+function startResearch(ctx, args, options) {
+  if (isOff(ctx.log)) throw new BoardError(ABOUT_OFF);
+  return research(ctx, args, options, {
+    say, current, agreed, tool: TOOL,
+    put: (entries) => {
+      // One that is refused, such as for what looks like a key in an address, doesn't take the others with it.
+      const good = entries.filter((entry) => { try { fits(ctx, entry); return true; } catch (error) { if (error instanceof Refused) return false; throw error; } });
+      const refused = entries.length - good.length;
+      if (!good.length) return { count: 0, refused };
+      // By the board as it is when they are written: someone else's finding may have the name by then.
+      ctx.log.append((board) => {
+        const names = new Set([...board.findings.keys(), ...board.tasks.keys()]);
+        return good.map((entry) => {
+          let { name } = entry;
+          for (let n = 2; names.has(name); n += 1) name = `${entry.name}-${n}`;
+          names.add(name);
+          return { who: ctx.me, ...entry, name };
+        });
+      });
+      return { count: good.length, refused };
+    },
+  });
 }
 
 function showOnline(ctx) {

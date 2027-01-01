@@ -82,7 +82,7 @@ const APPS = {
 };
 const ALSO = { gemini: 'antigravity', agy: 'antigravity' };
 
-const here = (bin) => spawnSync('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
+export const here = (bin) => spawnSync('sh', ['-c', 'command -v -- "$1"', 'sh', bin], { stdio: 'ignore' }).status === 0;
 
 /**
  * Who runs, from --build and --check, or from what this computer has. When nobody said who, there is a second
