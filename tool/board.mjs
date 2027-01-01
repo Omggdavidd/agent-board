@@ -16,11 +16,11 @@ import { doubts, issueTasks, online, place, pushers, shareable, withLogins } fro
 import { crew } from './crew.mjs';
 import { hook } from './hook.mjs';
 import { holdsUp } from './forecast.mjs';
-import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
+import { ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
-import { FEWEST, inGroups, issuesOf, sorted } from './group.mjs';
+import { FEWEST, inGroups, sorted } from './group.mjs';
 import { howTo, readPlan, rounds } from './plan.mjs';
 import { findSecret, isPrefix } from './secrets.mjs';
 import { ABOUT_OFF, APPS, FILES, FOLDER, REFS, asGit, doctor, hookPrint, inOurs, isOff, lastRan, plan, reach, readBoard, removal, remove, shared, steps, write } from './setup.mjs';
@@ -691,8 +691,9 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
     }
   };
   let board = current(ctx);
-  const inGroup = new Map([...board.tasks.keys()].filter((id) => id.startsWith('issues/')).flatMap((id) => issuesOf(id).map((number) => [`issue/${number}`, id])));
-  const isThere = (id) => board.tasks.has(id) || inGroup.has(id);
+  const inGroup = new Map([...board.tasks.keys()].filter((id) => issuesOf(id).length > 1).flatMap((id) => issuesOf(id).map((number) => [`issue/${number}`, id])));
+  const isThere = (id) => board.tasks.has(id) || (!file && inGroup.has(id));
+  let unsaid = false; // groups that nobody saw before
   const { notes = [], ...read } = file ? readPlan(page()) : { left: [], wrong: [], ...issueTasks(ctx.log, issues, isThere) };
   const entries = (from) => from.flat().map(({ task: id, title, text: about, doneWhen, after, size }) => ({ type: 'add', task: id, title, ...(about ? { text: about } : {}), doneWhen, ...(after.length ? { after } : {}), ...(size ? { size } : {}) }));
   if (!file) {
@@ -713,11 +714,13 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
     const ours = read.tasks.filter((one) => !one.theirs && !isThere(one.task));
     if (!apart && ours.length >= FEWEST) {
       say(`Looking which of these ${ours.length} issues are about the same code …`);
-      const found = sorted(ctx.log, ours.map((one) => ({ number: issuesOf(one.task)[0], title: one.title, body: one.text })));
-      if (found) {
+      const found = sorted(ctx.log, ours.map((one) => ({ number: issuesOf(one.task)[0], title: one.title, body: one.text })), { yes });
+      if (found.groups?.some((group) => group.length > 1)) {
+        unsaid = !found.shown;
         read.tasks = [...inGroups(ours, found.groups, place(ctx.log).path), ...read.tasks.filter((one) => !ours.includes(one))];
         notes.push(`${found.by} put together what is likely about the same code, so that one agent does it in one pull request. For one task each: --apart`);
-      } else notes.push('Nobody here could say which are about the same code: that takes the claude or codex command, signed in. So each is a task of its own, and two may change the same file.');
+      } else if (found.groups) notes.push(`${found.by} saw no two that are likely about the same code.`);
+      else notes.push('Nobody here could say which are about the same code: that takes the claude or codex command, signed in. So each is a task of its own, and two may change the same file.');
     }
   }
   const parts = rounds(read, isThere);
@@ -746,6 +749,7 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
   const unseen = Object.keys(strangers).filter((id) => before[id] !== strangers[id]);
   if (unseen.length) ctx.log.remember('issues', { ...before, ...strangers });
   if (yes && unseen.length) throw new Refused(`Nothing was written. Nobody saw these words here before, and someone outside the team wrote them: ${unseen.join(', ')}. They are above now. Show them to the person you work for, and run the same again once they say yes.`);
+  if (yes && unsaid) throw new Refused('Nothing was written. Nobody saw these groups before, and which issues go together is a guess. They are above now. Show them to the person you work for, and run the same again once they say yes.');
   if (!yes) {
     if (!process.stdin.isTTY || !process.stdout.isTTY || ctx.me.agent || ctx.me.unknown) return say(`\nNothing is on the board yet. Agents: show this list to the person you work for${Object.keys(strangers).length ? ', with what outsiders wrote' : ''}, and ${file ? 'change the file until they agree' : 'name only the numbers they want'}. Once they say yes, run it again with --yes.`);
     if (!(await agreed('\nPut them on the board? [y/N] '))) return say('Nothing was put on the board.');

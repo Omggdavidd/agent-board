@@ -29,6 +29,8 @@ export const SKEW = 10 * MINUTE;
 export class Refused extends Error {}
 
 export const isTaskId = (id) => typeof id === 'string' && TASK_ID.test(id) && !id.includes('//') && !id.includes('..');
+/** The GitHub issues a task is for, by its name: issue/7, or issue/3-7-12 for several that one agent does together. */
+export const issuesOf = (id) => (/^issue\/\d+(?:-\d+)*$/.test(id) ? id.slice(6).split('-').map(Number) : []);
 export const isAreaName = (name) => isTaskId(name) && !name.includes('/');
 /** What sort of thing a finding is, in the team's own word: decision, endpoint, schema. */
 export const isKind = (kind) => typeof kind === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(kind);
@@ -641,6 +643,7 @@ function apply(board, event) {
   if (!known && event.type !== 'add' && event.type !== 'claim') throw new Refused(`${event.task} isn't on the board. Claim it to add it.`);
   // A copy, kept only if the rule passes: a refused entry must leave no half-made change behind.
   const task = known ? { ...known, notes: [...known.notes], talk: [...known.talk], takenBack: [...known.takenBack] } : newTask(event.task, event.at);
+  if (!known && board.deciding) notTwice(board, event);
   RULES[event.type](task, event, board.config, !known, board);
   if (event.type === 'claim' && known?.state === 'to-check') event.tookBack = known.result.id;
   if (event.type === 'claim' && known?.holder && !same(known.holder, event.who)) event.lost = { who: known.holder, quiet: Math.max(0, event.at - known.seen) };
@@ -649,6 +652,17 @@ function apply(board, event) {
   }
   if (!event.late) task.changedAt = event.at; // an older copy skips those, and sees all else the same
   board.tasks.set(event.task, task);
+}
+
+/** An issue is in one task at a time. Who has the group may put one back that they leave out of it. */
+function notTwice(board, { task, who }) {
+  const numbers = issuesOf(task);
+  if (!numbers.length) return;
+  for (const one of board.tasks.values()) {
+    if (one.state === 'done' || same(one.holder ?? one.result?.who, who)) continue;
+    const both = issuesOf(one.id).filter((number) => numbers.includes(number));
+    if (both.length) throw new Refused(`${both.map((number) => `#${number}`).join(', ')} ${both.length === 1 ? 'is' : 'are'} in ${one.id} already, which is on the board (${STATES[one.state]}).`);
+  }
 }
 
 /** Takes this name out of the links that other findings have on that side, but for the ones to keep. */

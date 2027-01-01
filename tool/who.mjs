@@ -94,3 +94,6 @@ function nearest(found) {
   }
   return found;
 }
+
+/** What a session of an app sets. The agents started here must not think they are the one that started them. */
+export const MARKS = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CODEX_THREAD_ID', 'CODEX_CI', 'GEMINI_CLI', 'GEMINI_SESSION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_AGENT', 'GROK_SESSION_ID', 'COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'CURSOR_AGENT', 'OPENCODE', 'OPENCODE_SESSION_ID', 'AI_AGENT', 'AGENT_BOARD_AS'];

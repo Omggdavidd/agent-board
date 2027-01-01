@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { LIMITS, clean } from './rules.mjs';
+import { LIMITS, clean, issuesOf } from './rules.mjs';
+import { MARKS } from './who.mjs';
 
 /** From how many issues it's worth sorting them, and the most that go to one agent. */
 export const FEWEST = 4;
@@ -44,31 +45,23 @@ export function groupsIn(said, wanted) {
   return all.length === wanted.length && new Set(all).size === all.length && wanted.every((number) => all.includes(number)) ? groups : null;
 }
 
-// It gets words only: no tools, or a sandbox that can't write or go online, in an empty folder where no project's hooks are.
+// It gets words only: no tools and none of this person's servers, or a sandbox that can't write or go online. And it starts in
+// an empty folder, where no project's hooks are.
 const SORTERS = [
   { name: 'Claude', bin: 'claude', args: ['-p', '--model', 'sonnet', '--effort', 'low', '--tools', '', '--strict-mcp-config', '--no-session-persistence'] },
-  { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '-c', 'model_reasoning_effort="low"', '-'] },
+  { name: 'Codex', bin: 'codex', args: ['exec', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--disable', 'apps', '-s', 'read-only', '-c', 'model_reasoning_effort="low"', '-'] },
 ];
 
-/**
- * Sorts issues, each { number, title, body }, by asking the first app here that answers: { groups, by }, or null when
- * none does. The same issues get the same answer as before, so what a person says yes to is what they were shown.
- */
-export function sorted(log, issues, run = spawnSync) {
-  const key = createHash('sha256').update(JSON.stringify(issues)).digest('hex');
-  const before = log.recall('groups');
-  if (before?.key === key) return before;
+/** Asks the first app here that answers, or null. */
+function ask(log, issues, run) {
   const asked = question(issues, places(log));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE(?!_CONFIG_DIR$)|CODEX_(?!HOME$)|AI_AGENT|AGENT_BOARD|GIT_|DEEPSEEK_)/.test(name)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !MARKS.includes(name) && !/^(?:GIT_|DEEPSEEK_|CLAUDE_CODE_EFFORT_LEVEL$)/.test(name)));
   const cwd = mkdtempSync(path.join(tmpdir(), 'agent-board-'));
   try {
     for (const { name, bin, args } of SORTERS) {
       const { status, stdout } = run(bin, args, { cwd, env, input: asked, encoding: 'utf8', timeout: 90_000, maxBuffer: 1 << 24, windowsHide: true });
       const groups = status === 0 && groupsIn(stdout, issues.map(({ number }) => number));
-      if (!groups) continue;
-      const found = { key, groups, by: name };
-      log.remember('groups', found);
-      return found;
+      if (groups) return { groups, by: name };
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -76,8 +69,23 @@ export function sorted(log, issues, run = spawnSync) {
   return null;
 }
 
-/** The issues a task is for, by its name: issue/7, or issues/3-7-12 for a group. */
-export const issuesOf = (id) => (/^(?:issue\/\d+|issues\/\d+(?:-\d+)+)$/.test(id) ? id.split('/')[1].split('-').map(Number) : []);
+/**
+ * Sorts issues, each { number, title, body }: { groups, by, shown }, where no groups means that no app here could tell.
+ * A person says yes to what they were shown. So that is kept, also when it was none, and it still holds for a part of
+ * those issues. `shown` is false when nobody saw these groups before.
+ */
+export function sorted(log, issues, { yes = false, run = spawnSync } = {}) {
+  const mark = ({ number, title, body }) => createHash('sha256').update(JSON.stringify([number, title, body])).digest('hex').slice(0, 16);
+  const before = log.recall('groups');
+  if (before && issues.every((one) => before.marks?.[one.number] === mark(one)) && (before.groups || yes)) {
+    const wanted = new Set(issues.map(({ number }) => number));
+    const groups = before.groups?.map((group) => group.filter((number) => wanted.has(number))).filter((group) => group.length);
+    return { groups, by: before.by, shown: true };
+  }
+  const found = ask(log, issues, run);
+  log.remember('groups', { marks: Object.fromEntries(issues.map((one) => [one.number, mark(one)])), ...found });
+  return { ...found, shown: false };
+}
 
 /** One task for each group. More than one agent should do goes in parts, one after the other, so that they don't clash. */
 export function inGroups(tasks, groups, repository) {
@@ -98,16 +106,17 @@ export function inGroups(tasks, groups, repository) {
 
 function together(tasks, numbers, repository) {
   const names = numbers.map((number) => `#${number}`);
+  const task = `issue/${numbers.join('-')}`;
   return {
-    task: `issues/${numbers.join('-')}`,
+    task,
     title: clean(`${names.join(', ')}: ${tasks.map(({ title }) => title).join('; ')}`, LIMITS.title),
     text: clean(`GitHub issues ${names.join(', ')}. They are likely about the same code, so one of you does them all, in one pull request. Write "${names.map((name) => `Fixes ${name}`).join(', ')}" in it.
 
 ${tasks.map(({ title }, i) => `${names[i]} ${clean(title, 90)}`).join('\n')}
 
-Read them all first: gh issue view ${numbers[0]} -R ${repository}, and so on. Then fix one after the other, each in a commit of its own, and run only the tests near it. Run everything the repository asks for once, at the end.
-One that turns out to be far bigger, or can't be done: leave it out, with its "Fixes", say so in the result, and put it back on the board for somebody else: add issue/<number> --title "<its title>" --about "GitHub issue #<number>. <what you found>"`, LIMITS.text, true),
-    doneWhen: 'for each issue, a test that failed before shows that what it asks for is so now, and the tests that were there still pass. One that was left out is a task of its own on the board',
+Read them all first: gh issue view ${numbers[0]} -R ${repository}, and so on. If you can't, release the task and say so. Then fix one after the other, each in a commit of its own, and run only the tests near it. Run everything the repository asks for once, at the end.
+Leave out one that is closed, or that another pull request does already, with its "Fixes", and say so in the result. Also one that turns out to be far bigger than the rest, and put that back on the board with: add issue/<number> --title "<its title>" --about "GitHub issue #<number>. <what you found>" --after ${task}`, LIMITS.text, true),
+    doneWhen: 'for each issue, a test that failed before shows that what it asks for is so now, and the tests that were there still pass. The result says why one was left out',
     after: [],
   };
 }

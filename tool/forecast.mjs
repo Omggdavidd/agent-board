@@ -1,10 +1,11 @@
 // How long some work takes with several agents and with one, as a guess from the shape of it: how much there is, and what
 // waits for what. Before anything starts, so a person can choose one agent where more of them gain nothing.
+import { issuesOf } from './rules.mjs';
 
 /** Minutes that one agent builds. From our own runs with real agents at the end of 2026; a computer that has its own uses those. */
 export const USUAL = 8;
-/** How much there is in a task, next to most others. */
-export const weight = ({ size }) => ({ small: 0.5, big: 2 })[size] ?? 1;
+/** How much there is in a task, next to most others. Each more issue in it adds less than one alone: they are about the same code. */
+export const weight = ({ id = '', size }) => ({ small: 0.5, big: 2 })[size] ?? 1 + Math.max(0, issuesOf(id).length - 1) / 3;
 /** What a crew adds to each task before the next can start from it: a check, a fix for about every second one, a merge. */
 const AROUND = 8;
 /**

@@ -690,6 +690,16 @@ it('the second one is not waited for when it takes much longer', { skip }, async
   assert.ok(Date.now() - from < 18_000, ran.out);
 });
 
+it('a group of issues gets the time that so many take, and one that is left out of it is built too', { skip }, async () => {
+  const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
+  teach(dir, ["  if (mode === 'slow')", "  if (task === 'issue/1-2-3-4-5-6-7') {\n    console.log('ORDERS', orders);\n    board('add', 'issue/2', '--title', 'Two');\n    await new Promise((resolve) => setTimeout(resolve, 6000));\n  }\n  if (mode === 'slow')"]);
+  await exec(clone, ['add', 'issue/1-2-3-4-5-6-7', '--title', 'Seven of them'], { env });
+  const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'issue/1-2-3-4-5-6-7,web/one,web/two', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '100' } });
+  assert.doesNotMatch(ran.out, /goes on from there/);
+  assert.match(ran.out, /(\w+) left #2 out of issue\/1-2-3-4-5-6-7\. It's a task of its own now: issue\/2[^]*\1 finished issue\/1-2-3-4-5-6-7[^]*Cleo confirmed issue\/2 /);
+  assert.match(logs(clone), /ORDERS[^]*Look first which of its issues are closed/);
+});
+
 it('a build that goes on far longer than the others goes to one that is free', { skip }, async () => {
   const { dir, clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
   teach(dir, ["  if (mode === 'slow')", "  if (task === 'web/one' && process.env.AGENT_BOARD_AS.startsWith('Ann')) await new Promise((resolve) => setTimeout(resolve, 60_000));\n  if (mode === 'slow')"]);
