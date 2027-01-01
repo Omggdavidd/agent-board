@@ -5,7 +5,7 @@
 // nothing goes into the pull request that another agent didn't confirm.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
@@ -750,4 +750,5 @@ function tidy(log, folder) {
   const { out } = log.git(['worktree', 'list', '--porcelain'], { allow: true });
   for (const [, dir] of out.matchAll(/^worktree (.+)$/gm)) if (dir.startsWith(`${folder}${path.sep}`)) log.git(['worktree', 'remove', '--force', dir], { allow: true, ms: 120_000 });
   rmSync(folder, { recursive: true, force: true });
+  try { rmdirSync(path.dirname(folder)); } catch {} // only when nothing else is in it
 }
