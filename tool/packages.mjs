@@ -7,6 +7,12 @@ import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, statfsSync } from 'node:fs';
 import path from 'node:path';
 
+/**
+ * From version 11 on, pnpm installs again before it runs anything when a folder looks out of date, as one with copied packages
+ * does. In an app's sandbox, with no internet, that empties the folder and fails. Whoever set this themselves keeps theirs.
+ */
+export const asIs = (env) => ({ pnpm_config_verify_deps_before_run: 'false', ...env });
+
 const LOCKS = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb'];
 /** What an install writes when it ends. The newest of these says when it was last done. */
 const RECORDS = ['.package-lock.json', '.modules.yaml', '.pnpm-workspace-state-v1.json', '.yarn-integrity', '.yarn-state.yml'];

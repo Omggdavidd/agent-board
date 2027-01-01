@@ -183,6 +183,12 @@ it('the last round asks whether it is good enough, and what is left open is told
   assert.match(ran.out, /Good enough to go in, and the checker left this open:\n- web\/(?:one|two): two rare things together/);
 });
 
+it('pnpm does not install again by itself in a folder of the crew', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works' });
+  const ran = await exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--tasks', 'web/one', '--test', 'test "$pnpm_config_verify_deps_before_run" = false', '--yes'], { env });
+  assert.match(ran.out, /1 of 1 done[^]*The whole test run passes/, ran.err + ran.out);
+});
+
 it('a project that checks each commit gets what it asks for, also in a linked folder', { skip }, async () => {
   const { clone } = await set({ ann: 'works', bob: 'works' });
   const hook = (name, text) => writeFileSync(path.join(clone, '.git/hooks', name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });

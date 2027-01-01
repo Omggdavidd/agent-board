@@ -13,7 +13,7 @@ import { filesOf, flagsIn, told } from './flags.mjs';
 import { BoardError } from './git.mjs';
 import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
-import { bring } from './packages.mjs';
+import { asIs, bring } from './packages.mjs';
 import { LIMITS, Refused, buildsHere, clean, isTaskId, same, stems } from './rules.mjs';
 import { removal, remove } from './setup.mjs';
 import { isOff as uncounted } from './spend.mjs';
@@ -310,7 +310,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const logs = path.join(log.local, 'crew', `fast-${stamp}`);
   mkdirSync(logs, { recursive: true });
   const mark = randomUUID();
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key)));
+  const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
   // A test that hangs in a checker's hands once held up everything for six minutes.
   Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
   let stopping = null;

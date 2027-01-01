@@ -14,7 +14,7 @@ import { FINDS, MOST_FINDS, aboutFind, hunts, isFind, lookFor } from './hunt.mjs
 import { repeats, sentBack } from './mistakes.mjs';
 import { FLAGS, PRESETS, chosen } from './models.mjs';
 import { Refused, STATES, ago, answers, buildsHere, canCheck, clean, isName, isTaskId, issuesOf, label, onlyOf, same, samePerson, shows } from './rules.mjs';
-import { bring } from './packages.mjs';
+import { asIs, bring } from './packages.mjs';
 import { views } from './text.mjs';
 import { MARKS } from './who.mjs';
 
@@ -741,7 +741,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const prompt = job === 'hunt' ? lookFor(found, { main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, packed: packed ? PACKED : '', rules: RULES, minutes: HUNT_MINUTES, hint: member.own ? '' : member.known.hint, goals: onMain(log, main) !== null }) : orders(found, { packed, eyes, goals: onMain(log, main) !== null, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key)));
+    const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key))));
     for (const { key } of Object.values(APPS)) if (key && APPS[member.app]?.key !== key) delete env[key]; // nobody else's to use
     if (member.model) delete env.CLAUDE_CODE_EFFORT_LEVEL; // it would win from the preset
     const mark = randomUUID();
