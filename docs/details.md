@@ -369,17 +369,21 @@ node .agent-board/board.mjs crew --fast
 ```
 
 1. **Everyone starts in the first seconds.** Each builder has a folder and one session, and goes from one task to the next with what it learned. Tasks that are likely about the same files go to the same one. When an agent begins, it already has the task, so it looks nothing up on the board.
-2. **The check begins together with the work.** Another agent, from another app when you have two, writes its own tests from the task while it is being built. So they can't be written to fit the result. Once the work is there they run on it, and that agent decides: is all of it done, and does something that worked before behave differently now?
-3. **A program does what needs no thought:** commits, putting everything on one branch, running all of the tests on the sum of it again and again, and writing on the board who did what. Two tests that were added at the same place of one file it keeps both of by itself. When two changed the same line of code, the agent that came second puts it together.
+2. **The check begins together with the work.** Another agent, from another app when you have two, writes its own tests from the task while it is being built. So they can't be written to fit the result. Once the work is there they run on it, and that agent decides: is all of it done, and does something that worked before behave differently now? The hardest tasks get a second checker at the same time, for that last question alone.
+3. **A program does what needs no thought:** commits, putting everything on one branch, running all of the tests on the sum of it again and again, and writing on the board who did what. Each piece also goes through your quick checks (up to 8 seconds, often the linter) before it joins the rest. Two tests that were added at the same place of one file it keeps both of by itself. When two changed the same line of code, the agent that came second puts it together.
 4. **Nobody waits at the end.** An agent with nothing left takes over a fix from a busy one, or starts on what takes long as well. The first to be ready counts, and the other is stopped.
 5. **One pull request,** which you merge. It says for each task who built it, who checked it and how often it was sent back. In the terminal you also get what the checks caught, and how long all agents together worked for it.
 
 **What another agent didn't confirm isn't in it.** It is taken out again and stays on a branch of its own on your computer, with the reason. When other work was already built on it, it can't be taken out: then the pull request is a draft and says so at the top. The same goes when the tests fail on the sum of everything and nobody could repair it.
 
-**Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. If one of them fails on your main branch, it runs your `build` script first and tries again, as some tests need what it makes. What still fails is left out, and it says so. Your own commands: `--test "pnpm test:unit"`.
+**Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. If one of them fails on your main branch, it runs your `build` script first and tries again, as some tests need what it makes. What still fails is left out, and it says so. A linter that only trips over the board's own files runs without them. Your own commands: `--test "pnpm test:unit"`.
 
 **Good to know**
 - A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.
+- When someone changes a test that was there before, the checker is told, as that can hide a break.
+- The third check of a task is the last one. It asks whether the work is good enough for ordinary use, and you're told what was left open.
+- When an app reaches its limit in the middle, another app that is here takes over its part. With none left, another session of the same app checks, and it says so.
+- The agents can't push. Only the program does, once, at the end.
 - A change to files that tell agents what to do, such as `AGENTS.md` or `.claude/`, never goes in by itself. It's kept on a branch for you.
 - The hooks your project runs on a commit run here too.
 - It takes your subscriptions' limits faster, as up to 9 build and 11 check at the same time. `--sessions 4` is gentler.
