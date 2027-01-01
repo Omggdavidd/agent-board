@@ -1382,9 +1382,9 @@ function guess(tasks, members, more, waits) {
   if (!tasks.length || !builders.length) return null;
   const { alone, together, chain } = forecast(tasks, builders.length, paceOf(members));
   const slow = chain.map((id) => tasks.find((task) => task.id === id)).filter((task) => task.size === 'big');
-  const out = [`A guess: about ${together} minutes with this crew, and ${alone} with one agent by itself.`];
+  const out = [`A guess: about ${together} minutes with this crew, and ${alone} with one agent by itself, whose work nobody checks. It can be off by half.`];
   if (together > 0.8 * alone) {
-    out.push(`So for time, one agent does as well here: ${tasks.length === 1 ? 'it is one task' : chain.length > 1 ? `much of it goes one after the other (${chain.join(', then ')})` : 'there is little to share out'}. What a crew still gives you is that another agent checks the work.`);
+    out.push(`So for time, one agent does as well here: ${tasks.length === 1 ? 'it is one task' : chain.length > 1 ? `much of it goes one after the other (${chain.join(', then ')})` : 'whoever knows the code already is quick with the next task'}. What a crew still gives you is that another agent checks the work.`);
     if (members.length > 2 && !waits) {
       const builder = builders[0];
       const checker = members.filter((one) => kin(one.app) !== kin(builder.app)).sort((a, b) => (usual(a, 'check') || Infinity) - (usual(b, 'check') || Infinity))[0];

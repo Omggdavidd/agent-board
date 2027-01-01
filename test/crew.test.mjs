@@ -822,10 +822,9 @@ for (const how of ['', ', in a process group of its own', ', left in the backgro
 it('it says when one agent does as well, and what a crew would take', { skip }, async () => {
   const { clone } = await set({ ann: 'works', bob: 'works', cleo: 'works' });
   const look = async (tasks) => (await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', tasks, '--dry-run'], { env })).out;
-  assert.match(await look('web/one'), /about 16 minutes with this crew, and 8 with one agent by itself\. So for time, one agent does as well here: it is one task/);
+  assert.match(await look('web/one'), /about 16 minutes with this crew, and 8 with one agent by itself, whose work nobody checks\. It can be off by half\. So for time, one agent does as well here: it is one task/);
   await exec(clone, ['plan', '-', '--yes'], { input: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => `## web/${id}\nTask ${id}\nDone when: it runs\n`).join(''), env });
-  assert.match(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /about 32 minutes with this crew, and 48 with one agent/);
-  assert.doesNotMatch(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /one agent does as well/);
+  assert.match(await look('web/a,web/b,web/c,web/d,web/e,web/f'), /about 32 minutes with this crew, and 24 with one agent[^]*one agent does as well here: whoever knows the code already is quick with the next task/);
   assert.match(await look('web/one'), /crew --build ann --check \w+ --tasks web\/one/);
   // What is built already takes no build, and with nothing else there is nothing to guess.
   await exec(clone, ['crew', '--build', 'ann', '--tasks', 'web/one', '--runs', '1', '--yes'], { env });

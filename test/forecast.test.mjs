@@ -5,8 +5,9 @@ import { enough, forecast } from '../tool/forecast.mjs';
 const apart = (count) => Array.from({ length: count }, (_, n) => ({ id: `web/${n}` }));
 const row = (count) => apart(count).map((task, n) => (n ? { ...task, after: [`web/${n - 1}`] } : task));
 
-test('one agent is guessed to need less for tasks that belong together, and no less for ones that don\'t', () => {
-  assert.equal(forecast(apart(4), 1, 10).alone, 40);
+test('one agent is guessed to need less for each task when it has more than one', () => {
+  assert.equal(forecast(apart(1), 1, 10).alone, 10);
+  assert.equal(forecast(apart(4), 1, 10).alone, 20);
   assert.equal(forecast(row(4), 1, 10).alone, 20);
 });
 

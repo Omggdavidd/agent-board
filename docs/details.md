@@ -235,7 +235,7 @@ At most 60 new tasks at a time. Someone with an older copy of the board sees the
 
 **Two checks at once.** One check rarely finds everything in a big result, and one after the other each costs a round. So when a result is big, by its size on the board, by taking ten minutes to build, or by 1,200 new lines, a second agent from another app checks it at the same time. What both find goes into one fix. The fix waits two minutes at most for the second one, and a merge three.
 
-**Before it starts** it says how long this would take with the crew and with one agent by itself. That is a guess, from what tasks took here or else in our runs. When most of the work goes one after the other, or there is just one task, it says that one agent does as well.
+**Before it starts** it says how long this would take with the crew and with one agent by itself. That is a guess, from what tasks took here or else in our runs. When most of the work goes one after the other, when there is just one task, or when one agent that knows the code already would be as quick, it says that one agent does as well. The guess can be off by half: on the two largest jobs we timed, it was.
 
 **How many build.** Everyone who builds gets a task as long as there is one that can start, and nobody is started without one. When more tasks could start than there are builders, and you didn't say who builds, builders get a second session, up to one for every two cores your computer has. Several sessions don't use more of your subscriptions for each task, but they reach a limit sooner.
 
