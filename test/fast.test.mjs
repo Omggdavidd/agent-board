@@ -133,7 +133,11 @@ it('everything goes on one branch, each task checked by another, and the board t
   assert.equal(git(clone, 'status', '--porcelain'), '');
   assert.equal(git(clone, 'branch', '--show-current'), 'main');
   assert.equal(git(clone, 'worktree', 'list').split('\n').length, 1);
-  assert.ok(!existsSync(path.join(dir, 'alex-crew')) && !existsSync(path.join(clone, '.git/agent-board/crew.pid')));
+  assert.ok(!existsSync(path.join(clone, '.git/agent-board/crew.pid')));
+  for (let tries = 0; existsSync(path.join(dir, 'alex-crew')); tries += 1) { // the files go in the background
+    assert.ok(tries < 100, 'the folders stay');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 });
 
 it('what is sent back is fixed and checked again before it goes along', { skip }, async () => {

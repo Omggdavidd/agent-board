@@ -5,7 +5,7 @@
 // nothing goes into the pull request that another agent didn't confirm.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
@@ -818,10 +818,18 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
 }
 
-/** The folders go: all that was in them is on a branch. One that git won't let go of stays. */
+/**
+ * The folders go: all that was in them is on a branch. Git forgets them at once, and another process deletes the files, as
+ * thirty copies of a project's packages once took 40 seconds of somebody's time.
+ */
 function tidy(log, folder) {
+  if (!existsSync(folder)) return;
   const { out } = log.git(['worktree', 'list', '--porcelain'], { allow: true });
-  for (const [, dir] of out.matchAll(/^worktree (.+)$/gm)) if (dir.startsWith(`${folder}${path.sep}`)) log.git(['worktree', 'remove', '--force', dir], { allow: true, ms: 120_000 });
-  rmSync(folder, { recursive: true, force: true });
-  try { rmdirSync(path.dirname(folder)); } catch {} // only when nothing else is in it
+  const parent = path.dirname(folder);
+  renameSync(folder, path.join(parent, `gone-${randomUUID()}.noindex`));
+  for (const [, dir] of out.matchAll(/^worktree (.+)$/gm)) if (dir.startsWith(`${folder}${path.sep}`)) log.git(['worktree', 'remove', '--force', '--force', dir], { allow: true, ms: 120_000 });
+  // Also what an earlier one left, when the computer was turned off meanwhile. The folder around them goes only when nothing else is in it.
+  const gone = readdirSync(parent).filter((name) => /^gone-[0-9a-f-]{36}\.noindex$/.test(name)).map((name) => path.join(parent, name));
+  const code = "const fs = require('fs'); const [parent, ...gone] = process.argv.slice(1); for (const one of gone) fs.rmSync(one, { recursive: true, force: true, maxRetries: 3 }); try { fs.rmdirSync(parent); } catch {}";
+  spawn(process.execPath, ['-e', code, parent, ...gone], { detached: true, stdio: 'ignore', cwd: log.root }).on('error', () => {}).unref();
 }
