@@ -78,6 +78,9 @@ export function listen(answer, port) {
     const safe = host === `127.0.0.1:${own}` || host === `localhost:${own}`;
     const send = (status, type, body) => response.writeHead(status, { ...HEAD, 'content-type': `${type}; charset=utf-8` }).end(body);
     if (!safe) return send(403, 'text/plain', 'Open this page by its own address.');
+    // Nor may another website make this one look something up. A link to the page itself is fine.
+    const { 'sec-fetch-site': from, 'sec-fetch-mode': how } = request.headers;
+    if (from && !['same-origin', 'none'].includes(from) && (how !== 'navigate' || request.url.includes('.json'))) return send(403, 'text/plain', 'Only this page itself can ask for that.');
     if (request.method !== 'GET') return send(405, 'text/plain', 'This page only reads.');
     try {
       return send(...((await answer(request.url)) ?? [404, 'text/plain', 'Not here.']));

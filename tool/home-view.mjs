@@ -125,3 +125,22 @@ export const CREWS = {
 /** The crew someone chose, or else the one that suits this many tasks. */
 export const crewFor = (chosen, tasks = 0) => (CREWS[chosen] ? chosen : tasks >= MANY ? 'fast' : 'normal');
 export const runWith = (crew) => `After my yes, add it, and run only those tasks with the ${CREWS[crew].label.toLowerCase()}: ${CREWS[crew].command} --tasks <their names, with commas>`;
+
+/** What an app said a while ago, as it stands now: a limit that has reset since is whole again. */
+export const limitsNow = (apps, now) => apps.map((one) => (one.limits ? { ...one, limits: one.limits.map((l) => (l.resets && l.resets <= now ? { ...l, left: 100, resets: null, out: null, fine: null, anew: true } : now - one.at > 3_600_000 || (l.out && l.out <= now) ? { ...l, out: null, fine: null } : l)) } : one));
+/** What is said first about what's left: who is out and when they're back, and who has the most room. */
+export function roomSays(apps, now, asking, long) {
+  const known = apps.filter((one) => one.limits).map(({ app, limits }) => {
+    const whole = limits.filter((one) => !one.own); // a limit of one model leaves the app its others
+    const empty = whole.filter((one) => one.left <= 0);
+    const back = empty.length && empty.every((one) => one.resets) ? Math.max(...empty.map((one) => one.resets)) : null; // the last one to reset
+    return { app, left: Math.min(100, ...whole.map((one) => one.left)), some: whole.length > 0, back, own: limits.filter((one) => one.own && one.left <= 0).map((one) => one.own) };
+  }).sort((a, b) => b.left - a.left);
+  if (!known.length) return asking ? 'Asking your agents…' : 'None of your agents says how much is left.';
+  const best = known.find((one) => one.some);
+  return [
+    ...known.filter((one) => one.some && one.left <= 0).map((one) => `${one.app} is out${one.back ? `, and back in ${long(one.back - now)}` : ''}.`),
+    ...known.filter((one) => one.left > 0 && one.own.length).map((one) => `${one.app} has no ${one.own.join(' or ')} left.`),
+    best?.left > 0 ? known.filter((one) => one.some).length > 1 ? `${best.app} has the most room: ${best.left}% left.` : `${best.app} has ${best.left}% left.` : '',
+  ].filter(Boolean).join(' ');
+}

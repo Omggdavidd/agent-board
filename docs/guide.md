@@ -78,7 +78,7 @@ Start at the top:
 | **Up next** | What could start now | Give it to an agent that's free |
 | **Today's wall** | What is finished and checked, with who built it and who checked it | Click a task for its proof |
 | **Work** | Your GitHub issues, sorted by what's ready to start | Tick a few and copy the words for your agent |
-| **Stats** | What your agents used in the last thirty days | |
+| **Stats** | How much is left of your plans and when that resets, and what your agents used in the last thirty days | |
 
 [What each page shows, and what it keeps](details.md#your-own-page). Prefer the terminal? `status` is the same in text, and `show <task>` is one task.
 

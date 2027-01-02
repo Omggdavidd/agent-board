@@ -118,7 +118,7 @@ describe('the page for one person', () => {
   before(async () => {
     const { clones } = repo();
     const log = openLog({ cwd: clones[0], ref: 'refs/agent-board/log', remote: 'origin' });
-    page = await serveHome(log, 0, { count: { look: () => ({ usage: null, counting: { done: 1, of: 2 } }), logs: () => [] }, apps: () => [{ app: 'Claude', state: 'here' }], hub: async (part) => { asked.push(part); return { part }; } });
+    page = await serveHome(log, 0, { count: { look: () => ({ usage: null, counting: { done: 1, of: 2 } }), logs: () => [] }, apps: () => [{ app: 'Claude', state: 'here' }], hub: async (part) => { asked.push(part); return { part }; }, left: async ({ only }) => { asked.push(`left ${only}`); if (only === 'claude') await new Promise((resolve) => setTimeout(resolve, 200)); return { at: 1, apps: [{ app: only }] }; } });
   });
   after(() => page?.close());
 
@@ -130,6 +130,10 @@ describe('the page for one person', () => {
     for (const url of ['/usage.mjs', '/home.mjs', '/../package.json', '/board.mjs']) assert.notEqual((await call(url)).status, 200, url);
     assert.notEqual((await call('/', { method: 'POST' })).status, 200);
     assert.notEqual((await call('/home.json', { headers: { host: 'evil.example' } })).status, 200, 'another name for this computer gets nothing');
+    const from = (site, mode) => ({ headers: { 'sec-fetch-site': site, 'sec-fetch-mode': mode } });
+    for (const [url, how] of [['/limits.json', from('cross-site', 'no-cors')], ['/limits.json', from('cross-site', 'navigate')], ['/home.json', from('same-site', 'cors')]]) assert.equal((await call(url, how)).status, 403, 'another website sets nothing off');
+    assert.equal((await call('/', from('cross-site', 'navigate'))).status, 200, 'a link to the page works');
+    assert.ok(!asked.some((one) => one.startsWith('left')));
   });
   it('gives the board at once, and GitHub when it has answered', async () => {
     const data = JSON.parse((await call('/home.json')).text);
@@ -139,6 +143,16 @@ describe('the page for one person', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.deepEqual(JSON.parse((await call('/github.json')).text), { issues: { part: 'issues' }, news: { part: 'news' }, reading: false });
     assert.deepEqual(asked, ['issues', 'news'], 'asked once, not for every look');
+  });
+  it('asks the apps what is left only when someone looks at that, and once', async () => {
+    const names = async () => { const { apps, asking } = JSON.parse((await call('/limits.json')).text); return [apps.map((one) => one.app).join(), asking]; };
+    assert.ok(!asked.some((one) => one.startsWith('left')), 'the other pages start nothing');
+    assert.deepEqual(await names(), ['', true], 'the first look never waits');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(await names(), ['codex,grok,copilot,agy', true], 'a slow one holds up nobody');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.deepEqual(await names(), ['claude,codex,grok,copilot,agy', false]);
+    assert.equal(asked.filter((one) => one === 'left claude').length, 1);
   });
   it('never builds markup from words', () => {
     const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');

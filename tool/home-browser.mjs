@@ -1,6 +1,6 @@
 // What the browser runs for the page. Everything on the board and from GitHub was written by someone else, so it only
 // ever becomes text here: no markup is built from it.
-import { CREWS, countOf, crewFor, headline, isToday, movesOf, needsOf, placed, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
+import { CREWS, countOf, crewFor, headline, isToday, movesOf, needsOf, limitsNow, placed, roomSays, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
 import { LOGOS } from './logos.mjs';
 
 const $ = (selector, from = document) => from.querySelector(selector);
@@ -383,18 +383,36 @@ function wall() {
     days.map((day) => el('section.sec', {}, el('header', {}, el('h2', {}, new Date(day.at).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })), el('span.mute', {}, count(day.list.length, 'task'))), el('div.bricks.big', { css: { '--w': 4 } }, day.list.map((t) => el('button.brick', { type: 'button', on: () => proof(t.id) }, el('span.t', {}, t.title), el('span.m', {}, el('span', {}, t.n ?? ''), el('span.marks', {}, mini(t.by?.app, 'free', 22), t.all.check ? mini(t.checker?.app, 'free', 22) : null)))))))];
 }
 
+// --- Limits ---
+
+const room = () => {
+  const now = Date.now();
+  const got = S.room && { ...S.room, apps: limitsNow(S.room.apps, now) };
+  const row = (one) => el('div.rl', {}, el('span', {}, one.name), el(`span.ticks2${one.left <= 0 ? '.none' : one.left <= 20 ? '.low' : ''}`, { css: { '--n': `${one.left}%` }, 'aria-hidden': 'true' }), el('b', {}, one.left <= 0 ? 'None left' : `${one.left}% left`),
+    el('p', {}, one.resets ? `Resets in ${long(one.resets - now)}, ${new Date(one.resets).toLocaleDateString('en-GB', { weekday: 'long', ...(one.resets - now > 6 * 86_400_000 ? { day: 'numeric', month: 'long' } : {}) })} at ${time(one.resets)}.` : one.anew ? 'It was reset since.' : '', one.out ? ` At this pace it runs out in ${long(one.out - now)}.` : one.fine ? ' At this pace it lasts until then.' : ''));
+  return el('section.sec', { 'aria-label': "What's left of your limits" }, el('header', {}, el('h2', {}, "What's left"), el('span.mute', {}, got?.at ? `Asked at ${time(got.at)}` : '')),
+    !got?.apps.length ? el('p.mute', {}, !got || got.asking ? 'Asking your agents, which takes a few seconds…' : 'None of your agent apps could be asked here.') : [el('p.roomsays', {}, roomSays(got.apps, now, got.asking, long)), el('div.room', {}, got.apps.map((one) => el('div.rapp', {}, el('b', {}, mini(one.app, 'free', 30), one.app), one.limits ? el('div', {}, one.limits.map(row), now - one.at > 3_600_000 ? el('p.seen', {}, `Seen ${long(now - one.at)} ago, ${one.app === 'Codex' ? 'in its last chat here' : 'when it last answered'}.`) : null) : el('p.mute', {}, one.problem)))), got.asking ? el('p.mute', {}, 'Still asking the others…') : null]);
+};
+async function askRoom() {
+  let soon = 60_000;
+  if (!document.hidden && S.page === 'stats') {
+    try { const got = await ask('/limits.json'); if (got.asking) soon = 1_500; S.room = got; const at = $('[aria-label="What\'s left of your limits"]'); const next = room(); if (at && at.textContent !== next.textContent) at.replaceWith(next); } catch { /* asked again in a minute */ }
+  } else soon = 1_000;
+  setTimeout(askRoom, soon);
+}
+
 // --- Stats ---
 
 function stats() {
   const { usage, counting, problem, pushes = {} } = S.data.stats ?? {};
-  if (!usage) return [el('header', {}, el('h1', {}, counting?.of ? `Counting your chats, ${Math.round(counting.done / counting.of * 100)}%` : 'Counting your chats'), el('p.sub', {}, problem ?? 'The first time it reads a whole month, which can take a minute. After that only what is new. Nothing of it leaves this computer.'))];
+  if (!usage) return [room(), el('header', {}, el('h1', {}, counting?.of ? `Counting your chats, ${Math.round(counting.done / counting.of * 100)}%` : 'Counting your chats'), el('p.sub', {}, problem ?? 'The first time it reads a whole month, which can take a minute. After that only what is new. Nothing of it leaves this computer.'))];
   const days = usage.days;
   const sum = (get) => days.reduce((n, day) => n + get(day), 0);
   const all = (day) => day.tokens.reduce((a, b) => a + b, 0);
   const cost = sum((d) => d.usd);
   const hours = sum((d) => d.work);
   const on = sum((d) => d.on);
-  if (!hours && !cost) return [el('header', {}, el('h1', {}, 'Nothing counted yet'), el('p.sub', {}, 'Numbers show up here once Claude Code or Codex has worked on this computer.'))];
+  if (!hours && !cost) return [room(), el('header', {}, el('h1', {}, 'Nothing counted yet'), el('p.sub', {}, 'Numbers show up here once Claude Code or Codex has worked on this computer.'))];
   const merged = S.hub?.news?.numbers;
   const merges = Object.fromEntries((merged?.merged ?? []).map(({ day, count: n }) => [day, n]));
   const HOW = { usd: ['API price', (d) => d.usd, usd], tokens: ['Tokens', all, big], work: ['Agent hours', (d) => d.work, (n) => `${n.toFixed(n < 10 ? 1 : 0)} h`], push: ['Pushes here', (d) => pushes[d.d] ?? 0, (n) => `${n}`], merge: ['Merges here', (d) => merges[d.d] ?? 0, (n) => `${n}`] };
@@ -418,6 +436,7 @@ function stats() {
   paid();
   const first = days.find((d) => d.work || d.usd) ?? days[0];
   return [el('header.hero', {}, el('p', {}, `Your agents worked ${whole(hours)} hours in 30 days. For ${whole(sum((d) => d.away))} hours they worked without you.`), el('p.sub', {}, `${date(dayAt(first.d))} to ${date(dayAt(days.at(-1).d))}, ${apps.join(' and ')}, in all your projects on this computer.`)),
+    room(),
     el('section.lines', {}, fig(usd(cost), 'at API prices', "What the same use would cost without your plans. It isn't your bill."), fig(`${whole(hours - on)} h`, 'more work than the clock had', `${whole(hours)} agent hours fit into ${whole(on)}, because they work side by side.`), merged?.mine !== undefined ? fig(whole(merged.mine / 30 * 7), 'merges a week here, yours', "A typical engineer at a small tech company merges 3.8. More isn't always better.") : fig(whole(sum((d) => d.helpers)), 'hours by helpers', 'The small agents that yours start themselves.'), fig(whole(Object.values(pushes).reduce((a, b) => a + b, 0)), 'pushes here', 'From this computer, in this project, in 30 days.')),
     el('section.sec', {}, el('header', {}, el('h2', {}, 'Day by day'), el('div.seg', { role: 'group', 'aria-label': 'What to show' }, Object.entries(HOW).map(([key, [label]]) => el('button', { type: 'button', data: { how: key }, 'aria-pressed': String(S.how === key), on: () => { S.how = key; draw(); $(`[data-how="${key}"]`)?.focus(); } }, label)))), tell,
       el('div.chart', {}, el('span.peak', {}, say(top)), el('div.plot', {}, days.map(bar)), el('div.ticks', {}, [0, 14, 29].map((i) => el('span', {}, date(dayAt(days[i].d)))))),
@@ -427,7 +446,7 @@ function stats() {
     el('div.two', {}, el('section.sec', {}, el('h2', {}, 'Where it went'), el('div', {}, [...top5, ...(rest ? [{ name: 'Everything else', usd: rest }] : [])].map((p) => el('div.hb', {}, el('span', {}, p.name), el('i', { css: { width: `${p.usd / Math.max(...top5.map((one) => one.usd), rest) * 100}%` } }), el('b', {}, usd(p.usd)))))),
       el('section.sec', {}, el('h2', {}, `${big(tokens)} tokens`), el('div.stackbar', { 'aria-hidden': 'true' }, [['#6b655d', again], ['var(--check)', tokens - again - wrote], ['var(--ok)', wrote]].map(([hue, n]) => el('i', { css: { '--c': hue, flex: n } }))), el('ul.facts', {}, el('li', {}, el('span', {}, 'Read again from memory, the cheap kind'), el('b', {}, `${(again / tokens * 100).toFixed(0)}%`)), el('li', {}, el('span', {}, 'Read for the first time'), el('b', {}, `${((tokens - again - wrote) / tokens * 100).toFixed(1)}%`)), el('li', {}, el('span', {}, 'Written by your agents'), el('b', {}, big(wrote)))))),
     el('section.sec', {}, el('h2', {}, 'Your records'), el('ul.facts', {}, el('li', {}, el('span', {}, 'Most agents at the same time, helpers included'), el('b', {}, `${peak.peak}, on ${date(dayAt(peak.d))}`)), usage.longest ? el('li', {}, el('span', {}, 'Longest they kept going without you'), el('b', {}, `${long(usage.longest.to - usage.longest.from)}, on ${date(usage.longest.from)}`)) : null, el('li', {}, el('span', {}, 'Biggest day of agent work'), el('b', {}, `${whole(best.work)} hours, on ${date(dayAt(best.d))}`)))),
-    el('details', {}, el('summary', {}, 'How each number is counted'), el('div.in', {}, el('p', {}, "Agent hours: the time between an agent's steps, in every chat and helper. A gap longer than five minutes doesn't count."), el('p', {}, 'Without you: an agent was working, and you wrote nothing in the ten minutes before or after.'), el('p', {}, `API price: each answer counted once, at the public price of its model on ${date(dayAt(usage.priced))} ${usage.priced.slice(0, 4)}. New reading, memory and writing each have their own price.`), usage.unpriced ? el('p', {}, `${big(usage.unpriced)} tokens are left out of the price, as their model has none that is known here.`) : null, el('p', {}, 'The 3.8 merges a week to compare with: the middle engineer at small tech companies, in numbers that DX publishes (getdx.com/research/benchmarks).'), el('p', {}, 'Only Claude Code and Codex are counted: the others keep no such numbers here.'), el('p', {}, 'There is no "time saved compared to you". In a 2025 study, developers felt 20% faster with AI while the clock said 19% slower, so a guess would flatter you.')))];
+    el('details', {}, el('summary', {}, 'How each number is counted'), el('div.in', {}, el('p', {}, "Agent hours: the time between an agent's steps, in every chat and helper. A gap longer than five minutes doesn't count."), el('p', {}, 'Without you: an agent was working, and you wrote nothing in the ten minutes before or after.'), el('p', {}, `API price: each answer counted once, at the public price of its model on ${date(dayAt(usage.priced))} ${usage.priced.slice(0, 4)}. New reading, memory and writing each have their own price.`), usage.unpriced ? el('p', {}, `${big(usage.unpriced)} tokens are left out of the price, as their model has none that is known here.`) : null, el('p', {}, 'The 3.8 merges a week to compare with: the middle engineer at small tech companies, in numbers that DX publishes (getdx.com/research/benchmarks).'), el('p', {}, 'Only Claude Code and Codex are counted: the others keep no such numbers here.'), el('p', {}, "What's left: Codex writes it down in its own logs. Claude Code is asked with its own command, /usage, which starts no model and uses no tokens. The pace is what was used so far, going on at the same speed. Your sign-ins are never read."), el('p', {}, 'There is no "time saved compared to you". In a 2025 study, developers felt 20% faster with AI while the clock said 19% slower, so a guess would flatter you.')))];
 }
 
 // --- Start ---
@@ -482,3 +501,4 @@ S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
 try { know(await ask('/first.json')); update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
 turn();
 hub();
+askRoom();

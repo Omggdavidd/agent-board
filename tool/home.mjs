@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pushers, withLogins } from './github.mjs';
 import { asset, forPage, listen, reading } from './page.mjs';
+import { ASKED, limits } from './limits.mjs';
 import { myPicture, pictureSet } from './me.mjs';
 import { pictureAt } from './pictures.mjs';
 import { ready } from './ready.mjs';
@@ -40,7 +41,7 @@ const elsewhere = (log) => (part) => new Promise((resolve) => {
   });
 });
 
-export function home(log, { count = counting(), apps = ready, hub = elsewhere(log), fetching = () => elsewhere(log)('board'), every = 10_000 } = {}) {
+export function home(log, { count = counting(), apps = ready, left = limits, hub = elsewhere(log), fetching = () => elsewhere(log)('board'), every = 10_000 } = {}) {
   const board = reading(log);
   // The newest entries come in through another process, so a slow network never holds up the page. This one reads what
   // is on this computer, and reads it again only when something came in.
@@ -60,6 +61,7 @@ export function home(log, { count = counting(), apps = ready, hub = elsewhere(lo
     return going;
   };
   const agents = slow(apps, 10 * MINUTE);
+  const room = ASKED.map((only) => slow(() => left({ only }), 5 * MINUTE)); // asked for only while someone looks at the page with the limits
   const parts = Object.fromEntries(PARTS.map((part) => [part, slow(() => hub(part), 2 * MINUTE)]));
   const person = clean(log.config('user.name') ?? 'You', 80);
   const git = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { allow: true }).out.trim();
@@ -84,6 +86,10 @@ export function home(log, { count = counting(), apps = ready, hub = elsewhere(lo
     if (url === '/github.json') {
       const got = Object.fromEntries(PARTS.map((part) => [part, parts[part]()]));
       return json({ ...got, reading: PARTS.some((part) => !got[part]) });
+    }
+    if (url === '/limits.json') {
+      const got = room.map((one) => one());
+      return json({ at: Math.max(0, ...got.map((one) => one?.at ?? 0)), apps: got.flatMap((one) => one?.apps ?? []), asking: got.includes(null) });
     }
     if (/^\/me(?:\?\d+)?$/.test(url)) return myPicture();
     if (url === '/simple') return [200, ...asset('/')];
@@ -127,7 +133,7 @@ main{padding:40px 48px 120px;max-width:1240px;width:100%;margin:0 auto;display:g
 .hero{display:grid;gap:10px}.hero p:first-child{font-size:clamp(28px,3.4vw,42px);line-height:1.18;font-weight:620;letter-spacing:-.025em;max-width:22ch;text-wrap:balance}.lines{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px;border-top:1px solid var(--line);padding-top:24px}.fig b{display:block;font-size:30px;line-height:1.1;font-weight:640;letter-spacing:-.02em;font-variant-numeric:tabular-nums}.fig span{display:block;margin-top:6px}.fig small{display:block;color:var(--mute);font-size:13px;line-height:1.4;margin-top:4px}
 .seg{display:flex;gap:2px;background:var(--side);border:1px solid var(--line);border-radius:10px;padding:3px}.seg button{min-height:32px;padding:0 12px;border-radius:7px;color:var(--mute);font-size:14px}.seg button[aria-pressed=true]{background:var(--up);color:var(--ink);font-weight:560}
 .chart{position:relative}.plot{display:grid;grid-template-columns:repeat(30,minmax(0,1fr));gap:4px;height:220px;align-items:end;border-bottom:1px solid var(--line);background:linear-gradient(var(--line),var(--line)) 0 0/100% 1px no-repeat,linear-gradient(#26231f,#26231f) 0 50%/100% 1px no-repeat}.bar{height:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;width:100%;border-radius:4px}.bar i{display:block;width:100%;max-width:22px;margin:0 auto;background:var(--c)}.bar i:first-child{border-radius:4px 4px 0 0}.bar:hover,.bar:focus-visible{background:#ffffff0d}.ticks{display:flex;justify-content:space-between;color:var(--mute);font-size:13px;margin-top:8px;font-variant-numeric:tabular-nums}.peak{position:absolute;right:0;top:-20px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}.read{min-height:24px;color:var(--mute);font-size:14px}.read b{color:var(--ink);font-weight:600}.key{display:flex;gap:18px;font-size:14px;color:var(--mute)}.key i{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--c);margin-right:7px}
-.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:56px}.hb{display:grid;grid-template-columns:110px minmax(0,1fr) 72px;gap:14px;align-items:center;min-height:32px}.hb i{display:block;height:12px;border-radius:0 4px 4px 0;background:var(--c,#8b857c)}.hb b{text-align:right;font-weight:560;font-variant-numeric:tabular-nums}.stackbar{display:flex;gap:2px;height:18px}.stackbar i{background:var(--c);border-radius:3px;min-width:3px}.facts li{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}.facts b{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.room{display:grid;gap:0}.rapp{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px 24px;padding:18px 0;border-top:1px solid var(--line)}.rapp>b{display:flex;gap:12px;align-items:center;align-self:start;font-weight:560}.rl{display:grid;grid-template-columns:110px minmax(0,1fr) 84px;gap:4px 16px;align-items:center}.rl+.rl{margin-top:12px}.rl>b{text-align:right;font-weight:560;font-variant-numeric:tabular-nums}.ticks2{height:16px;--c:var(--ok);background:linear-gradient(90deg,var(--c) var(--n),#37332e var(--n));-webkit-mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 7px);mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 7px)}.ticks2.low{--c:var(--build)}.ticks2.none{--c:var(--back)}.rl p{grid-column:2/-1;color:var(--mute);font-size:13.5px}.rapp>.mute{align-self:center}.seen{margin:4px 0 0 126px;color:var(--mute);font-size:13.5px}.roomsays{font-size:19px;font-weight:560;line-height:1.4;text-wrap:balance}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:56px}.hb{display:grid;grid-template-columns:110px minmax(0,1fr) 72px;gap:14px;align-items:center;min-height:32px}.hb i{display:block;height:12px;border-radius:0 4px 4px 0;background:var(--c,#8b857c)}.hb b{text-align:right;font-weight:560;font-variant-numeric:tabular-nums}.stackbar{display:flex;gap:2px;height:18px}.stackbar i{background:var(--c);border-radius:3px;min-width:3px}.facts li{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}.facts b{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
 .pay{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.pay input{width:120px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--side);padding:0 12px;font-variant-numeric:tabular-nums}.pay output{font-size:17px;font-weight:600}
 details summary{cursor:pointer;color:var(--mute);min-height:32px}details[open] summary{color:var(--ink);margin-bottom:10px}details .in{color:var(--mute);display:grid;gap:10px;max-width:74ch}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px 0;border-bottom:1px solid var(--line);font-weight:400}th{color:var(--mute)}th:first-child,td:first-child{text-align:left}
 .doors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}.door{display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);border-radius:16px;padding:24px;min-height:206px;transition:border-color 140ms,transform 140ms var(--out)}.door svg{width:30px;height:30px;margin-bottom:auto}.door b{font-size:18px;font-weight:620;margin-top:28px}.door span{color:var(--mute);min-height:3em}.door:active{transform:scale(.99)}@media(hover:hover){.door:hover{border-color:var(--mute)}}
@@ -162,7 +168,7 @@ dialog{background:var(--up);color:var(--ink);border:1px solid var(--line);border
 @media(hover:hover){.agentc:hover,.job:hover{border-color:#7b7264}.slot:hover{border-color:var(--ink)}}
 .zoom{display:grid;gap:18px}.zoom .hd{display:flex;gap:16px;align-items:center}.screen{background:#0f0e0d;border:1px solid var(--line);border-radius:12px;padding:16px;font:13px/1.7 ui-monospace,Menlo,monospace;min-height:150px}.screen .ok{color:var(--ok)}.screen .mute{color:#8b847a}
 @media(max-width:1180px){.head{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}.nums{grid-column:1/-1;grid-row:3;grid-template-columns:repeat(3,1fr)}.upnext{order:2}.youc{order:1;grid-column:1/2;grid-row:1}.upnext{grid-column:2/3;grid-row:1}.agentrow,.underrow{gap:12px}.agentc{grid-template-columns:1fr}.agentc .face{grid-row:auto;justify-content:start}}
-@media(max-width:760px){.head{grid-template-columns:1fr;gap:22px}.youc,.upnext,.nums{grid-column:1;grid-row:auto}.nums{order:3;grid-template-columns:1fr 1fr 1fr}.nums div{grid-template-columns:1fr;gap:4px}.nums b{font-size:21px}.upnext{order:2;padding-left:26px}.tree{gap:22px}.branches{display:grid;gap:14px;padding-left:26px}.branch{display:grid;gap:10px}.agentc{grid-template-columns:54px minmax(0,1fr);min-height:0}.agentc .face{grid-row:1/3}.underrow{min-height:0}.lanes{grid-template-columns:repeat(5,78vw);overflow:auto;margin:0 -18px;padding:0 18px 8px;scroll-snap-type:x mandatory;scrollbar-width:none}.lane{scroll-snap-align:center;min-height:300px}.bar2{flex-wrap:wrap}}
+@media(max-width:760px){.seen{margin-left:0}.rapp{grid-template-columns:1fr}.rl{grid-template-columns:minmax(0,1fr) auto}.rl .ticks2{grid-column:1/-1;grid-row:2}.rl p{grid-column:1/-1}.head{grid-template-columns:1fr;gap:22px}.youc,.upnext,.nums{grid-column:1;grid-row:auto}.nums{order:3;grid-template-columns:1fr 1fr 1fr}.nums div{grid-template-columns:1fr;gap:4px}.nums b{font-size:21px}.upnext{order:2;padding-left:26px}.tree{gap:22px}.branches{display:grid;gap:14px;padding-left:26px}.branch{display:grid;gap:10px}.agentc{grid-template-columns:54px minmax(0,1fr);min-height:0}.agentc .face{grid-row:1/3}.underrow{min-height:0}.lanes{grid-template-columns:repeat(5,78vw);overflow:auto;margin:0 -18px;padding:0 18px 8px;scroll-snap-type:x mandatory;scrollbar-width:none}.lane{scroll-snap-align:center;min-height:300px}.bar2{flex-wrap:wrap}}
 @media(min-width:761px){.branches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;min-height:250px;align-items:start}.branch{display:grid;gap:22px;min-width:0}}
 @media(prefers-reduced-motion:reduce){.mini *,.mini svg{animation:none!important}}
 
