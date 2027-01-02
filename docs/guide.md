@@ -6,8 +6,9 @@ The [README](../README.md) says what it's for. This walks through a project from
 - [2. Work as you always do](#2-work-as-you-always-do)
 - [3. Look at the board](#3-look-at-the-board)
 - [4. Get a result checked](#4-get-a-result-checked)
-- [5. Bring in a friend or a team](#5-bring-in-a-friend-or-a-team)
-- [6. All your projects at once](#6-all-your-projects-at-once)
+- [5. Put all your agents to work](#5-put-all-your-agents-to-work)
+- [6. Bring in a friend or a team](#6-bring-in-a-friend-or-a-team)
+- [7. All your projects at once](#7-all-your-projects-at-once)
 - [When something looks wrong](#when-something-looks-wrong)
 
 ## 1. Add it

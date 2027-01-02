@@ -136,7 +136,7 @@ Both show what they will do and ask first. What nobody confirmed stays out. Crew
 
 ### Is that faster than one agent?
 
-On a list of separate bugs, yes. On one big job, no.
+On a list of separate bugs, the fast crew is. The normal crew wasn't, in any of our tests: take that one for its checks, and for work that runs while you're away. On one big job in connected parts, one agent was quicker too. We haven't tried the fast crew there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
@@ -148,9 +148,12 @@ Each dot is a whole run on real bugs from open source that the crew hadn't seen 
 | | Bugs fixed | Old things broken | Every fix checked by another app |
 | --- | --- | --- | --- |
 | **Fast crew** | 185 of 191 | 5 in 10 runs | yes |
+| **Claude with helpers**, on two of the lists | 111 of 111 | 3 in 6 runs | no |
 | **One Claude** | 154 of 154 | 4 in 8 runs | no |
 
-**What it costs you.** The crew uses 1.6 to 1.8 times as many tokens. And a check isn't a guarantee: on Svelte it missed the same bug in both runs, and its checker had said yes. When every single bug has to be right, one good agent is still the better choice. Three of the crew's six misses are one bug that our own test got wrong, but we left the score as it was. [All runs, and where we were wrong](docs/results.md).
+Not counted: a first try on Vue that ended at 0 of 20, as Vue refused our commit messages. That's repaired.
+
+**What it costs you.** The crew uses at least 1.6 to 1.8 times as many tokens, on the three lists where we counted. And a check isn't a guarantee: on Svelte it missed the same bug in both runs, and its checker had said yes. When every single bug has to be right, one good agent is still the better choice. Three of the crew's six misses are one bug that our own test got wrong, but we left the score as it was. [All runs, and where we were wrong](docs/results.md).
 
 <details>
 <summary><b>Plan a project, research it first, and choose how the crew works</b></summary>

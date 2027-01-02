@@ -482,12 +482,12 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const checked = (name) => existsSync(path.join(hooks, name));
     const commitAs = (message) => { const job = () => run('git', ['-C', dir, 'commit', '-q', '-m', message]); return checked('pre-commit') || checked('commit-msg') ? asClone(dir, job) : job(); };
     let made = await commitAs(style ? styled(title) : clean(title, 200));
-    if (made.code !== 0 && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
+    if (made.code !== 0 && !stopping && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
       stage(dir);
       made = await commitAs(styled(title));
       style = made.code === 0;
     }
-    if (made.code !== 0) return { refused: made.text.slice(-4000) };
+    if (made.code !== 0) return stopping ? { stopped: true } : { refused: made.text.slice(-4000) }; // a stop ends the commit too, which is no answer of the project's
     const commit = must(dir, 'rev-parse', 'HEAD');
     if (steers(log, main, commit)) return { steers: commit };
     if (!git(all, 'cherry-pick', commit).ok) {
@@ -749,6 +749,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     await tidyUp(lane, task);
     if (task.over || stopping) return;
     const got = await bringIn(lane, task, task.title);
+    if (got.stopped) return; // what is still open is handed back at the end
     if (!got.commit) return putAside(lane, task, got);
     task.commits.push(got.commit);
     tell(`${lane.name} did ${task.id}, in ${minutes(since() - task.began)}`);

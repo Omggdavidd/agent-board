@@ -1,13 +1,13 @@
 # What we measured, and where we were wrong
 
-Two questions: do several agents finish sooner than one, and is their work as good? This page has every run that counted, the good ones and the bad ones. Measured from 31 December 2026 to 1 January 2027, on one Mac with 10 cores, with normal subscriptions.
+Two questions: do several agents finish sooner than one, and is their work as good? This page has the good runs and the bad ones. Measured from 31 December 2026 to 1 January 2027, on one Mac with 10 cores, with normal subscriptions.
 
 **In short**
 
 - On a list of separate bugs, the fast crew was quicker than one Claude on all four projects, with every fix checked by another app.
 - It isn't better. One Claude fixed every bug. The crew missed a few.
-- It uses 1.6 to 1.8 times as many tokens.
-- On one project split into parts that need each other, one agent won. That was the older, normal crew. We haven't tried the fast one there.
+- It uses at least 1.6 to 1.8 times as many tokens, on the three projects where we counted.
+- The normal crew, with a pull request for each task, was slower than one Claude in every test, on separate bugs and on projects in connected parts. We haven't tried the fast one on connected parts.
 
 ## How a run works
 
@@ -15,9 +15,9 @@ Two questions: do several agents finish sooner than one, and is their work as go
 2. Each side got the old code and the bug reports, never the fixes.
 3. The clock ran from the start until everything was on one branch.
 4. Tests that no agent had seen decided two things: is each bug fixed, and did anything break that worked before?
-5. We wrote down what would count as a pass before each test.
+5. We wrote down what would count as a pass before each test. By those marks the fast crew passed on speed in all four races. On being as good as one Claude it didn't pass in any.
 
-**One Claude** is Claude Code alone. **Claude with helpers** is Claude Code told to start helpers of its own. **The fast crew** is `crew --fast` with Claude Code, Codex, Antigravity and Copilot, or some of them.
+**One Claude** is Claude Code alone. **Claude with helpers** is Claude Code told to start helpers of its own. **The fast crew** is `crew --fast`. In every run in this table it was Claude Code and Codex: up to 9 sessions that build and 10 or 11 that check.
 
 ## Separate bugs
 
@@ -38,14 +38,15 @@ What to know before you quote these:
 
 - **Two or three runs each is little.** The same crew took 12 minutes and 17 minutes for the same Vue list, with the same options. Four Vue runs fixed all 20 bugs; the two that aren't in the table solved each bug twice, in 16:38 and 11:57, which didn't clearly help.
 - **The three h3 misses are one bug, and our own test was wrong about it.** On Cloudflare's real engine, where that bug lives, the crew's fix worked every time. We left the score as it was, because the scoring was fixed before the race.
-- **One Claude's 47 minutes on Svelte was on a busy computer.** Compare with its 31.
-- **The trial version became the command.** Afterwards the built-in `crew --fast` ran the same two lists again, so they weren't new to it: Redux Toolkit in 9:04, 10:06, 9:29, 6:33 and 8:25 with all 20 fixed each time, and h3 in 8:55, 10:00 and 11:09 with 17, 16 and 17 by the corrected test. Two of those Redux Toolkit runs and one of the h3 runs broke something old.
+- **Both of one Claude's times on Svelte had other things running on the computer.** The 47 had it much worse, so compare with the 31.
+- **The trial version became the command.** Afterwards the built-in `crew --fast` ran the same two lists again, so they weren't new to it: Redux Toolkit in 9:04, 10:06, 9:29, 6:33 and 8:25 with all 20 fixed each time, and h3 in 8:55, 10:00 and 11:09 with 17, 16 and 17 by the corrected test. Two of those Redux Toolkit runs and one of the h3 runs broke something old, and two of the h3 runs were slower than the mark we had set. Three more h3 runs in between don't count: one failed through a change of ours, in one Codex hit its weekly limit, and one without Codex was so slow that we stopped it at 4 of 17.
+- **Without Codex the checks are weaker.** One h3 run with Copilot and Antigravity in its place confirmed 16 of 17 in 10:47. They sent nothing back at all, and one break got through.
 - **We built and tuned it on another list,** 20 bugs in Hono. Those times don't count, so they aren't here.
 - **The first try on Vue ended at 0 of 20.** Vue refuses commits whose message has another form, and the crew's had. Now it writes what a project asks for.
 
 ### The miss that worries us most
 
-On Svelte, the crew missed the same bug in both runs. The fix handled what the report showed, and got a case next to it wrong. The checker had tried more than 20 cases each time, and not that one. It said yes, twice. A second agent finds a lot. It isn't a guarantee.
+On Svelte, the crew missed the same bug in both runs. The fix handled what the report showed, and got a case next to it wrong. The checker had tried more than 20 cases each time, and not that one. It said yes, twice. In the first run that case had worked before, so it was also a break, one that our hidden tests didn't count. A second agent finds a lot. It isn't a guarantee.
 
 ### What it used
 
@@ -55,11 +56,23 @@ On Svelte, the crew missed the same bug in both runs. The fix handled what the r
 | Redux Toolkit | 11.0 and 13.2 million | 20.5, 18.8 and 19.8 million |
 | Svelte | 24.3 and 23.0 million | 41.3 and 45.5 million |
 
-For the crew these are the least it can have been: sessions that were stopped halfway don't report theirs. Most of it is text that was read again from a cache, which costs far less.
+For the crew these are the least it can have been: sessions that were stopped halfway don't report theirs. Most of it is text that was read again from a cache, which costs far less. Of what the AI writes itself, the dearest kind, the crew used 2.4 to 3.3 times as much. On Vue we didn't count.
 
-## One project in connected parts
+## The normal crew
 
-Here the normal crew, one pull request for each task, raced one Claude. One run each.
+It makes a pull request for each task, and waits for GitHub and a check each time. It lost to one Claude everywhere we tried.
+
+**On separate bugs:**
+
+| Project | One Claude | Normal crew | Fixed by the crew |
+| --- | --- | --- | --- |
+| Hono, 20 bugs, one at a time | 16 and 14 min | 41 and 26.5 min | 20, 20, and something broken once |
+| Hono again, bugs in groups | not run again | 19.5 and 17.5 min | 19, 19, and one thing broken each time |
+| Svelte, 20 hard bugs | 47 and 31 min | 77 and 68 min | 19, 20, and something broken once |
+
+One Claude fixed all 20 each time. On Hono, Claude with helpers was the quickest of all: 10.5 and 7.5 minutes. The crew's 41 minutes there include almost 8 in which the computer slept.
+
+**On one project in connected parts,** one run each:
 
 | Project | One Claude | Crew of four | Hidden tests passed |
 | --- | --- | --- | --- |
@@ -67,6 +80,8 @@ Here the normal crew, one pull request for each task, raced one Claude. One run 
 | A toolkit, first run | 68 min | about 75 min | 12 of 12 against 11 of 12 |
 | A help-desk app | 26.5 min | 53 min | 14 of 14 each |
 | The toolkit again | 88.5 min | stopped unfinished at 92 min | 12 of 12 against 6 of 12 |
+
+Not a clean test: on the first toolkit run both sides worked at the same time for 27 minutes. We stopped the crew's last run by hand, when nobody had anything left they could do. And three hidden tests of the help-desk app asked for things the brief didn't say, so we corrected them before the crew began.
 
 The agents waited: for the plan, for each other's parts, and for checks. So for one connected piece of work, start with one agent, and let another one check it.
 
