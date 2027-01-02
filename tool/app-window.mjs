@@ -6,7 +6,7 @@ export const WINDOW = String.raw`#import <Cocoa/Cocoa.h>
 
 static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:0x14/255.0 blue:0x12/255.0 alpha:1]; }
 
-@interface Board : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@interface Board : NSObject <NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property NSWindow *window;
 @property WKWebView *web;
 @property NSTask *task;
@@ -15,6 +15,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 @property NSURL *page;
 @property NSString *phone;
 @property BOOL phoneOn;
+@property BOOL shut; // the window was closed, and only the phone keeps it going
 @property int tries;
 @end
 
@@ -50,6 +51,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
   self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
   self.window.backgroundColor = paper();
   self.window.releasedWhenClosed = NO;
+  self.window.delegate = self;
   self.window.minSize = NSMakeSize(390, 520);
   self.window.contentView = self.web;
   [self.window center];
@@ -146,6 +148,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 - (void)tell:(NSDictionary *)how {
   NSMutableDictionary *all = [how mutableCopy];
   self.phoneOn = [how[@"on"] boolValue];
+  if (!self.phoneOn && self.shut) return [NSApp terminate:nil]; // the last phone is gone, and so is the window
   NSDictionary *code = [how[@"code"] isKindOfClass:NSDictionary.class] ? how[@"code"] : nil;
   if (code && [how[@"address"] isKindOfClass:NSString.class]) all[@"picture"] = [self picture:[NSString stringWithFormat:@"%@/join#%@", how[@"address"], [code[@"text"] stringByReplacingOccurrencesOfString:@"-" withString:@""]]];
   self.phone = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] encoding:NSUTF8StringEncoding];
@@ -190,13 +193,15 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 - (void)back:(id)from { [self.web goBack]; }
 - (void)again:(id)from { if (self.task.running) { if (self.page) [self.web reload]; } else { self.tries = 0; [self start]; } }
 - (void)connect:(id)from {
+  self.shut = NO;
   [self.window makeKeyAndOrderFront:nil];
   if (self.page) [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"/#phone" relativeToURL:self.page]]];
 }
 
 // Closing the window ends it, unless a phone may still look.
+- (void)windowWillClose:(NSNotification *)note { self.shut = YES; [self send:@"phone hide"]; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return !self.phoneOn; }
-- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)shown { [self.window makeKeyAndOrderFront:nil]; return YES; }
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)shown { self.shut = NO; [self.window makeKeyAndOrderFront:nil]; return YES; }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }
 - (void)applicationWillTerminate:(NSNotification *)note {
   NSTask *task = self.task;
@@ -233,6 +238,9 @@ int main(int count, const char *words[]) {
   @autoreleasepool {
     if (count == 4 && !strcmp(words[1], "--icon")) { icon(@(words[2]), [@(words[3]) componentsSeparatedByString:@","]); return 0; }
     NSApplication *app = NSApplication.sharedApplication;
+    // Two of them would each keep a list of phones of their own.
+    NSString *me = NSBundle.mainBundle.bundleIdentifier;
+    if (me) for (NSRunningApplication *other in [NSRunningApplication runningApplicationsWithBundleIdentifier:me]) if (other.processIdentifier != getpid() && !other.terminated) { [other activateWithOptions:0]; return 0; }
     static Board *board;
     board = [Board new];
     app.delegate = board;

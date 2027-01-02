@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { isMainThread } from 'node:worker_threads';
 import { here } from './crew.mjs';
 
 const MINUTE = 60_000;
@@ -126,6 +127,8 @@ export function grokSaid(text, now = Date.now(), seen = now) {
 
 /** What runs now: none of it may outlive the page. */
 const running = new Set();
+/** In a group of its own where this hears that the page ends. A thread never does: there it ends with the group of the page. */
+const GROUP = isMainThread && process.platform !== 'win32';
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const endAll = () => { for (const child of running) end(child); };
 const onSignal = (signal) => { endAll(); unwatch(); process.kill(process.pid, signal); };
@@ -135,7 +138,8 @@ const unwatch = () => { process.off('exit', endAll); for (const one of SIGNALS) 
 function end(child) {
   try {
     if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    else process.kill(-child.pid, 'SIGKILL');
+    else if (GROUP) process.kill(-child.pid, 'SIGKILL');
+    else child.kill('SIGKILL');
   } catch { /* it's gone */ }
 }
 /**
@@ -149,7 +153,7 @@ export function run(bin, args, ms) {
     if (!running.size) watch(); // before it starts: a stop in between would leave it running
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      child = spawn(bin, args, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, detached: process.platform !== 'win32' });
+      child = spawn(bin, args, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, detached: GROUP });
     } catch { if (!running.size) unwatch(); return resolve(undefined); }
     running.add(child);
     let out = '';

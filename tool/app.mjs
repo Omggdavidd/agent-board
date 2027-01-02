@@ -1,7 +1,7 @@
 // Puts the board in someone's Applications, as an app to click. It is built here, on their own Mac, from the code in
 // app-window.mjs: nothing is downloaded, and it holds its own copy of the tool, so it works whatever a project does.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,7 @@ const plist = (values) => `<?xml version="1.0" encoding="UTF-8"?>
 ${Object.entries(values).map(([key, value]) => `<key>${key}</key>${typeof value === 'string' ? `<string>${xml(value)}</string>` : value === true ? '<true/>' : `<dict>${Object.keys(value).map((one) => `<key>${one}</key><true/>`).join('')}</dict>`}`).join('\n')}
 </dict></plist>
 `;
+const isThere = (at) => { try { return !!lstatSync(at); } catch { return false; } }; // also a link that leads nowhere
 const isOurs = (app) => { try { return readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8').includes(`<string>${ID}</string>`); } catch { return false; } };
 
 /** Builds it, and only then puts it where the old one was. Says where it is. */
@@ -37,8 +38,12 @@ export function installApp({ folder = path.join(homedir(), 'Applications'), sour
   };
   if (spawnSync('/usr/bin/xcode-select', ['-p']).status !== 0) throw new Refused("This needs Apple's own free tools to build the app. Install them with: xcode-select --install");
   const to = path.join(folder, NAME);
-  if (existsSync(to) && !isOurs(to)) throw new Refused(`There is another app at ${to}. Move that one first.`);
+  if (isThere(to) && !isOurs(to)) throw new Refused(`There is another app at ${to}. Move that one first.`);
   mkdirSync(folder, { recursive: true });
+  for (const name of readdirSync(folder)) { // what an install that was broken off left here
+    const old = path.join(folder, name);
+    if (/^\.agent-board-\w{6}$/.test(name) && lstatSync(old).isDirectory() && Date.now() - lstatSync(old).mtimeMs > 10 * 60_000) rmSync(old, { recursive: true, force: true });
+  }
   const work = mkdtempSync(path.join(realpathSync(folder), '.agent-board-'));
   try {
     const app = path.join(work, NAME);
@@ -52,7 +57,7 @@ export function installApp({ folder = path.join(homedir(), 'Applications'), sour
     run('/usr/bin/iconutil', ['-c', 'icns', '-o', inside('Resources', 'board.icns'), icons]);
     writeFileSync(inside('Info.plist'), plist({
       CFBundleIdentifier: ID, CFBundleName: 'Agent Board', CFBundleDisplayName: 'Agent Board', CFBundleExecutable: 'Agent Board', CFBundleIconFile: 'board', CFBundlePackageType: 'APPL', CFBundleShortVersionString: '1.0', CFBundleVersion: String(Math.floor(Date.now() / 1000)),
-      LSMinimumSystemVersion: '12.0', NSHighResolutionCapable: true, NSAppTransportSecurity: { NSAllowsLocalNetworking: true }, BoardNode: process.execPath, BoardPath: pathFor(env),
+      LSMinimumSystemVersion: '12.0', NSHighResolutionCapable: true, LSMultipleInstancesProhibited: true, NSAppTransportSecurity: { NSAllowsLocalNetworking: true }, BoardNode: process.execPath, BoardPath: pathFor(env),
     }));
     run('/usr/bin/codesign', ['--force', '--sign', '-', app]);
     const had = existsSync(to);
@@ -67,7 +72,7 @@ export function installApp({ folder = path.join(homedir(), 'Applications'), sour
 /** Takes it out again. What is on the boards stays. */
 export function removeApp({ folder = path.join(homedir(), 'Applications') } = {}) {
   const at = path.join(folder, NAME);
-  if (!existsSync(at)) return null;
+  if (!isThere(at)) return null;
   if (!isOurs(at)) throw new Refused(`The app at ${at} isn't this one, so it stays.`);
   rmSync(at, { recursive: true });
   return at;

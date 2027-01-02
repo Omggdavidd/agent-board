@@ -77,7 +77,7 @@ export function guide({ el, icon, mini, copy, go, tour, tasks, agents, person })
     box('One agent or a crew?', 'A crew starts your agents for you, on a Mac or Linux. Put tasks on the board first, then type its line in a terminal, in this project.', el('div.which', {}, WHICH.map(([name, when, expect, how]) => el('div', {}, el('h3', {}, name), el('p', {}, when), el('p.mute', {}, expect), el('code', {}, how.split(' --').flatMap((one, i) => (i ? [' ', el('span', {}, `--${one}`)] : [one]))))))),
     box('What to expect', null, el('ul.expect', {}, EXPECT.map(([bold, text]) => el('li', {}, el('b', {}, bold), ' ', text)))),
     box('What’s on each page', null, el('ul.places', {}, PLACES.map(([key, name, text]) => el('li', {}, el('button', { type: 'button', on: () => go(key) }, icon(key), el('b', {}, name), el('span', {}, text)))))),
-    el('p.mute', {}, 'More, step by step: ', el('a', { href: 'https://github.com/Omggdavidd/agent-board/blob/main/docs/guide.md', target: '_blank', rel: 'noreferrer' }, 'the guide on GitHub'), '.')];
+    el('p.mute', {}, 'More, step by step: ', el('a.roomy', { href: 'https://github.com/Omggdavidd/agent-board/blob/main/docs/guide.md', target: '_blank', rel: 'noreferrer' }, 'the guide on GitHub'), '.')];
 }
 
 /** Shows the real page, one part at a time. It goes along when the page is drawn again, and Escape ends it. */

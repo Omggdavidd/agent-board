@@ -17,19 +17,24 @@ const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // none that look alike
 const COOKIE = 'agent-board-phone';
 const YEAR = 365 * 86_400;
 const MOST = 20;
+const EACH = 20; // lines at once from one device
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const fileOf = (home = homedir()) => path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'agent-board', 'phones.json');
 const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 3_000 }, (error, out) => done(error ? '' : out)));
 
-/** A home's or an office's own network, or Tailscale. An address the whole internet can reach is never one of them. */
-export function kindOf(address, name = '') {
+/**
+ * A home's or an office's own network, or Tailscale. An address the whole internet can reach is never one of them, and
+ * neither is another VPN: Tailscale is known by the second address that only it gives (`beside`).
+ */
+export function kindOf(address, name = '', beside = []) {
   const [a, b] = address.split('.').map(Number);
-  if (a === 100 && b >= 64 && b < 128) return /^(?:utun|tailscale)/i.test(name) ? 'tailscale' : null;
+  if (a === 100 && b >= 64 && b < 128) return /^(?:utun|tailscale)/i.test(name) && beside.some((one) => one.toLowerCase().startsWith('fd7a:115c:a1e0:')) ? 'tailscale' : null;
+  if (!/^(?:en|eth|wl)/.test(name)) return null;
   return a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) ? 'wifi' : null;
 }
-const here = () => Object.entries(networkInterfaces()).flatMap(([name, all]) => all.filter((one) => one.family === 'IPv4' && !one.internal).map(({ address }) => ({ name, address, kind: kindOf(address, name) }))).filter((one) => one.kind);
+const here = () => Object.entries(networkInterfaces()).flatMap(([name, all]) => all.filter((one) => one.family === 'IPv4' && !one.internal).map(({ address }) => ({ name, address, kind: kindOf(address, name, all.map((one) => one.address)) }))).filter((one) => one.kind);
 
 /** Which network this is, by the box it goes through: names and addresses are the same in many places. Null if unknown. */
 async function placeOf({ name }) {
@@ -63,32 +68,43 @@ document.querySelector('#join').addEventListener('submit', async (event) => {
  * answer(address) gives [status, type, body], as for the page on the computer itself. `changed` is called with how things
  * stand whenever that changes. The rest is for tests.
  */
-export async function phones({ answer, changed = () => {}, file = fileOf(), port = PORT, nets = here, place = placeOf, name, every = 10_000, now = Date.now }) {
+export async function phones({ answer, changed = () => {}, file = fileOf(), port = PORT, nets = here, place = placeOf, name, every = 10_000, now = Date.now, clock = () => performance.now() }) {
   const called = name ?? (await nameHere());
-  let kept = { on: false, port: null, places: [], phones: [] };
-  try { kept = { ...kept, ...JSON.parse(readFileSync(file, 'utf8')) }; } catch { /* never used yet */ }
-  if (!kept.phones.length) kept.on = false; // the app was quit while the first code was shown
+  const kept = { on: false, port, places: [], phones: [] };
+  try {
+    const was = JSON.parse(readFileSync(file, 'utf8'));
+    const list = (all) => (Array.isArray(all) ? all : []);
+    kept.phones = list(was.phones).filter((one) => [one?.id, one?.name, one?.key].every((text) => typeof text === 'string')).map(({ id, name: title, key, at, seen }) => ({ id, name: title, key, at: +at || 0, seen: +seen || 0 }));
+    kept.places = list(was.places).filter((one) => typeof one === 'string');
+    if (Number.isInteger(was.port) && was.port >= 1024 && was.port <= 65_535) kept.port = was.port;
+    kept.on = was.on === true && !!kept.phones.length; // without one, the app was quit while the first code was shown
+  } catch { /* never used yet, or nothing that can be read */ }
+  let unsaved = false; // tried again at every look
   const save = () => {
-    mkdirSync(path.dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 });
-    renameSync(temp, file);
+    try {
+      mkdirSync(path.dirname(file), { recursive: true });
+      const temp = `${file}.${process.pid}.tmp`;
+      writeFileSync(temp, JSON.stringify(kept), { mode: 0o600 });
+      renameSync(temp, file);
+      unsaved = false;
+    } catch { unsaved = true; }
   };
   const open = new Map(); // address → its server
-  const places = new Map(); // address → { id, at }
-  let code = null; // { text, until, wrong }
+  const places = new Map(); // address → { id, missed }
+  let code = null; // { text, until, ends, wrong }
   let problem = null;
   let ended = false;
   let busy = Promise.resolve();
 
-  const live = () => (code && now() < code.until && code.wrong < WRONG ? code : null);
+  // By two clocks: one can be set back, and the other stands still while the computer sleeps.
+  const live = () => (code && now() < code.until && clock() < code.ends && code.wrong < WRONG ? code : null);
   const status = () => {
     const all = [...open.keys()].map((address) => ({ address, kind: nets().find((one) => one.address === address)?.kind }));
     const wifi = all.find((one) => one.kind === 'wifi');
     const tail = all.find((one) => one.kind === 'tailscale');
     const at = (host) => `http://${host}:${kept.port}`;
     return {
-      on: kept.on, problem,
+      on: kept.on, problem: unsaved ? 'This could not be saved on your Mac. Until it is, a phone you removed can come back after a restart.' : problem,
       address: wifi ? at(`${called}.local`) : tail ? at(tail.address) : null,
       other: wifi ? at(wifi.address) : null,
       tailscale: tail ? at(tail.address) : null,
@@ -154,35 +170,60 @@ export async function phones({ answer, changed = () => {}, file = fileOf(), port
     }
   };
   const start = (address) => new Promise((done) => {
-    const server = createServer(handle(address));
-    server.maxConnections = 60;
+    const server = createServer({ connectionsCheckingInterval: 2_000 }, handle(address));
+    // One device can't keep the others out by holding on to every line.
+    const lines = new Map();
+    server.maxConnections = 200;
+    server.headersTimeout = 5_000;
+    server.setTimeout(30_000);
+    server.on('connection', (socket) => {
+      const from = socket.remoteAddress;
+      const held = (lines.get(from) ?? 0) + 1;
+      if (held > EACH) return socket.destroy();
+      lines.set(from, held);
+      socket.once('close', () => { if (lines.get(from) > 1) lines.set(from, lines.get(from) - 1); else lines.delete(from); });
+    });
     server.once('error', (error) => done(error.code));
     server.listen(kept.port, address, () => { open.set(address, server); done(null); });
   });
   const stop = (address) => { const server = open.get(address); open.delete(address); server?.close(); server?.closeAllConnections(); };
 
+  const stopAll = () => { for (const address of [...open.keys()]) stop(address); };
+
   /** Opens and closes what should be open now: on Tailscale always, and on a Wi-Fi only where a phone was connected before, or while a code is shown. */
   async function look() {
     if (ended) return;
+    if (kept.on && !kept.phones.length && !live()) { kept.on = false; save(); } // nobody took the code
+    if (unsaved) save();
     const all = kept.on ? nets() : [];
     for (const address of open.keys()) if (!all.some((one) => one.address === address)) stop(address);
+    const wanted = [];
     for (const one of all) {
-      if (one.kind === 'wifi' && !(now() - (places.get(one.address)?.at ?? 0) < 60_000)) places.set(one.address, { id: await place(one), at: now() });
-      const wanted = one.kind === 'tailscale' || !!live() || kept.places.includes(places.get(one.address)?.id);
-      if (!wanted || !kept.on || ended) stop(one.address);
-      else if (!open.has(one.address)) {
-        let failed = await start(one.address);
-        // Its address may still change as long as no phone knows it.
-        for (let i = 0; failed === 'EADDRINUSE' && !kept.phones.length && i < TRY; i += 1) { kept.port += 1; failed = await start(one.address); }
-        problem = failed ? (failed === 'EADDRINUSE' ? 'Another program uses the address of the phone view. Quit that one first.' : 'The phone view could not be opened on this network.') : null;
-        if (ended) stop(one.address);
+      if (one.kind === 'wifi') {
+        // Asked every time: another network can give the very same address. Not knowing for a moment is no other network.
+        const id = await place(one);
+        const was = places.get(one.address);
+        places.set(one.address, id || !was?.id || was.missed >= 2 ? { id, missed: 0 } : { id: was.id, missed: was.missed + 1 });
       }
+      if (one.kind === 'tailscale' || live() || kept.places.includes(places.get(one.address)?.id)) wanted.push(one.address);
+      else stop(one.address);
     }
+    for (let i = 0; i < TRY; i += 1) {
+      let failed = null;
+      for (const address of wanted) if (kept.on && !ended && !open.has(address)) failed = (await start(address)) ?? failed;
+      problem = failed ? (failed === 'EADDRINUSE' ? 'Another program uses the address of the phone view. Quit that one first.' : 'The phone view could not be opened on this network.') : null;
+      // Its address may still change as long as no phone knows it, and then on every network at once.
+      if (failed !== 'EADDRINUSE' || kept.phones.length || kept.port >= 65_535) break;
+      stopAll();
+      kept.port += 1;
+      save();
+    }
+    if (!kept.on || ended) stopAll();
   }
   let said = '';
   const sync = () => (busy = busy.then(look, look).then(() => { const is = JSON.stringify(status()); if (is !== said) { said = is; tell(); } }));
   const timer = setInterval(sync, every).unref();
-  const fresh = () => { code = { text: Array.from({ length: 8 }, () => LETTERS[randomInt(LETTERS.length)]).join(''), until: now() + FOR, wrong: 0 }; };
+  const fresh = () => { code = { text: Array.from({ length: 8 }, () => LETTERS[randomInt(LETTERS.length)]).join(''), until: now() + FOR, ends: clock() + FOR, wrong: 0 }; };
   if (kept.on) void sync();
 
   return {
@@ -191,25 +232,22 @@ export async function phones({ answer, changed = () => {}, file = fileOf(), port
     /** Turns it on if it wasn't, and shows a new code. */
     async connect() {
       kept.on = true;
-      kept.port ??= port;
-      places.clear();
       fresh();
       save();
       await sync();
-      save(); // the port may have moved
       tell();
     },
     /** No code any more. And when no phone took it, there is nothing to stay open for. */
-    async hide() { code = null; if (!kept.phones.length) kept.on = false; save(); await sync(); tell(); },
-    async off() { kept.on = false; code = null; save(); await sync(); tell(); },
+    async hide() { code = null; await sync(); tell(); },
+    // What is open closes first, whatever else goes wrong or takes its time.
+    async off() { kept.on = false; code = null; stopAll(); save(); tell(); await sync(); },
     async remove(id) {
       kept.phones = kept.phones.filter((one) => one.id !== id);
-      if (!kept.phones.length && !live()) kept.on = false;
-      save();
       for (const server of open.values()) server.closeAllConnections();
-      await sync();
+      save();
       tell();
+      await sync();
     },
-    close() { ended = true; clearInterval(timer); for (const address of [...open.keys()]) stop(address); },
+    close() { ended = true; clearInterval(timer); stopAll(); },
   };
 }

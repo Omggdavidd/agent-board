@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -28,7 +28,13 @@ async function run(home) {
 describe('the app', () => {
   it('builds a Mac app with its own copy of the tool, and takes it out again', { skip: !MAC && 'only a Mac has those' }, () => {
     const folder = path.join(base, 'Applications');
+    for (const [name, old] of [['.agent-board-Ab12Cd', true], ['.agent-board-Ef34Gh', false], ['.agent-board-mine', true]]) {
+      mkdirSync(path.join(folder, name), { recursive: true });
+      if (old) utimesSync(path.join(folder, name), new Date(0), new Date(0));
+    }
     const first = installApp({ folder });
+    assert.deepEqual(readdirSync(folder), ['.agent-board-Ef34Gh', '.agent-board-mine', 'Agent Board.app'], 'only what an old broken-off install left is tidied away');
+    for (const name of ['.agent-board-Ef34Gh', '.agent-board-mine']) rmSync(path.join(folder, name), { recursive: true });
     assert.equal(first.had, false);
     const inside = path.join(first.to, 'Contents');
     for (const one of ['MacOS/Agent Board', 'Resources/board.icns', 'Resources/tool/app-server.mjs', 'Resources/tool/projects.mjs']) assert.ok(existsSync(path.join(inside, one)), one);

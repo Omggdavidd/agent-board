@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -16,8 +17,8 @@ const SECRET = 'what the board says';
 /** The phone view on a network that only this test has. */
 async function start({ file = path.join(base, `${(count += 1)}`, 'phones.json'), ...more } = {}) {
   const at = { address: '127.0.0.1', kind: 'wifi', name: 'en0' };
-  const is = { nets: [at], place: 'home', now: Date.now(), told: [] };
-  const phone = await phones({ answer: (url) => [200, url === '/' ? 'text/html' : 'application/json', url === '/' ? `<body data-app class="x">${SECRET}</body>` : JSON.stringify({ url, SECRET })], file, port: free(), nets: () => is.nets, place: async () => is.place, name: 'Mac', every: 3_600_000, now: () => is.now, changed: (how) => is.told.push(how), ...more });
+  const is = { nets: [at], place: 'home', now: Date.now(), clock: 0, told: [] };
+  const phone = await phones({ answer: (url) => [200, url === '/' ? 'text/html' : 'application/json', url === '/' ? `<body data-app class="x">${SECRET}</body>` : JSON.stringify({ url, SECRET })], file, port: free(), nets: () => is.nets, place: async () => is.place, name: 'Mac', every: 3_600_000, now: () => is.now, clock: () => is.clock, changed: (how) => is.told.push(how), ...more });
   open.add(phone);
   return { phone, is, file, at: () => phone.status().other, code: () => phone.status().code?.text };
 }
@@ -74,14 +75,99 @@ describe('the phone view', () => {
   it('ends a code after five minutes, and after ten wrong ones', async () => {
     const { phone, is, at, code } = await start();
     await phone.connect();
-    const old = code();
-    is.now += 5 * 60_000 + 1;
-    assert.equal((await join(at(), old)).status, 410);
+    for (const pass of [() => { is.now += 5 * 60_000; }, () => { is.now -= 86_400_000; is.clock += 5 * 60_000; }]) { // asleep, and with its clock set back
+      await phone.connect();
+      const old = code();
+      pass();
+      assert.equal((await join(at(), old)).status, 410);
+    }
     await phone.connect();
     const right = code();
     for (let i = 0; i < 10; i += 1) assert.equal((await join(at(), i % 2 ? 'AAAA-AAAA' : '')).status, 403);
     assert.equal((await join(at(), right)).status, 410);
     assert.equal(phone.status().code, null);
+    const was = at();
+    await phone.hide(); // as every look does
+    assert.deepEqual([phone.status().on, (await ask(`${was}/`)).status], [false, 'ECONNREFUSED'], 'nobody took a code, so it is off');
+  });
+
+  it('is off by itself when the code ran out and nobody took it', async () => {
+    const { phone, is } = await start({ every: 20 });
+    await phone.connect();
+    is.now += 5 * 60_000;
+    for (let i = 0; i < 100 && phone.status().on; i += 1) await new Promise((done) => setTimeout(done, 20));
+    assert.deepEqual([phone.status().on, phone.status().other, is.told.at(-1).on], [false, null, false]);
+  });
+
+  it('closes at once when it is turned off, also while it looks which network this is', async () => {
+    let slow = false;
+    const { phone, at, code } = await start({ place: () => new Promise((done) => setTimeout(done, slow ? 1_500 : 0, 'home')) });
+    await phone.connect();
+    const cookie = cookieOf(await join(at(), code()));
+    await phone.hide();
+    slow = true;
+    void phone.hide();
+    await new Promise((done) => setTimeout(done, 30));
+    const was = at();
+    const off = phone.off();
+    assert.equal((await ask(`${was}/board.json`, { headers: { cookie } })).status, 'ECONNREFUSED');
+    await off;
+    assert.equal(phone.status().other, null);
+  });
+
+  it('closes on another network that gives the same address, and forgives one look that says nothing', async () => {
+    const { phone, is, at, code } = await start();
+    await phone.connect();
+    await join(at(), code());
+    is.place = null;
+    await phone.hide();
+    assert.ok(at());
+    is.place = 'a café';
+    await phone.hide();
+    assert.equal(at(), null);
+    is.place = 'home';
+    await phone.hide();
+    assert.ok(at());
+    is.place = null;
+    for (let i = 0; i < 3; i += 1) await phone.hide();
+    assert.equal(at(), null, 'but not for long');
+  });
+
+  it('says so when it cannot be saved, and puts the phone out all the same', { skip: (WINDOWS || process.getuid?.() === 0) && 'a folder is read only here in another way' }, async () => {
+    const { phone, file, at, code } = await start();
+    await phone.connect();
+    const cookie = cookieOf(await join(at(), code()));
+    await phone.connect();
+    await join(at(), code());
+    chmodSync(path.dirname(file), 0o500);
+    await phone.remove(phone.status().phones[0].id);
+    assert.match(phone.status().problem, /could not be saved/);
+    assert.equal((await ask(`${at()}/board.json`, { headers: { cookie } })).status, 401);
+    chmodSync(path.dirname(file), 0o700);
+    await phone.hide();
+    assert.equal(phone.status().problem, null);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).phones.length, 1);
+  });
+
+  it('takes one other address on every network when a program has its own', async () => {
+    const taken = free();
+    const other = createServer().listen(taken, '127.0.0.1');
+    await new Promise((done) => other.once('listening', done));
+    const { phone, file, at } = await start({ port: taken });
+    await phone.connect();
+    assert.deepEqual([at(), JSON.parse(readFileSync(file, 'utf8')).port], [`http://127.0.0.1:${taken + 1}`, taken + 1]);
+    other.close();
+  });
+
+  it('lets one device hold on to no more than its share of the lines', async () => {
+    const { phone, at } = await start();
+    await phone.connect();
+    const lines = Array.from({ length: 30 }, () => connect({ host: '127.0.0.1', port: +new URL(at()).port }).on('error', () => {}));
+    await new Promise((done) => setTimeout(done, 200));
+    assert.equal(lines.filter((one) => !one.destroyed && !one.readableEnded && one.readable).length, 20);
+    for (const one of lines) one.destroy();
+    await new Promise((done) => setTimeout(done, 50));
+    assert.equal((await ask(`${at()}/`)).status, 401);
   });
 
   it('puts a phone out at once when it is removed, and closes when it is turned off', async () => {
@@ -134,17 +220,25 @@ describe('the phone view', () => {
     assert.notEqual(long.status, 200);
   });
 
-  it('never opens on an address that the whole internet can reach', () => {
+  it('never opens on an address that the whole internet can reach, or on another VPN', () => {
     for (const address of ['10.0.0.2', '172.16.3.4', '172.31.0.1', '192.168.1.5']) assert.equal(kindOf(address, 'en0'), 'wifi');
     for (const address of ['8.8.8.8', '172.32.0.1', '172.15.0.1', '192.169.1.1', '100.64.0.1', '169.254.3.4', '11.0.0.1']) assert.equal(kindOf(address, 'en0'), null, address);
-    assert.equal(kindOf('100.100.1.2', 'utun4'), 'tailscale');
-    assert.equal(kindOf('100.128.1.2', 'utun4'), null);
+    const own = ['100.100.1.2', 'fe80::1', 'fd7a:115c:a1e0::1234'];
+    assert.equal(kindOf('100.100.1.2', 'utun4', own), 'tailscale');
+    assert.equal(kindOf('100.128.1.2', 'utun4', own), null);
+    assert.equal(kindOf('100.96.0.7', 'utun4', ['100.96.0.7', 'fe80::1']), null);
+    for (const name of ['utun3', 'ipsec0', 'ppp0', 'bridge100']) assert.equal(kindOf('10.8.0.2', name), null, name);
   });
 
-  it('goes on when its file is broken', async () => {
-    const file = path.join(base, 'broken.json');
-    writeFileSync(file, '{"on":true,"phones":');
-    const { phone } = await start({ file });
-    assert.equal(phone.status().on, false);
+  it('goes on when its file is broken, whatever is in it', async () => {
+    for (const text of ['{"on":true,"phones":', '{"on":true,"phones":null}', '{"on":true,"phones":[null,{"id":"a"}],"places":7,"port":99999}', '{"on":true,"phones":"abc","port":"x"}', 'null', '[]']) {
+      const file = path.join(base, `broken-${(count += 1)}.json`);
+      writeFileSync(file, text);
+      const { phone, at } = await start({ file });
+      assert.equal(phone.status().on, false, text);
+      await phone.connect();
+      assert.equal((await ask(`${at()}/board.json`, { headers: { cookie: `agent-board-phone=${'A'.repeat(43)}` } })).status, 401, text);
+      phone.close();
+    }
   });
 });
