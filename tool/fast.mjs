@@ -559,26 +559,26 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     // With the checks this project has for a commit, as anyone else's would be.
     const hooks = await hooksOf(dir);
     const checked = (name) => !unhooked && existsSync(path.join(hooks, name));
-    const commitAs = async (message) => {
-      if (!['pre-commit', 'prepare-commit-msg', 'commit-msg'].some(checked)) return commitHere(dir, message);
-      const tried = await commitInside(dir, message, hooks);
-      if (tried.code === 0 || stopping) return tried;
-      const more = await (needsMore ??= hooksNeedMore().catch(() => null));
-      if (!unsure && (more === null || /not permitted|EPERM|EACCES|ENOTFOUND|EAI_AGAIN|could not resolve/i.test(tried.text))) {
-        unsure = true;
-        tell(`This project's checks of a commit said no. They run here ${WITHOUT}, and that may be why. They said: ${lastOf(tried.text)}`);
-      }
-      if (!more || stopping) return tried;
-      unhooked = true;
-      beyond.push('the checks this project runs on a commit');
-      tell(`The checks this project runs on a commit pass only outside the fence. Here they run ${WITHOUT}. So they're off now, and nobody has run them on this work.`);
-      return commitHere(dir, message);
-    };
-    let made = await commitAs(style ? styled(title) : clean(title, 200));
+    const commitAs = (message) => (['pre-commit', 'prepare-commit-msg', 'commit-msg'].some(checked) ? commitInside(dir, message, hooks) : commitHere(dir, message));
+    const plainly = style ? styled(title) : clean(title, 200);
+    let made = await commitAs(plainly);
     if (made.code !== 0 && !stopping && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
       stage(dir);
       made = await commitAs(styled(title));
       style = made.code === 0;
+    }
+    if (made.code !== 0 && !stopping && !unhooked) { // or the fence, and no agent can change that either
+      const more = await (needsMore ??= hooksNeedMore().catch(() => null));
+      if (more && !stopping) {
+        unhooked = true;
+        beyond.push('the checks this project runs on a commit');
+        tell(`The checks this project runs on a commit pass only outside the fence. Here they run ${WITHOUT}. So they're off now, and nobody has run them on this work.`);
+        stage(dir);
+        made = await commitHere(dir, plainly);
+      } else if (!unsure && !stopping && (more === null || /not permitted|EPERM|EACCES|ENOTFOUND|EAI_AGAIN|could not resolve/i.test(made.text))) {
+        unsure = true;
+        tell(`This project's checks of a commit said no. They run here ${WITHOUT}, and that may be why. They said: ${lastOf(made.text)}`);
+      }
     }
     if (made.code !== 0) return stopping ? { stopped: true } : { refused: made.text.slice(-4000).trim() || 'It gave no reason.' }; // a stop ends the commit too, which is no answer of the project's
     const commit = must(dir, 'rev-parse', 'HEAD');
