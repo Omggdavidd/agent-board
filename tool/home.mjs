@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { pushers, withLogins } from './github.mjs';
 import { asset, forPage, listen, reading } from './page.mjs';
 import { ASKED, limits } from './limits.mjs';
+import { GUIDE_CSS } from './home-guide.mjs';
 import { myPicture, pictureSet } from './me.mjs';
 import { pictureAt } from './pictures.mjs';
 import { ready } from './ready.mjs';
@@ -16,7 +17,7 @@ import { activeIn, counting, pushes } from './usage.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const source = (name) => readFileSync(path.join(HERE, name), 'utf8');
-const MINE = new Set(['/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/logos.mjs']);
+const MINE = new Set(['/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/home-guide.mjs', '/logos.mjs']);
 const MINUTE = 60_000;
 
 /** One thing that takes a while, asked for again when it's old. Whoever looks gets the last answer at once. */
@@ -72,7 +73,7 @@ export function home(log, { count = counting(), apps = ready, left = limits, hub
   };
   return async (url) => {
     if (url === '/') return [200, 'text/html', HTML];
-    if (url === '/home.css') return [200, 'text/css', CSS];
+    if (url === '/home.css') return [200, 'text/css', CSS + GUIDE_CSS];
     if (MINE.has(url)) return [200, 'text/javascript', source(url.slice(1))];
     if (url === '/first.json') return answer(local());
     if (url === '/home.json' || url === '/board.json') {

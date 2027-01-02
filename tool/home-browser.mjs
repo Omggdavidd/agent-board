@@ -3,8 +3,8 @@
 import { CREWS, CROWD, countOf, crewFor, headline, isBack, isToday, movesOf, needsOf, limitsNow, placed, roomSays, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
 import { LOGOS } from './logos.mjs';
 
-// A page that was started before an update doesn't know this file, and would say that it's reading the board forever.
-const { color, mini, stage } = await import('./home-minis.mjs').catch((error) => {
+// A page that was started before an update doesn't know these files, and would say that it's reading the board forever.
+const [{ color, mini, stage }, { around, guide: guideOf, stepsOf }] = await Promise.all([import('./home-minis.mjs'), import('./home-guide.mjs')]).catch((error) => {
   document.querySelector('#main p').textContent = 'The agent board was updated while this page was open. Stop it in your terminal with Ctrl-C, and start it again: node .agent-board/board.mjs page';
   throw error;
 });
@@ -80,11 +80,12 @@ const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key
 const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
 function frame() {
   const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
-  redraw($('#side'), key, [el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
+  redraw($('#side'), key, [el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
   redraw($('#tabs'), key, PAGES.map(tab));
-  document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? 'Start work'}, ${S.data.repo}`;
+  document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? (S.page === 'guide' ? 'How it works' : 'Start work')}, ${S.data.repo}`;
 }
-const topbar = () => el('div.topbar', {}, el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
+const helps = () => el('button.help', { type: 'button', on: () => go('guide'), 'aria-current': S.page === 'guide' && 'page' }, 'How it works');
+const topbar = () => el('div.topbar', {}, el('div.project', {}, S.data.repo), helps(), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
 function go(page) { location.hash = page; }
 function draw({ top = false } = {}) {
   frame();
@@ -242,7 +243,7 @@ function today() {
   const tree = S.view === 'tree';
   const branch = (one) => el('div.branch', { data: { agent: one.key } }, el('button.agentc.free', { type: 'button', on: () => zoom(one.key) }, el('span.face'), el('b', {}, one.app ?? one.person, el('span.times'), one.mine ? '' : el('small', {}, ` ${one.person}`)), el('span.say'), el('span.hs')), el('div.under', {}, el('div.stack2', { data: { under: '' } }), el('button.slot', { type: 'button', hidden: true }), el('button.more', { type: 'button', hidden: true, on: () => look('steps') })));
   const hidden = S.team.length - shownTeam().length;
-  return [el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
+  return [store.get('guide') ? null : newHere(), el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
     el('div.tree', {}, tree ? [svg('svg.wires', { 'aria-hidden': 'true' }), el('div.dots', { 'aria-hidden': 'true' }), el('div.walks', { 'aria-hidden': 'true' })] : null,
       el('section.head', { hidden: !tree }, numbers(), el('div', { id: 'you' }), el('div.upnext', {}, el('header', {}, el('h2', {}, 'Up next'), el('button.link', { type: 'button', on: () => go('work') }, ready().length ? `${ready().length} ready on GitHub` : 'All work')), el('div', { 'data-next': '' }), nextUp().length ? null : el('p.mute', {}, 'Nothing is waiting on the board.'))),
       tree ? [el('div.branches', { css: { '--n': Math.max(1, shownTeam().length) } }, shownTeam().map(branch)), hidden > 0 ? el('button.link.rest', { type: 'button', on: () => go('agents') }, `${count(hidden, 'more agent')}${S.team.slice(4).some((one) => one.tasks.length) ? '' : ', free'}`) : null, el('section.wallc', {}, el('header', {}, el('h2', {}, "Today's wall"), el('span.mute', {}, 'Left dot built it, right dot checked it.')), el('div', { 'data-wall': '' }), el('p.mute.none', { hidden: true }, 'Nothing here yet. A task lands on the wall once another agent has checked it.'))]
@@ -484,7 +485,21 @@ function start() {
       door('health', 'Check its health', 'What fails, what is out of date, what nobody tests.', "Check this project's health", "Check this project's health: run its tests, and look for what fails, what has no test, what the docs say that is no longer true, and packages with known problems.\nShow me at most ten findings, each with how you saw it. Add nothing to the board before I pick.", 'You pick what is worth doing.'))];
 }
 
-const VIEWS = { today, work, agents, wall, stats, start };
+// --- For whoever is new here ---
+
+const seen = () => store.set('guide', 'seen');
+/** One line on Today, until someone has opened the guide or said no. */
+const newHere = () => el('div.new', {}, el('span', {}, 'New here? See what does what, and do your first task.'), el('button.btn.main', { type: 'button', on: () => go('guide') }, 'How it works'), el('button.btn', { type: 'button', on: () => { seen(); draw(); $('#main button')?.focus(); } }, 'No thanks'));
+let leave = null;
+function tour() {
+  if (S.view !== 'tree') { S.view = 'tree'; store.set('view', 'tree'); }
+  seen();
+  go('today');
+  addEventListener('hashchange', () => requestAnimationFrame(() => { leave = around({ el, over: () => { leave = null; if (S.page === 'today') (innerWidth > 760 ? $('#side .start') : $('.topbar .start'))?.focus(); } }); }), { once: true });
+}
+const guide = () => { seen(); return guideOf({ el, icon, mini, copy, go, tour, tasks: S.tasks, agents: S.data.agents }); };
+
+const VIEWS = { today, work, agents, wall, stats, start, guide };
 
 // --- Keeping up ---
 
@@ -493,7 +508,7 @@ let drawn = '';
 /** Only what changed is drawn again, and never under someone who is reading a dialog or typing. */
 function update(moves) {
   const team = shownTeam().map((one) => one.key).join();
-  const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length) }[S.page];
+  const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length), guide: JSON.stringify(stepsOf(S.tasks, S.data.agents)) }[S.page];
   const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox';
   const left = S.page === 'today' ? minis.take(moves) : moves;
   frame();
@@ -514,7 +529,7 @@ async function hub() {
   }
   setTimeout(hub, soon);
 }
-addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); if (S.data) { draw({ top: true }); } });
+addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); leave?.(); if (S.data) { draw({ top: true }); } });
 addEventListener('resize', wires);
 document.addEventListener('visibilitychange', () => { document.body.classList.toggle('away', document.hidden); if (document.hidden) minis.stop(); if (!document.hidden && S.data) ask('/home.json').then((data) => update(know(data)), () => {}); });
 $('#box').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });

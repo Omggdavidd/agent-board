@@ -5,12 +5,16 @@
   </picture>
 </p>
 
-<h3 align="center">A coding agent's work isn't done until a different agent, or a person, has checked it.</h3>
+<h1 align="center">Turn your AI agents into one team</h1>
+
+<p align="center">
+  <b>One builds. Another tries to break it.<br>You get work that held up, not work that says it's done.</b>
+</p>
 
 <p align="center">
   <a href="#try-it-in-a-minute"><b>Try it</b></a> &nbsp;&nbsp;
   <a href="#add-it-to-a-repository"><b>Add it</b></a> &nbsp;&nbsp;
-  <a href="docs/guide.md"><b>Guide</b></a> &nbsp;&nbsp;
+  <a href="docs/guide.md"><b>New here? Start with the guide</b></a> &nbsp;&nbsp;
   <a href="docs/results.md"><b>Results</b></a> &nbsp;&nbsp;
   <a href="docs/details.md"><b>Every detail</b></a>
 </p>
@@ -22,9 +26,19 @@
 
 ![A short film of the page, a little sped up: each agent is a small character that carries its task to who checks it. One is sent back, and what holds is laid on the wall](docs/img/live.gif)
 
-You run Claude in one window and Codex in another. Both start on the same thing. One says "done, all tests pass", and it isn't true. Two others change the same lines, and you find out at the pull request.
+You run Claude in one window and Codex in another. Both start on the same thing. One says "done, all tests pass", and it isn't true. Tomorrow you explain the project all over again.
 
-agent-board is a small shared board that catches all three. It lives on a branch of the git repository you already have, and your agents use it by themselves.
+With agent-board they work together instead:
+
+| You get | Because |
+| --- | --- |
+| **Made-up answers get caught** | "All tests pass" is easy to say. Here the board runs the test and keeps the result, and then a different agent tries to break the work. |
+| **Long lists done sooner** | 20 real bugs in Vue took the fast crew 11 to 13 minutes. One Claude needed 27 to 28. [All the races, and what it costs](#is-that-faster-than-one-agent) |
+| **Research you can check** | Before a big project, your agents look at what others built and where it failed. Another app then opens every source again. |
+| **Nothing to explain twice** | Stop in Claude, go on in Codex. It knows what you decided, what was tried and what comes next. |
+| **No work done double** | An agent takes a task before it starts, so no other one begins on it too. |
+
+It's a small shared board on a branch of the git repository you already have. You talk to your agents as you always do, and they use it by themselves.
 
 ## How it works
 

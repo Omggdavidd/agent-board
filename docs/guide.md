@@ -1,6 +1,16 @@
-# Using agent-board, step by step
+# New here? Start with this
 
-The [README](../README.md) says what it's for. This walks through a project from the first command to the first checked result. [How it works, and every limit](details.md) is for when you want to know more.
+Your agents work as one team. One builds, another tries to break it, and only what holds counts as done. This page says what does what and what to expect, and then walks you from the first command to the first checked result.
+
+The same is on your own screen: open the board's page and click **How it works**. It shows you around in four stops, and ticks off your first task as it happens.
+
+![The guide in the page: you ask, one builds, another tries to break it, and what holds goes on the wall](guide.png)
+
+- [What you'll see](#what-youll-see)
+- [One agent or a crew?](#one-agent-or-a-crew)
+- [What to expect](#what-to-expect)
+
+Then, step by step:
 
 - [1. Add it](#1-add-it)
 - [2. Work as you always do](#2-work-as-you-always-do)
@@ -10,6 +20,35 @@ The [README](../README.md) says what it's for. This walks through a project from
 - [6. Bring in a friend or a team](#6-bring-in-a-friend-or-a-team)
 - [7. All your projects at once](#7-all-your-projects-at-once)
 - [When something looks wrong](#when-something-looks-wrong)
+
+## What you'll see
+
+Each character on the page is one agent. What it holds says what it's doing:
+
+| It has | So |
+| --- | --- |
+| A hammer | It's building |
+| A magnifying glass | It's checking what another one built |
+| A wrench | It's fixing what was sent back |
+| **A question mark** | **It waits for you. This is the one to look for** |
+| A small zzz | It's free. Give it something |
+| No color | Not a word for a while. Look at its chat |
+
+## One agent or a crew?
+
+| | For | What to expect |
+| --- | --- | --- |
+| **One agent** | One thing, or one big job whose parts hang together | The fastest for that. Ask another chat to check it at the end |
+| **Normal crew**, `crew` | A few tasks, or work that goes on while you're away | Each task gets its own pull request and is checked by another agent. Slower than one agent was, in our tests |
+| **Fast crew**, `crew --fast` | Five or more separate things, such as a list of bugs | About 1.5 to 2.4 times as fast as one Claude in our races, each with 17 to 20 bugs. It took at least 1.6 times the tokens |
+
+## What to expect
+
+- **You still decide.** Before a whole list of tasks starts, you see it and say yes. You merge, unless you tell a crew that it may.
+- **You don't have to watch.** Look when there's a number next to Today: that many things need you.
+- **A check catches a lot, not everything.** In our races 6 of 191 bugs weren't fixed in the end, and some of those had passed a check.
+- **It uses your own plans.** No account and no extra bill from us. Two agents on one task use more than one does. Stats shows how much is left.
+- **The page only looks.** It can't start an agent or change your code. So its buttons give you words to paste.
 
 ## 1. Add it
 

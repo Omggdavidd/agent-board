@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { request } from 'node:http';
 import { after, before, describe, it } from 'node:test';
+import { stepsOf } from '../tool/home-guide.mjs';
 import { wayOf, worth } from '../tool/home-minis.mjs';
 import { crewFor, headline, numberOf, movesOf, needsOf, placed, runWith, sortWaiting, tasksOf, teamOf, titleOf, wallOf } from '../tool/home-view.mjs';
 import { serveHome, slow } from '../tool/home.mjs';
@@ -177,7 +178,7 @@ describe('the page for one person', () => {
     const first = await call('/');
     assert.equal(first.status, 200);
     assert.match(first.headers['content-security-policy'], /script-src 'self'/);
-    for (const url of ['/home.css', '/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/logos.mjs', '/simple', '/browser.mjs']) assert.equal((await call(url)).status, 200, url);
+    for (const url of ['/home.css', '/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/home-guide.mjs', '/logos.mjs', '/simple', '/browser.mjs']) assert.equal((await call(url)).status, 200, url);
     for (const url of ['/usage.mjs', '/home.mjs', '/../package.json', '/board.mjs']) assert.notEqual((await call(url)).status, 200, url);
     assert.notEqual((await call('/', { method: 'POST' })).status, 200);
     assert.notEqual((await call('/home.json', { headers: { host: 'evil.example' } })).status, 200, 'another name for this computer gets nothing');
@@ -206,7 +207,7 @@ describe('the page for one person', () => {
     assert.equal(asked.filter((one) => one === 'left claude').length, 1);
   });
   it('never builds markup from words', () => {
-    for (const file of ['home-browser.mjs', 'home-minis.mjs']) assert.doesNotMatch(readFileSync(new URL(`../tool/${file}`, import.meta.url), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+    for (const file of ['home-browser.mjs', 'home-minis.mjs', 'home-guide.mjs']) assert.doesNotMatch(readFileSync(new URL(`../tool/${file}`, import.meta.url), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
   });
   it('hides nothing at the end of a long list', () => {
     const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');
@@ -267,5 +268,22 @@ describe('your own picture', () => {
       assert.match(said.err, /picture/);
     }
     assert.equal(existsSync(path.join(env.XDG_CONFIG_HOME, 'agent-board/me')), false);
+  });
+});
+
+describe('the first task in the guide', () => {
+  const HERE = [{ app: 'Claude', state: 'here' }, { app: 'Grok', state: 'none' }];
+  const ticks = (n, agents = HERE) => stepsOf(tasksOf(boardOf(RUNS.slice(0, n), 10)), agents).map((one) => one.done);
+  it('ticks a step off only once the board says it happened', () => {
+    assert.deepEqual(ticks(0), [true, false, false, false]);
+    assert.deepEqual(ticks(1), [true, true, false, false]);
+    assert.deepEqual(ticks(3), [true, true, true, false]);
+    assert.deepEqual(ticks(10), [true, true, true, true]);
+  });
+  it('names only the agents that are here, and says so while it still looks', () => {
+    assert.match(stepsOf([], HERE)[0].say, /: Claude\.$/);
+    assert.deepEqual(ticks(0, undefined), [false, false, false, false]);
+    assert.match(stepsOf([], undefined)[0].say, /Looking/);
+    assert.match(stepsOf([], [])[0].say, /One is enough/);
   });
 });
