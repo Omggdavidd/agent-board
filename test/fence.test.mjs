@@ -130,6 +130,7 @@ test('git settings that start a program of the project are found, and others are
   writeFileSync(path.join(clone, 'scripts/clean.js'), '');
   for (const value of ['git-lfs clean -- %f', 'git-crypt clean', '"/usr/bin/some tool" --keep %f']) assert.equal(says('filter.x.clean', value), null, value);
   for (const value of ['node scripts/clean.js', './scripts/clean.js', '"/usr/bin/python3" -m nbstripout']) assert.equal(says('filter.x.clean', value), 'filter.x.clean', value);
+  assert.equal(says('diff.external', './scripts/clean.js'), 'diff.external');
   assert.equal(says('merge.y.driver', 'npx npm-merge-driver merge %A %O %B %P'), 'merge.y.driver');
 });
 
@@ -137,8 +138,15 @@ test('git settings go along to a check of a commit, but for logins and what star
   const { clones: [clone] } = await team();
   const kept = [['shop.pattern', 'a "b" \\\\d+\n\tc'], ['remote.Two.Names.url', 'https://example.com/x.git'], ['core.filemode', 'false']];
   const left = [['shop.token', 'made-up-login'], ['remote.up.url', 'https://ann:made-up@example.com/x.git'], ['filter.x.clean', 'cat'], ['core.editor', 'vi'], ['credential.helper', 'store'], ['http.https://example.com/.extraheader', 'made-up']];
-  for (const [key, value] of [...kept, ...left]) git(clone, 'config', key, value);
+  for (const [key, value] of [...kept, ...left]) git(clone, 'config', key, value); // before those for all projects, below
   const file = path.join(clone, 'along');
+  const everywhere = path.join(clone, 'everywhere');
+  writeFileSync(everywhere, '[company]\n\tlicence = made-up\n[i18n]\n\tcommitencoding = utf-8\n');
+  const was = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = everywhere;
+  after(() => { if (was === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = was; });
+  kept.push(['i18n.commitencoding', 'utf-8']);
+  left.push(['company.licence', 'made-up']);
   writeFileSync(file, settingsFor(openLog({ cwd: clone, ref: 'refs/agent-board/log', remote: 'origin' })) + asConfig([['a.b', undefined]]));
   for (const [key, value] of kept) assert.equal(spawnSync('git', ['config', '--file', file, '-z', key], { encoding: 'utf8' }).stdout, `${value}\0`, key);
   for (const [key] of left) assert.equal(spawnSync('git', ['config', '--file', file, key]).status, 1, key);

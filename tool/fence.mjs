@@ -101,7 +101,7 @@ function linuxRules({ reads, writes, hidden, still, net, cwd }) {
  * when it adds a file or puts two together, and agents can change what it starts.
  */
 export function ownProgram(log) {
-  const keys = '^(filter\\..*\\.(clean|smudge|process)|merge\\..*\\.driver|diff\\..*\\.(command|textconv)|core\\.(sshcommand|gitproxy|askpass)|credential\\.(.*\\.)?helper|gpg\\.(.*\\.)?program)$';
+  const keys = '^(filter\\..*\\.(clean|smudge|process)|merge\\..*\\.driver|diff\\.(external|.*\\.(command|textconv))|trailer\\..*\\.(command|cmd)|core\\.(sshcommand|gitproxy|askpass|alternaterefscommand)|credential\\.(.*\\.)?helper|gpg\\.(.*\\.)?(program|defaultkeycommand))$';
   for (const row of log.git(['config', '-z', '--get-regexp', keys], { allow: true }).out.split('\0')) {
     const [key, command = ''] = row.split(/\n([^]*)/);
     const words = command.replace(/["'!]/g, ' ').split(/\s+/).filter(Boolean);
@@ -122,9 +122,12 @@ export const asConfig = (pairs) => pairs.map(([key, value]) => {
 }).join('');
 /** What a repository of its own has for itself, what starts another program, and files that can't be read in there. */
 const NOT_ALONG = /^(?:extensions|filter|include|includeif|credential|gpg|http|url|lfs|pager|maintenance)\.|^core\.(?:repositoryformatversion|bare|worktree|hookspath|fsmonitor|excludesfile|attributesfile|sshcommand|askpass|gitproxy|editor|pager|sparse.*)$|^commit\.template$|^diff\.(?:external|.*\.(?:command|textconv))$|^merge\..*\.driver$|^index\.sparse$/;
-/** This person's git settings, for a check of a commit that reads them. Without any that can be a login, by its name or its value. */
+/** What goes along from the settings a person has for all projects. The rest is nobody's business here, and may hold anything. */
+const COMMON = /^(?:user\.(?:name|email)|core\..*|i18n\..*|commit\.cleanup|secrets\.(?:patterns|allowed))$/;
+/** The git settings of this repository, for a check of a commit that reads them. Without any that can be a login, by its name or its value. */
 export function settingsFor(log) {
-  const rows = log.git(['config', '--null', '--list'], { allow: true }).out.split('\0').filter(Boolean).map((row) => { const at = row.indexOf('\n'); return at < 0 ? [row] : [row.slice(0, at), row.slice(at + 1)]; });
+  const all = log.git(['config', '--null', '--show-scope', '--list'], { allow: true }).out.split('\0');
+  const rows = all.filter((_, n) => n % 2 && (/^(?:local|worktree)$/.test(all[n - 1]) || (/^(?:global|system)$/.test(all[n - 1]) && COMMON.test(all[n].split('\n')[0])))).map((row) => { const at = row.indexOf('\n'); return at < 0 ? [row] : [row.slice(0, at), row.slice(at + 1)]; });
   return asConfig(rows.filter(([key, value = '']) => !NOT_ALONG.test(key) && !/token|pass|pwd|secret|key|auth|cred|cookie|header/i.test(key.split('.').at(-1)) && !/:\/\/[^/\s@]+:[^/\s@]*@|^https?:\/\/[^/\s@]+@/i.test(value) && !findSecret(`${key}=${value}`)));
 }
 
