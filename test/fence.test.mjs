@@ -86,7 +86,7 @@ const server = http.createServer((_, a) => a.end('hello')).listen(0, 'localhost'
     const { dir, clone, home, rooms: [one, two], inside } = await yard();
     const pointer = readFileSync(path.join(one, '.git'), 'utf8');
     const config = readFileSync(path.join(clone, '.git/config'), 'utf8');
-    const { text } = await inside(`for f in '${home}/new' '${clone}/new' '${clone}/.git/hooks/post-checkout' '${clone}/.git/config' '${two}/new' '${dir}/rooms/new' '${one}/.git' /tmp/ab-test-new /tmp/sh-thd-ab-test; do (echo bad >> "$f") 2> /dev/null && echo "WROTE $f"; done
+    const { text } = await inside(`for f in '${home}/new' '${clone}/new' '${clone}/.git/hooks/post-checkout' '${clone}/.git/config' '${two}/new' '${dir}/rooms/new' '${one}/.git' /tmp/ab-test-new /tmp/sh-thd-abtest; do (echo bad >> "$f") 2> /dev/null && echo "WROTE $f"; done
 ln .git g2 2> /dev/null && (echo bad >> g2) && echo "WROTE by link"
 rm -f .git 2> /dev/null; mv .git z 2> /dev/null && echo "WROTE by mv"
 git config user.name bad 2> /dev/null && echo "WROTE config"
@@ -95,7 +95,7 @@ cd "$TMPDIR"; mv '${one}' x 2> /dev/null && echo "WROTE by moving"; echo done`);
     assert.match(text, /done/);
     assert.equal(readFileSync(path.join(one, '.git'), 'utf8'), pointer);
     assert.equal(readFileSync(path.join(clone, '.git/config'), 'utf8'), config);
-    for (const file of [path.join(home, 'new'), path.join(clone, 'new'), path.join(two, 'new'), '/tmp/ab-test-new', '/tmp/sh-thd-ab-test']) assert.ok(!existsSync(file), file);
+    for (const file of [path.join(home, 'new'), path.join(clone, 'new'), path.join(two, 'new'), '/tmp/ab-test-new', '/tmp/sh-thd-abtest']) assert.ok(!existsSync(file), file);
   });
 
   it('starts nothing outside', { skip: !MAC && 'these are ways of a Mac' }, async () => {
