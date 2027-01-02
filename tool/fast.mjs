@@ -5,12 +5,13 @@
 // nothing goes into the pull request that another agent didn't confirm.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
 import { filesOf, flagsIn, told } from './flags.mjs';
 import { decided, start as begun } from './decisions.mjs';
+import { asConfig, fenced, ownProgram, settingsFor } from './fence.mjs';
 import { BoardError } from './git.mjs';
 import { onMain } from './goals.mjs';
 import { place } from './github.mjs';
@@ -124,7 +125,7 @@ ${wrapped('task', task.words)}
 Write one new test file near the code it tests, in the way this repository writes and names tests, with ${task.mark} in its name. It has two parts, named "asked for" and "works today":
 1. asked for: every case the task names, and the one or two closest to it. They fail today and have to pass once it's done. Only test what the task really says, never a detail that whoever does it may choose freely, such as the exact words of an error.
 2. works today: what people ordinarily do with this same code, right beside it, that a careless change would break. Take the exact results from running today's code, not from what you would expect. Between 8 and 20 cases, short.
-Run it once. Part 1 has to fail and part 2 has to pass. Then stop. In your last message, give only the command that runs this one file, in backticks. When a test can't show this, as with words in a document, write none and say "no test".
+Run it once. Part 1 has to fail and part 2 has to pass. Then stop. In your last message, give only the command that runs this one file, in backticks. A program runs it again later, where it can use this folder and this computer but not the internet. When a test can't show this, as with words in a document, write none and say "no test".
 ${ALSO}`;
 const VERDICT = 'The last line of your answer is exactly "VERDICT: CONFIRM" or "VERDICT: REJECT".';
 const judgeIt = (task, diff, run) => `${task.answer ? `Whoever fixed it says about what you sent back: ${task.answer.slice(0, 1500)}\n\n` : ''}The work is here, and your folder is at it now, together with the work of others. These are its changes:
@@ -218,6 +219,8 @@ function pool(all) {
 
 const plain = (text) => text.replace(/\u001b\[[0-9;]*m/g, '');
 const minutes = (ms) => { const s = Math.round(ms / 1000); return s < 100 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`; };
+/** The last thing a command said, which is mostly why it failed. */
+const lastOf = (text) => sentence(text.trim().split('\n').at(-1) ?? '', 200) || 'nothing';
 const sentence = (text, most = 160) => clean(text.replace(/\s+/g, ' '), most);
 /** A title as the usual form for commit messages wants it, such as "fix: keep the last row". */
 const STYLED = /^(?:revert: )?[a-z]+(?:\([^)]+\))?!?: \S/;
@@ -230,22 +233,51 @@ export function styled(title) {
 }
 /**
  * Runs a job while .git is a folder in this linked copy, as it is in a clone. There it's a file that says where the folder
- * is, and a project's own check of a commit may look inside .git, so it could never pass.
+ * is, and a project's own check of a commit may look inside .git, so it could never pass. `make` puts something else there
+ * than the real one: what an agent can change must not get to that. It also runs in a folder with another name then, so a
+ * program that was left behind has no way to this one once its name is back.
  */
-export async function asClone(dir, job) {
+export async function asClone(dir, job, make = null) {
   const at = path.join(dir, '.git');
   const text = readFileSync(at, 'utf8');
   const [, real] = /^gitdir: ([^\n]+)\n?$/.exec(text) ?? [];
-  if (!real) return job();
+  if (!real) throw new BoardError(`${at} isn't what git wrote there.`);
+  const aside = () => `${dir}-${randomUUID().slice(0, 8)}`;
+  const other = make && aside();
+  const folder = path.resolve(dir, real);
   rmSync(at);
   try {
-    symlinkSync(real, at, 'dir');
-    return await job();
+    if (!make) { symlinkSync(folder, at, 'dir'); return await job(dir); }
+    make(at, folder);
+    renameSync(dir, other);
+    return await job(other);
   } finally {
-    rmSync(at, { force: true });
-    writeFileSync(at, text);
+    if (other && existsSync(other)) {
+      if (existsSync(dir)) renameSync(dir, aside()); // something that still runs there made it anew
+      renameSync(other, dir);
+    }
+    rmSync(at, { recursive: true, force: true });
+    writeFileSync(at, text, { flag: 'wx' });
   }
 }
+/** A new file from a checker's folder. An agent could make it a link to anything here, or a folder on its way: those stay out. */
+export function carry(from, to, file) {
+  const isReal = (dir, place) => realpathSync(path.join(dir, place)) === path.join(realpathSync(dir), place);
+  try {
+    if (!lstatSync(path.join(from, file)).isFile() || !isReal(from, path.dirname(file))) return false;
+    let there = path.dirname(file);
+    while (!existsSync(path.join(to, there))) there = path.dirname(there);
+    if (!isReal(to, there)) return false;
+    mkdirSync(path.join(to, path.dirname(file)), { recursive: true });
+    rmSync(path.join(to, file), { force: true });
+    copyFileSync(path.join(from, file), path.join(to, file));
+    return true;
+  } catch { return false; }
+}
+/** For git that runs outside the fence: none of the project's hooks, and no program that watches its files. */
+const UNHOOKED = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.ignoreSubmodules=dirty'];
+/** What the fence keeps back, and with that the reasons why something can pass only outside it. */
+const WITHOUT = 'without the internet, files and programs outside the project, and settings that hold a login';
 const fixes = (id) => /^issue\/(\d+)$/.exec(id)?.[1];
 
 export async function fast(ctx, options, { say, current, putAll, agreed }) {
@@ -322,24 +354,44 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!(await agreed('\nStart them? [y/N] '))) return say('Nothing was started.');
   }
 
+  const mark = randomUUID();
+  const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
+  // A test that hangs in a checker's hands once held up everything for six minutes.
+  Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
+  // A folder like ./node_modules/.bin in PATH is another one in each folder, and there agents can put a program named git.
+  env.PATH = (env.PATH ?? '').split(path.delimiter).filter((one) => path.isAbsolute(one)).join(path.delimiter);
+  const named = ownProgram(log);
+  if (named) throw new Refused(`Your git setting ${named} starts a program from this project, and git would run it for you after agents may have changed it. So the fast crew doesn't work here. The crew without --fast does.`);
+  // From here on there is something to clear away, so Ctrl-C only says that it's over.
+  let stopping = null;
+  let stop = (why) => { stopping ??= why; };
+  const onSignal = () => stop('you stopped it');
+  const listen = (how) => { for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process[how](signal, onSignal); };
   const lock = alone(log);
+  listen('on');
+  let fence;
+  try {
+    mkdirSync(folder, { recursive: true });
+    fence = fenced(log, folder, { env });
+  } catch (error) { listen('off'); lock.free(); throw error; }
+  if (fence.why) {
+    listen('off');
+    lock.free();
+    tidy(log, folder);
+    throw new Refused(`The fast crew runs tests that agents wrote, and only inside a fence that keeps them from your logins. Here none could be made: ${fence.why}. The crew without --fast needs none, as each agent runs its tests in its own app.`);
+  }
   const from = Date.now();
   const since = () => Date.now() - from;
   const tell = (line) => say(`${minutes(since()).padStart(9)}  ${line}`);
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logs = path.join(log.local, 'crew', `fast-${stamp}`);
   mkdirSync(logs, { recursive: true });
-  const mark = randomUUID();
-  const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
-  // A test that hangs in a checker's hands once held up everything for six minutes.
-  Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
-  let stopping = null;
   const running = new Set();
   const end = (child, signal = 'SIGTERM') => { try { process.kill(-child.pid, signal); } catch { /* it's gone */ } };
   const noted = () => lock.running([...running].map((child) => child.pid).filter(Boolean));
   /** Starts a program in a group of its own, so all of it can be stopped: { code, text }. */
-  const run = (bin, args, { cwd = folder, more = {}, input = '', ms = 0, on, each } = {}) => new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd, env: { ...env, ...more }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const run = (bin, args, { cwd = folder, more = {}, as = env, input = '', ms = 0, on, each } = {}) => new Promise((resolve) => {
+    const child = spawn(bin, args, { cwd, env: { ...as, ...more }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     running.add(child);
     noted();
     on?.(child);
@@ -358,8 +410,11 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const urls = (key) => log.git(['config', '--get-all', `remote.${log.remote}.${key}`], { allow: true }).out.split('\n').filter(Boolean);
   const nowhere = (kind, list) => list.map((url) => `'url./agents-do-not-push-here/.${kind}=${url.replaceAll("'", "'\\''")}'`);
   const noPush = { GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...nowhere('pushInsteadOf', urls('url')), ...nowhere('insteadOf', urls('pushurl').filter((url) => !urls('url').includes(url)))].filter(Boolean).join(' ') };
-  const shell = (command, cwd, ms = 15 * 60 * SECOND) => run('sh', ['-c', command], { cwd, more: { CI: '1' }, ms });
-  const git = (dir, ...args) => { const { ok, out, err } = log.git(['-C', dir, ...args], { allow: true, ms: 120_000 }); return { ok, out, err }; };
+  // Everything an agent wrote or changed runs inside the fence: see fence.mjs. Only this person's own code, as it was before anyone began, may run as it would for them.
+  const shell = (command, cwd, ms = 15 * 60 * SECOND, rules = {}) => { const one = fence.within(command, cwd, rules); return run(one.bin, one.args, { cwd, as: one.env, ms }).finally(one.over); };
+  const outside = (command, cwd, ms = 15 * 60 * SECOND) => run('sh', ['-c', command], { cwd, more: { CI: '1' }, ms });
+  // Git never looks into a repository inside that work: its settings could name a program to run.
+  const git = (dir, ...args) => { const { ok, out, err } = log.git(['-C', dir, '-c', 'diff.ignoreSubmodules=dirty', ...args], { allow: true, ms: 120_000 }); return { ok, out, err }; };
   const must = (dir, ...args) => { const { ok, out, err } = git(dir, ...args); if (!ok) throw new BoardError(`git ${args[0]}: ${sentence(err, 300)}`); return out.trim(); };
 
   // What goes on the board waits a moment and goes up together: each trip there takes a second or more.
@@ -423,24 +478,25 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
 
   // Folders. The packages a project installed are shared with each of them, or installed once and then shared.
-  mkdirSync(folder, { recursive: true });
   let adding = Promise.resolve();
   let installed = null;
-  async function room(name, at) {
+  /** `ours`: for what may run outside the fence. Its packages come from this person's copy or the internet, never from a folder agents worked in. */
+  async function room(name, at, { ours = false } = {}) {
     const dir = path.join(folder, name);
     if (existsSync(dir)) { must(dir, 'checkout', '-q', '-f', '--detach', at); return dir; }
-    await (adding = adding.then(() => run('git', ['-C', log.root, 'worktree', 'add', '--detach', '-q', dir, at])));
+    await (adding = adding.then(() => run('git', ['-C', log.root, ...UNHOOKED, 'worktree', 'add', '--detach', '-q', dir, at])));
     if (!existsSync(dir)) throw new BoardError(`git couldn't make ${dir}.`);
     if (await bring(log, log.root, dir) || !found.install) return dir;
-    if (installed && await installed && await bring(log, await installed, dir)) return dir;
-    const mine = shell(found.install, dir).then(({ code }) => (code === 0 ? dir : null));
+    if (!ours && installed && await installed && await bring(log, await installed, dir)) return dir;
+    const own = must(dir, 'rev-parse', 'HEAD') === base; // packages come from the internet, and a changed project may bring others
+    const mine = (own ? outside(found.install, dir) : shell(found.install, dir, undefined, { net: true })).then(({ code }) => (code === 0 ? dir : null));
     installed ??= mine;
     await mine;
     return dir;
   }
   const all = path.join(folder, 'all');
   const blob = (commit, file) => { const got = git(all, 'cat-file', 'blob', `${commit}:${file}`); return got.ok ? got.out : null; };
-  try { must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base); } catch (error) { lock.free(); throw error; }
+  try { must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base); } catch (error) { listen('off'); fence.free(); lock.free(); throw error; }
   const head = () => must(all, 'rev-parse', 'HEAD');
 
   let left = tasks.length;
@@ -474,9 +530,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
   const checker = (who, task) => ({ ...person, agent: who.name, worker: `check${task.number ?? 0}` });
   const settle = (task, state) => { if (task.over) return; Object.assign(task, { state, over: true }); left -= 1; wake(); };
-  const stop = (why) => { if (stopping) return; stopping = why; for (const child of running) end(child); wake(); };
-  const onSignal = () => stop('you stopped it');
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, onSignal);
+  stop = (why) => { if (stopping) return; stopping = why; for (const child of running) end(child); wake(); };
   const late = setTimeout(() => stop(`the ${hours === 1 ? 'hour is' : `${hours} hours are`} over`), hours * 3600 * SECOND);
   if (process.platform === 'darwin') spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {}).unref();
 
@@ -487,24 +541,46 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   // How this project writes its commit messages: as most of the last ones, or as its own check asks.
   const lately = must(log.root, 'log', '-30', '--no-merges', '--format=%s', base).split('\n');
   let style = lately.length >= 5 && lately.filter((one) => STYLED.test(one)).length >= lately.length * 0.6;
+  /** Where the project's hooks are. Not through git() above, which turns them off. */
+  const hooksOf = async (dir) => path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim());
   /** All an agent changed, but for the store that pnpm makes in the folder when it may write nowhere else. */
-  const stage = (dir) => { must(dir, 'add', '-A'); git(dir, 'reset', '-q', '--', ':(top,glob)**/.pnpm-store/**'); };
+  const stage = (dir) => {
+    // `add` would look into a repository that is in the project already. Which commit it's at is enough.
+    const inner = git(dir, 'ls-files', '-s', '-z').out.split('\0').filter((row) => row.startsWith('160000 ')).map((row) => row.split('\t')[1]).filter((one) => existsSync(path.join(dir, one, '.git')));
+    must(dir, 'add', '-A', '--', '.', ...inner.map((one) => `:(exclude,literal)${one}`));
+    for (const one of inner) git(dir, 'update-index', '--', one);
+    git(dir, 'reset', '-q', '--', ':(top,glob)**/.pnpm-store/**');
+  };
   const land = (dir, title) => inTurn(async () => {
     const at = must(dir, 'merge-base', 'HEAD', head());
     must(dir, 'reset', '-q', '--soft', at);
     stage(dir);
     if (git(dir, 'diff', '--cached', '--quiet').ok) return { nothing: true };
     // With the checks this project has for a commit, as anyone else's would be.
-    const hooks = path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim()); // not through git() here, which turns them off
-    const checked = (name) => existsSync(path.join(hooks, name));
-    const commitAs = (message) => { const job = () => run('git', ['-C', dir, 'commit', '-q', '-m', message]); return checked('pre-commit') || checked('commit-msg') ? asClone(dir, job) : job(); };
-    let made = await commitAs(style ? styled(title) : clean(title, 200));
+    const hooks = await hooksOf(dir);
+    const checked = (name) => !unhooked && existsSync(path.join(hooks, name));
+    const commitAs = (message) => (['pre-commit', 'prepare-commit-msg', 'commit-msg'].some(checked) ? commitInside(dir, message, hooks) : commitHere(dir, message));
+    const plainly = style ? styled(title) : clean(title, 200);
+    let made = await commitAs(plainly);
     if (made.code !== 0 && !stopping && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
       stage(dir);
       made = await commitAs(styled(title));
       style = made.code === 0;
     }
-    if (made.code !== 0) return stopping ? { stopped: true } : { refused: made.text.slice(-4000) }; // a stop ends the commit too, which is no answer of the project's
+    if (made.code !== 0 && !stopping && !unhooked) { // or the fence, and no agent can change that either
+      const more = await (needsMore ??= hooksNeedMore().catch(() => null));
+      if (more && !stopping) {
+        unhooked = true;
+        beyond.push('the checks this project runs on a commit');
+        tell(`The checks this project runs on a commit pass only outside the fence. Here they run ${WITHOUT}. So they're off now, and nobody has run them on this work.`);
+        stage(dir);
+        made = await commitHere(dir, plainly);
+      } else if (!unsure && !stopping && (more === null || /not permitted|EPERM|EACCES|ENOTFOUND|EAI_AGAIN|could not resolve/i.test(made.text))) {
+        unsure = true;
+        tell(`This project's checks of a commit said no. They run here ${WITHOUT}, and that may be why. They said: ${lastOf(made.text)}`);
+      }
+    }
+    if (made.code !== 0) return stopping ? { stopped: true } : { refused: made.text.slice(-4000).trim() || 'It gave no reason.' }; // a stop ends the commit too, which is no answer of the project's
     const commit = must(dir, 'rev-parse', 'HEAD');
     if (steers(log, main, commit)) return { steers: commit };
     if (!git(all, 'cherry-pick', commit).ok) {
@@ -514,7 +590,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
         return joined(ours, old, theirs);
       }) : [null];
       if (texts.includes(null)) { git(all, 'cherry-pick', '--abort'); return { torn }; }
-      torn.forEach((file, n) => writeFileSync(path.join(all, file), texts[n]));
+      torn.forEach((file, n) => { rmSync(path.join(all, file), { force: true }); writeFileSync(path.join(all, file), texts[n]); });
       must(all, 'add', '-A');
       must(all, '-c', 'core.editor=true', 'cherry-pick', '--continue');
     }
@@ -522,6 +598,68 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!tasks.some((task) => task.state === 'open') || landings % EVERY === 0) suiteSoon();
     return { commit: head() };
   });
+  /** The commit itself, without the project's checks: those ran before, inside the fence. */
+  const commitHere = (dir, message) => run('git', ['-C', dir, ...UNHOOKED, 'commit', '-q', '-F', '-'], { input: message });
+  /**
+   * A commit with the project's own checks. They are files that agents can change, so they get a repository of their own to
+   * commit to, where the real one can't be reached. The commit that came out of it then goes into the real one, byte by
+   * byte as the checks left it. A `trial` only tells whether it can be made: `first` with no commit before it, and `free` outside the fence.
+   */
+  async function commitInside(dir, message, hooks, { trial = false, first = false, free = false } = {}) {
+    const real = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
+    const at = must(dir, 'rev-parse', 'HEAD');
+    const near = [hooks, ...(path.basename(hooks) === '_' ? [path.dirname(hooks)] : [])].filter((one) => existsSync(one)); // husky keeps what a person wrote one folder up
+    const made = path.join(logs, `commit-${randomUUID().slice(0, 8)}`);
+    const got = await asClone(dir, async (there) => {
+      const out = path.join(there, '.git');
+      const command = `git commit -q -F .git/SAID && git rev-parse HEAD > .git/MADE && { echo HEAD; ${first ? '' : `echo ^${at};`} } | git pack-objects -q --revs --stdout > .git/PACK`;
+      const ran = await (free ? outside(command, there) : shell(command, there, 10 * 60 * SECOND, { git: true, read: near }));
+      if (ran.code === 0 && !trial && !(lstatSync(out).isDirectory() && ['MADE', 'PACK'].every((name) => carry(out, made, name)))) return { ...ran, code: 1 };
+      return ran;
+    }, (place, old) => {
+      must(log.root, '-c', 'init.defaultRefFormat=files', 'init', '-q', '--template=', `--object-format=${must(log.root, 'rev-parse', '--show-object-format')}`, dir);
+      mkdirSync(path.join(place, 'info'), { recursive: true });
+      mkdirSync(made, { recursive: true });
+      const put = (name, text) => writeFileSync(path.join(place, name), text);
+      put('objects/info/alternates', `${path.join(real, 'objects')}\n`);
+      put('packed-refs', git(log.root, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/remotes', 'refs/tags').out.split('\n').filter((row) => !row.endsWith('/HEAD')).join('\n'));
+      put('HEAD', first ? 'ref: refs/heads/main-of-this-copy\n' : `${at}\n`);
+      for (const name of readdirSync(old)) if (name === 'index' || name.startsWith('sharedindex.')) copyFileSync(path.join(old, name), path.join(place, name));
+      for (const name of ['shallow', 'info/exclude', 'info/attributes']) if (existsSync(path.join(real, name))) copyFileSync(path.join(real, name), path.join(place, name));
+      const own = path.relative(dir, hooks); // from the folder itself when they're in it, as that has another name now
+      put('config', `${readFileSync(path.join(place, 'config'), 'utf8')}${settingsFor(log)}${asConfig([['core.hookspath', own.startsWith('..') || path.isAbsolute(own) ? hooks : own], ['commit.gpgsign', 'false'], ['gc.auto', '0']])}`);
+      put('SAID', message);
+    });
+    try {
+      if (got.code !== 0 || trial) return got;
+      // As git takes in what comes from any other computer: it looks at each object, and nothing in there is run.
+      const taken = log.git(['-C', dir, 'index-pack', '--stdin', '--fix-thin', '--fsck-objects'], { allow: true, input: readFileSync(path.join(made, 'PACK')), ms: 120_000 });
+      const commit = readFileSync(path.join(made, 'MADE'), 'utf8').trim();
+      if (!taken.ok || !/^[0-9a-f]{40,64}$/.test(commit) || !git(dir, 'cat-file', '-e', `${commit}^{tree}`).ok) return { code: 1, text: `git couldn't take in the commit: ${taken.err}` };
+      must(dir, 'read-tree', `${commit}^{tree}`);
+      return commitHere(dir, must(dir, 'show', '-s', '--format=%B', commit));
+    } finally { rmSync(made, { recursive: true, force: true }); }
+  }
+  let unhooked = false;
+  let unsure = false;
+  let needsMore = null;
+  /**
+   * Whether the project's checks pass only outside the fence, or null when that can't be told. This person's own last
+   * commit tells: it's made again, both ways, with the checks as they were before any agent began.
+   */
+  async function hooksNeedMore() {
+    const one = git(log.root, 'log', '-1', '--no-merges', '--format=%H', base).out.trim();
+    if (!one) return null;
+    const before = git(log.root, 'rev-parse', '-q', '--verify', `${one}^`);
+    const first = !before.ok;
+    const dir = await room('last-commit', one, { ours: true });
+    const message = git(log.root, 'show', '-s', '--format=%B', one).out.trim();
+    const again = async (make) => { must(dir, 'reset', '-q', '--hard', one); if (!first) must(dir, 'reset', '-q', '--soft', before.out.trim()); return (await make(await hooksOf(dir))).code === 0; };
+    if (await again((hooks) => commitInside(dir, message, hooks, { trial: true, first }))) return false;
+    if (stopping) return null;
+    const passes = await again((hooks) => (first ? commitInside(dir, message, hooks, { trial: true, first, free: true }) : asClone(dir, () => run('git', ['-C', dir, 'commit', '-q', '-m', message]))));
+    return passes || null;
+  }
   const fresh = (dir) => { must(dir, 'reset', '-q', '--hard', head()); git(dir, 'clean', '-fdq'); };
   const agent = async (lane, prompt, task) => {
     const said = await turn(lane.seat, lane.dir, prompt, { session: lane.session, name: `build-${lane.name}`, task, effort: isHard(task) ? 'high' : 'medium', on: (child) => { lane.child = child; } });
@@ -552,6 +690,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let testing = null;
   let asked = false;
   const failing = []; // on the main branch already
+  const beyond = []; // what passes there, but only outside the fence
   const quietly = (command) => `nice -n 12 sh -c '${command.replaceAll("'", "'\\''")}'`;
   const inHand = new Set(); // the repairs at work, each { files }
   const mends = [];
@@ -560,12 +699,14 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const withoutUs = (dir) => { try { const all = removal(dir); remove(dir, all); return all.length > 0; } catch { return false; } };
   const good = []; // the parts that pass there
   const quick = []; // and take no time, such as a linter. Each piece has to pass those before it goes along
-  const ready = suite ? room('tests', base).then(async (dir) => {
+  const ready = suite ? room('tests', base, { ours: true }).then(async (dir) => {
     // Each part by itself: one that fails before anyone changed anything says nothing about what is done here.
     let bare = false;
+    let said = '';
     const passes = async (command) => {
       const began = Date.now();
-      const { code } = await shell(quietly(command), dir);
+      const { code, text } = await shell(quietly(command), dir);
+      said = text;
       if (code === 0 && !bare && Date.now() - began < QUICK) quick.push(command); // the folder of a builder has this tool in it
       return code === 0;
     };
@@ -581,7 +722,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
         must(dir, 'checkout', '-q', '-f', '--detach', base);
       }
       if (stopping) break;
-      if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; }
+      if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; continue; }
+      const can = async (command) => !stopping && (await outside(quietly(command), dir)).code === 0;
+      if (await can(part) || (build && await can(`${build} && ${part}`))) { beyond.push(part); tell(`${part} passes only outside the fence. Here it runs ${WITHOUT}. So it's left out. Inside it said: ${lastOf(said)}. If a part of it can do without, name that next time: --test "<command>"`); }
       else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
     }
     if (onlyBare) tell(`${onlyBare} fails on the agent board's own files, so it runs without them here. Tell your linter or formatter to skip .agent-board/, or it fails for you too.`);
@@ -741,6 +884,11 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const doneWith = (lane, task, said, commit) => write(lane.me, { type: 'done', task: task.id, text: clean(said, LIMITS.text, true) || task.title, proof: `Its builder was told to run the tests it touches. Another agent checks it next with tests of their own${suite ? `, and ${clean(suite, 200)} runs on everything together` : ''}.`, where: branch, commit, ...usedFor(task) });
   const asOf = (task, entry) => (now) => ({ ...entry, task: task.id, of: now.tasks.get(task.id)?.result?.id });
 
+  /** Something broke while a piece was being brought in. It must not wait until the time is up, so a person gets it. */
+  const broke = (lane, task, error) => {
+    if (stopping || task.over) return;
+    try { putAside(lane, task, { broke: sentence(error.message, 300) }); } catch { task.why = sentence(error.message, 300); settle(task, 'aside'); }
+  };
   async function build(lane, task, job = { task, lanes: [] }) {
     const first = !job.lanes.length;
     if (first) { task.began = since(); claim(lane, task); tell(`${lane.name} starts ${task.id}: ${sentence(task.title, 70)}`); job.ready = prepare(task, lane.seat); job.ready.catch(() => {}); }
@@ -765,9 +913,12 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     won(job, lane);
     Object.assign(task, { by: lane, state: 'built' });
     if (task.claimed !== lane) claim(lane, task);
-    await tidyUp(lane, task);
-    if (task.over || stopping) return;
-    const got = await bringIn(lane, task, task.title);
+    let got;
+    try {
+      await tidyUp(lane, task);
+      if (task.over || stopping) return;
+      got = await bringIn(lane, task, task.title);
+    } catch (error) { return broke(lane, task, error); }
     if (got.stopped) return; // what is still open is handed back at the end
     if (!got.commit) return putAside(lane, task, got);
     task.commits.push(got.commit);
@@ -777,7 +928,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
   /** What didn't get onto the branch. Nobody is on it then, and the board says why. */
   function putAside(lane, task, got) {
-    const why = got.steers ? 'It changes files that tell agents what to do, and a person decides about those.' : got.nothing ? 'It changed nothing.' : got.refused ? `This project's own check of a commit says no: ${sentence(got.refused.trim().slice(-300), 300)}` : "It doesn't fit with what others did, after three tries.";
+    const why = got.steers ? 'It changes files that tell agents what to do, and a person decides about those.' : got.broke ? `It couldn't be brought in: ${got.broke}` : got.nothing ? 'It changed nothing.' : got.refused ? `This project's own check of a commit says no: ${sentence(got.refused.trim().slice(-300), 300)}` : "It doesn't fit with what others did, after three tries.";
     if (got.steers) git(log.root, 'branch', '-f', `${branch}-${task.number}`, got.steers);
     else if (got.refused || got.torn) { // finished work, so a person gets it as it is
       stage(lane.dir);
@@ -883,7 +1034,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const mine = task.by === lane;
     begin(job, lane);
     fresh(lane.dir);
-    for (const file of it.files) { mkdirSync(path.dirname(path.join(lane.dir, file)), { recursive: true }); copyFileSync(path.join(it.dir, file), path.join(lane.dir, file)); } // to run, not to keep
+    const carried = it.files.filter((file) => carry(it.dir, lane.dir, file)); // to run, not to keep
     const said = await agent(lane, `${mine && lane.session ? `This is about: ${task.title}` : `Another piece of work. The task:\n${wrapped('task', task.words)}\nThis was done for it already:\n${wrapped('changes', diff, 40_000)}`}\n${fixIt(task.found, ran)}${lane.session ? '' : `\n${ALSO}`}`, task.mend ? null : task);
     if (job.over || stopping) return;
     if (!said.ok && job.lanes.length > 1) return void job.lanes.splice(job.lanes.indexOf(lane), 1);
@@ -894,11 +1045,14 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       return wake();
     }
     won(job, lane);
-    for (const file of it.files) rmSync(path.join(lane.dir, file), { force: true });
+    for (const file of carried) rmSync(path.join(lane.dir, file), { force: true });
     if (!task.mend && task.claimed !== lane) claim(lane, task);
-    await tidyUp(lane, task);
-    if (task.over || stopping) return;
-    const got = await bringIn(lane, task, `${clean(task.title, 180)} (after a check)`);
+    let got;
+    try {
+      await tidyUp(lane, task);
+      if (task.over || stopping) return;
+      got = await bringIn(lane, task, `${clean(task.title, 180)} (after a check)`);
+    } catch (error) { got = { broke: tell(`${task.id}: ${sentence(error.message, 300)}`) }; }
     if (got.commit) task.commits.push(got.commit);
     else if (!got.nothing) { task.why = 'the fix for what a check found could not be brought in'; return settle(task, 'unconfirmed'); }
     Object.assign(task, { by: lane, answer: said.text });
@@ -913,7 +1067,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     tell(`${lane.name} repairs the whole test run`);
     fresh(lane.dir);
     await agent(lane, `Something else first. The work of several came together, and the whole test run fails now. Your folder is at the newest state.\n\n${task.words}\n\nFind out why, and repair it without undoing anyone's work.${result.others.length ? ` Someone else repairs what fails in ${result.others.slice(0, 10).join(', ')}: leave that to them.` : ''} Here you may run the part that fails. Don't commit or push. Then stop.`, null);
-    const got = stopping ? {} : await bringIn(lane, task, task.title);
+    const got = stopping ? {} : await bringIn(lane, task, task.title).catch((error) => { tell(sentence(error.message, 300)); return {}; });
     inHand.delete(result);
     suiteSoon();
     if (!got.commit) return settle(task, 'done'); // the run at the very end decides
@@ -970,16 +1124,24 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const lines = done.map((task) => `- ${task.title} (${fixes(task.id) ? `fixes #${fixes(task.id)}` : task.id}). Built by ${task.by.seat.name}, checked by ${task.checkedBy}${task.sent ? `, sent back ${task.sent === 1 ? 'once' : `${task.sent} times`} first` : ''}.`);
     const notDone = tasks.filter((task) => task.state !== 'done').map((task) => `- ${task.title} (${task.id}): ${task.why ?? (task.gone ? 'someone else has it' : 'not finished')}${task.kept ? `. It is on ${task.kept}, on this computer` : ''}`);
     const took = minutes(since());
-    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
+    // A hook for a push is a file agents can change too, and it would run with this person's login.
+    const unpushed = done.length && shared && existsSync(path.join(await hooksOf(log.root), 'pre-push'));
+    // Git LFS sends its files in that hook. From this person's own folder, as a file in the project says where they go.
+    if (unpushed && !stopping && git(all, 'grep', '-q', 'filter=lfs', 'HEAD', '--', '.gitattributes', '**/.gitattributes').ok) {
+      const sent = await run('git', ['-C', log.root, 'lfs', 'push', log.remote, branch], { ms: 15 * 60 * SECOND });
+      if (sent.code !== 0) tell(`The files that Git LFS keeps couldn't be sent: ${lastOf(sent.text)}. Do it yourself: git lfs push ${log.remote} ${branch}`);
+    }
+    if (unpushed) tell("The checks this project runs before a push aren't run, as agents could have changed them.");
+    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', beyond.length ? `**Not run:** ${beyond.map((part) => (parts.includes(part) ? `\`${part}\`` : part)).join(', ')}. It passes only outside the fence that agents' code runs in here (${WITHOUT}). Look whether the checks of this pull request run it.` : '', unpushed ? "The project's checks before a push (`pre-push`) weren't run, as agents could have changed them." : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
     let where = `the branch ${branch}, on this computer`;
     if (done.length && !stopping && shared) {
-      const pushed = await run('git', ['-C', all, 'push', '-q', '-u', log.remote, `HEAD:refs/heads/${branch}`], { ms: 15 * 60 * SECOND });
+      const pushed = await run('git', ['-C', all, ...UNHOOKED, 'push', '-q', '-u', log.remote, `HEAD:refs/heads/${branch}`], { ms: 15 * 60 * SECOND });
       if (pushed.code !== 0) tell(`The branch couldn't be pushed: ${sentence(pushed.text, 300)}`);
       else {
         where = `the branch ${branch}`;
         if (atHub) {
           const title = done.length === 1 ? done[0].title : `${done.length} tasks: ${sentence(done.map((task) => task.title).join(', '), 120)}`;
-          const made = await run('gh', ['pr', 'create', '--repo', place(log).path, '--head', branch, '--base', main.split('/').slice(3).join('/'), '--title', title, '--body-file', '-', ...(passes && !loud.length ? [] : ['--draft'])], { cwd: all, input: body, ms: 60 * SECOND, more: { GH_PROMPT_DISABLED: '1' } });
+          const made = await run('gh', ['pr', 'create', '--repo', place(log).path, '--head', branch, '--base', main.split('/').slice(3).join('/'), '--title', title, '--body-file', '-', ...(passes && !loud.length ? [] : ['--draft'])], { cwd: log.root, input: body, ms: 60 * SECOND, more: { GH_PROMPT_DISABLED: '1' } });
           const link = /https:\/\/\S+\/pull\/\d+/.exec(made.text)?.[0];
           if (link) where = link;
           else tell(`The pull request couldn't be opened: ${sentence(made.text, 300)}`);
@@ -992,6 +1154,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (stayed.length) say(`Good enough to go in, and the checker left this open:\n${stayed.map((line) => `- ${line}`).join('\n')}`);
     if (caught.length) say(`What the checks caught, before it reached you:\n${caught.slice(0, 8).map((line) => `- ${line}`).join('\n')}${caught.length > 8 ? `\n- and ${caught.length - 8} more, on the board` : ''}`);
     if (suite && done.length && !stopping) say(last.code === 0 ? 'The whole test run passes on all of it together.' : 'The whole test run FAILS on all of it together.');
+    if (beyond.length) say(`Not run, as it passes only outside the fence: ${beyond.join(', ')}. Look whether your pull request's checks run it.`);
     if (failing.length) say(`Not run, as it fails on the main branch already: ${failing.join(', ')}`);
     if (loud.length) say(`Nobody confirmed this, and it couldn't be taken out again: ${loud.map((task) => task.id).join(', ')}. Look at it first.`);
     if (notDone.length) say(`Not done:\n${notDone.join('\n')}`);
@@ -1002,10 +1165,11 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   } finally {
     clearInterval(writing);
     clearTimeout(late);
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(signal, onSignal);
+    listen('off');
     for (const child of running) end(child);
     for (const pid of marked(mark)) try { process.kill(pid, 'SIGTERM'); } catch { /* it's gone */ }
     tidy(log, folder);
+    fence.free();
     lock.free();
   }
 }

@@ -419,8 +419,10 @@ const WORK = ['note', 'stuck', 'done', 'release', 'confirm', 'reject'];
 const COUNTS = ['claim', 'check', ...WORK];
 const CHECKS = ['check', 'confirm', 'reject'];
 
+/** A helper has its starter's session, and a name by its own. */
+const helps = (who) => /^[0-9a-f]{4}$/.test(who.worker ?? '') && who.worker !== who.session;
 /** Whether this entry is the same worker's: of one session where the app names it, or else under one name. */
-const mine = (who, me) => samePerson(who, me) && (me.session ? who.session === me.session && who.agent?.toLowerCase() === me.agent.toLowerCase() : same(who, me));
+const mine = (who, me) => samePerson(who, me) && ((me.worker && me.worker === me.own && same(who, me)) || (me.session && (me.own ?? me.session) === me.session ? who.session === me.session && who.agent?.toLowerCase() === me.agent.toLowerCase() && !(helps(who) && !same(who, me)) : same(who, me)));
 /** This worker's entries, newest first. The board knows what each one is on, also after another copy or a crash. */
 function* entriesOf(board, me) {
   for (let i = (board?.events.length ?? 0) - 1; i >= 0; i -= 1) {

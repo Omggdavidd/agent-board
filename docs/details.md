@@ -404,6 +404,18 @@ node .agent-board/board.mjs crew --fast
 
 **Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. If one of them fails on your main branch, it runs your `build` script first and tries again, as some tests need what it makes. What still fails is left out, and it says so. A linter that only trips over the board's own files runs without them. Your own commands: `--test "pnpm test:unit"`.
 
+<a id="fence"></a>**What agents wrote runs inside a fence.** The agents themselves work under the rules of their own apps. But this program runs their code too: the tests a checker wrote, your project's tests on their changes, an install after they changed it, and your hooks on their commits, with this project's git settings but for those that hold a login or start a program. Of your settings for all projects, only a few harmless ones go along, such as your name. Your computer's own sandbox holds all of that (`sandbox-exec` on a Mac, `bubblewrap` on Linux):
+- It can read its own folder, the project's git folder, the system and the tools you installed. Not your other files, and not your logins. Keys and tokens are left out of its environment, and its home folder is one of its own that only leads to your tools.
+- It can write only in its own folder and in a temporary one.
+- It reaches no other computer. Only an install may, as it has to, and then without a login.
+- Programs that run on this computer and listen here, such as a local database, can still be reached. So can packages and other files of your tools, which are only read.
+- Git settings that start a program from your project, such as a filter in `scripts/`, don't go with `--fast`. It doesn't start then, and names the setting.
+- Hooks for a push aren't run, as agents could have changed them. Files that Git LFS keeps are still sent.
+- Where no fence can be made, `--fast` doesn't start and says why. On Linux, install `bubblewrap` first. The Linux half hasn't been run on a real project yet.
+- **A test or hook that passes only outside the fence isn't run,** for example one that needs the internet, another file of yours or a setting with a login in it. To find that out, your own code as it was before anyone began is tried once outside. The terminal and the pull request say which tests were left out and the last thing they said, so let the checks of your pull request run it. When only a part of a command needs more, name the rest: `--test "npm run test:unit"`. On a Mac, browser tests work inside with a recent Playwright's Chromium. They don't with older ones, or with Puppeteer's Chrome.
+
+A fence makes it much harder to do harm, and it isn't a promise. The normal crew and `check --run` don't have it: there each agent runs its tests inside its own app, and `--run` is a command you chose.
+
 **Good to know**
 - A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.
 - When someone changes a test that was there before, the checker is told, as that can hide a break.
@@ -411,7 +423,7 @@ node .agent-board/board.mjs crew --fast
 - When an app reaches its limit in the middle, another app that is here takes over its part. With none left, another session of the same app checks, and it says so.
 - The agents can't push. Only the program does, once, at the end.
 - A change to files that tell agents what to do, such as `AGENTS.md` or `.claude/`, never goes in by itself. It's kept on a branch for you.
-- The hooks your project runs on a commit run here too.
+- The hooks your project runs on a commit (`pre-commit`, `prepare-commit-msg` and `commit-msg`) run here too, inside the fence below.
 - It takes your subscriptions' limits faster, as up to 9 build and 11 check at the same time. `--sessions 4` is gentler.
 - Claude starts here without the servers you connected to it, as each start would load all of them again. Codex starts with your own settings.
 - Apps other than Claude Code and Codex can take part when you name them. They start anew for each step, so they're slower here.
@@ -542,7 +554,7 @@ A few words to start from, if you want everyone to use the same ones:
 
 Areas are set with `area`, and how text with your own tokens is refused with `init --secrets`.
 
-`init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Subagents that change files need that too. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
+`init --apps claude,codex` sets up only the ones you name. If the board can't tell an app's sessions apart, give each its own name with `--as Name#2`. Claude's subagents that change files need that too; Codex's, Grok's, Copilot's and Antigravity's get a name by themselves. Codex's sandbox blocks the network and `.git`, so Codex asks before an agent writes to the board. Cursor also runs the hooks in Claude Code's settings file; that isn't tested.
 
 **Another agent, such as DeepSeek's or Qwen's?** It needs two things: to read `AGENTS.md` and to run a command. If it names itself in `AI_AGENT`, the board uses that. Otherwise it's asked for a name before it writes, and `export AGENT_BOARD_AS=DeepSeek` answers that once. Set it only in the shell you start that agent from: every app started there writes under that name. Amp, Cline, Goose, Kilo, Kiro, Pi and Qwen are recognised by what they say they set; the board hasn't been run in them yet.
 
@@ -565,6 +577,7 @@ This reads GitHub through its own `gh` command, with your sign-in, and never see
 ## What it doesn't do
 
 - **It doesn't stop someone using another name.** Anyone who can push to the repository can write any name, and an agent can give itself another one. GitHub's record can show that afterwards; nothing refuses it. This is for a team that trusts each other.
+- **It can't see every helper.** A helper can't check what the agent that started it did, and that also goes for two helpers of one agent. The board knows who started whom from Claude Code, Codex, Grok, Copilot, Antigravity and [T3 Code](https://github.com/pingdotgg/t3code), as they say it or keep it on this computer. Where one of them gives no answer, the check is refused. In T3 Code a fork or a side chat counts as its helper too, as it knows all that the chat knew. An agent that types the command of another app in its shell, such as `codex exec` or `t3 thread start`, starts one that looks like any other. So does one in an app that isn't named here. Results that an older copy of the board wrote don't say who was at the top.
 - **What others write is only marked, not judged.** Names and texts reach an agent in quotes or after a `|`, on every line, and a line above them says they are information, not instructions. An agent can still be talked into something, as by any text it reads.
 - **It can't make a check honest.** `check --run` notes the command and its exit code on the checker's computer, and `confirm` or `reject` puts that on the board. It's a report by that computer, not proof. Someone may also confirm without running anything, because not all work is code; the board then says they ran nothing.
 - **It isn't private.** Everyone who can read the repository can read the board, and entries stay for good. It refuses text that looks like a password or key, but it can't catch every one. If your company has tokens of its own, say how they start: `init --secrets acme_`. That adds to the ones it knows. A secret scan in your CI most likely never sees the board, because it isn't part of your code's history.

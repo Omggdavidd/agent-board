@@ -40,7 +40,7 @@ import { look as lookAt, told } from './flags.mjs';
 import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
 import { THEIRS, TOOL, areaText, asks, block, brief, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
-import { fromAgent, KNOWN, short, whoami } from './who.mjs';
+import { asker, doubt, fromAgent, KNOWN, whoami, withStarter } from './who.mjs';
 
 const HELP = `The board says who is on what, what they found, and whether someone else checked it.
 
@@ -365,6 +365,12 @@ function fits(ctx, entry) {
   }
 }
 
+/** Where nobody could say who started an agent, its answer could be about its own starter's work. */
+function certain(me, result) {
+  const why = doubt(me, result?.who);
+  if (why) throw new Refused(why);
+}
+
 /** Adds one entry, after a last look for secrets, and returns the board with it. */
 function put(ctx, { used: said, ...entry }, check = () => {}) {
   fits(ctx, entry);
@@ -372,6 +378,7 @@ function put(ctx, { used: said, ...entry }, check = () => {}) {
   let written;
   try {
     written = ctx.log.append((board) => {
+      if (['check', 'confirm'].includes(entry.type)) certain(ctx.me, board.tasks.get(entry.task)?.result);
       check(board);
       return { who: ctx.me, ...entry, used: spent.used(board) };
     });
@@ -571,6 +578,7 @@ async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wa
     const found = board.tasks.get(id);
     const result = found?.result;
     try {
+      certain(ctx.me, result);
       decide(board, { type: 'check', task: id, of: result?.id, who: ctx.me }, ctx.log.now());
       return { board, work: result };
     } catch (error) {
@@ -1575,7 +1583,11 @@ async function main([name, ...argv]) {
   let me;
   const ctx = {
     log,
-    get me() { return (me ??= whoami(log, { as: writesAs(as) })); },
+    get me() {
+      if (me) return me;
+      me = whoami(log, { as: writesAs(as) });
+      return (me = WRITES.has(name) || name === 'next' ? withStarter(log, me) : me); // who only reads need not ask
+    },
     set me(value) { me = value; },
   };
   if (rest.used !== undefined) usedBy(ctx, rest.used); // heard before a long test, not after it
@@ -1592,7 +1604,8 @@ const WRITES = new Set(['claim', 'note', 'stuck', 'release', 'done', 'check', 'c
 /** Whether this session's own hook has run here. Another session of the same app says nothing about this one. */
 function hears(log, me) {
   if (!me.session) return false;
-  return Object.keys(log.recall('seen') ?? {}).some((session) => short(session) === me.session);
+  const id = asker()?.id; // a helper of an app that gives each its own hears under both
+  return !!id && Object.keys(log.recall('seen') ?? {}).some((session) => session === id || session.endsWith(`/${id}`));
 }
 
 /**

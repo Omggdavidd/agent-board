@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
@@ -264,16 +265,19 @@ it('what a project refuses for good stays out, and is kept for a person', { skip
 
 it("a stop while the project checks a commit isn't taken for its no", { skip }, async () => {
   const { clone } = await set({ ann: 'works', bob: 'works' });
-  const began = path.join(clone, '.git', 'began');
-  writeFileSync(path.join(clone, '.git/hooks/commit-msg'), `#!/bin/sh\necho x >> '${began}'\nexec sleep 20\n`, { mode: 0o755 });
+  let began = 0; // it runs where it can write nothing of ours, so it knocks
+  const door = createServer((_, answer) => { began += 1; answer.end(); });
+  await new Promise((resolve) => door.listen(0, 'localhost', resolve));
+  writeFileSync(path.join(clone, '.git/hooks/commit-msg'), `#!/bin/sh\n'${process.execPath}' -e "fetch('http://localhost:${door.address().port}')"\nexec sleep 20\n`, { mode: 0o755 });
   const child = spawn(process.execPath, [BOARD, 'crew', '--fast', '--build', 'ann', '--check', 'bob', '--test', 'true', '--yes', '--tasks', 'web/one'], { cwd: clone, env: { ...bare, ...env } });
   let out = '';
   child.stdout.on('data', (part) => { out += part; });
   child.stderr.on('data', (part) => { out += part; });
-  for (let n = 0; n < 300 && !existsSync(began); n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  for (let n = 0; n < 300 && !began; n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   child.kill('SIGINT');
   await new Promise((resolve) => child.once('close', resolve));
-  assert.equal(readFileSync(began, 'utf8'), 'x\n', 'and it is not tried a second time');
+  door.close();
+  assert.equal(began, 1, 'and it is not tried a second time');
   assert.doesNotMatch(out, /says no/, out);
   assert.equal((await tasksOf(clone))['web/one'].state, 'open', 'someone can take it again');
 });
