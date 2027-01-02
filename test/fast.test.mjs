@@ -82,7 +82,7 @@ test('what fails is told apart from what passes', () => {
 /** An agent that goes by what it is asked. `mode` says how it is different. */
 const AGENT = `
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const asked = readFileSync(0, 'utf8');
 const mode = process.argv[2];
 const name = /^# (\\S+)/m.exec(asked)?.[1].toLowerCase();
@@ -112,6 +112,7 @@ if (asked.startsWith('Someone else is doing')) {
   else {
     const again = asked.includes('sent it back');
     if (name === 'two' && !existsSync('one.txt') && asked.includes('Needs one')) throw new Error('one is not there yet');
+    if (mode === 'stores') { mkdirSync('sub/.pnpm-store/v11', { recursive: true }); writeFileSync('sub/.pnpm-store/v11/index.db', 'x'); }
     writeFileSync(name + '.txt', process.env.AGENT_BOARD_AS + (mode === 'careless' && !again ? ' unfinished' : ''));
     if (['breaks', 'late', 'tidies'].includes(mode) && name === 'one') writeFileSync('broken.txt', 'x');
     if (mode === 'pushes') spawnSync('git', ['push', 'origin', 'HEAD:refs/heads/mine-' + name]);
@@ -131,7 +132,7 @@ async function set(modes, more = {}) {
 const env = { AGENT_BOARD_FAST_SECOND: '100', CLAUDECODE: '', AGENT_BOARD_AS: 'me' };
 const fast = (clone, ...more) => exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--test', 'test ! -s broken.txt', '--yes', ...more], { env });
 const tasksOf = async (clone) => Object.fromEntries(JSON.parse((await exec(clone, ['status', '--json'])).out).tasks.map((task) => [task.id, task]));
-const branchOf = (ran) => /one branch, (crew\/[\d-]+)/.exec(ran.out)[1];
+const branchOf = (ran) => /one branch, (crew\/[\d-]+b?)/.exec(ran.out)[1];
 const filesIn = (clone, at) => git(clone, 'ls-tree', '-r', '--name-only', at).split('\n');
 
 describe('a fast crew at work', { concurrency: 4 }, () => {
@@ -163,6 +164,27 @@ it('everything goes on one branch, each task checked by another, and the board t
     assert.ok(tries < 100, 'the folders stay');
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+});
+
+it("a package manager's own store is no part of what an agent hands in", { skip }, async () => {
+  const { clone } = await set({ ann: 'stores', bob: 'stores' });
+  const ran = await fast(clone, '--tasks', 'web/one');
+  assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+  assert.ok(!filesIn(clone, branchOf(ran)).some((file) => file.includes('.pnpm-store')));
+});
+
+it('a second crew in the same minute has a branch of its own, and one that cannot begin ends at once', { skip }, async () => {
+  const { clone } = await set({ ann: 'works', bob: 'works' });
+  const names = [0, 1].map((min) => new Date(Date.now() + min * 60_000).toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')); // it may turn a minute meanwhile
+  for (const name of names) git(clone, 'branch', `crew/${name}`);
+  const ran = await fast(clone, '--tasks', 'web/one');
+  assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+  assert.ok(names.some((name) => branchOf(ran) === `crew/${name}b`), branchOf(ran));
+  const folders = path.join(path.dirname(clone), `${path.basename(clone)}-crew`);
+  rmSync(folders, { recursive: true, force: true, maxRetries: 3 });
+  writeFileSync(folders, 'a file where its folders go');
+  const stuck = await fast(clone, '--tasks', 'web/two');
+  assert.notEqual(stuck.code, 0, 'it says so and is gone, rather than wait for nothing');
 });
 
 it('what is sent back is fixed and checked again before it goes along', { skip }, async () => {
