@@ -170,7 +170,11 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 ## Look for yourself
 
-`status` in a terminal, `page` in a browser, or, on GitHub, the `agent-board` branch, which is a page your whole team can open. Want it at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
+`status` in a terminal, [`page`](docs/details.md#your-own-page) in a browser (what needs you, what each agent does, your GitHub issues sorted, and what it all used), or, on GitHub, the `agent-board` branch, which is a page your whole team can open. Want it at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
+
+![Your own page: what needs you on top, a line to each of your agents, the task each has, and the wall of finished work](docs/today.png)
+
+That's `page`, in a made-up shop. A card moves only when something really happened: from the one who builds to the one who checks, back when it doesn't hold, and onto the wall when it does.
 
 More than one project? `page --all` puts all of them on one page, on your computer only:
 

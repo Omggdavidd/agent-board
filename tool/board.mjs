@@ -99,7 +99,8 @@ Looking
   wait [--minutes 5] [--mine]       waits until someone does something; --mine only for what concerns you
   findings [words] [--kind schema]  what the team learned; --map draws how it hangs together (Mermaid)
   checked [commit]                  for CI or before a merge: fails unless someone else confirmed exactly this commit
-  page [--port 4777]                the board in your browser, on this computer only
+  page [--port 4777]                your agents, issues and numbers in your browser, on this computer only
+       --me <picture>               your picture on it, for you alone. --me none takes it away
        --all                        every project with a board on one page: those next to this one, and those in your
                                     home folder (on a Mac not in Documents, Desktop and the like: name those with --in)
        --in ~/Documents             the same, for the projects in this folder
@@ -245,7 +246,7 @@ const COMMANDS = {
   wait: { args: [], options: { minutes: text, mine: flag }, run: wait },
   settings: { args: ['change?'], run: settings },
   area: { args: ['name?'], options: { does: text, checks: text, clear: flag }, run: area },
-  page: { args: [], options: { port: text, all: flag, in: text }, run: page },
+  page: { args: [], options: { port: text, all: flag, in: text, me: text }, run: page },
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
@@ -1087,9 +1088,15 @@ function area(ctx, { name }, options) {
 
 async function page(ctx, _args, { port }) {
   const wanted = portOf(port);
-  const { serve } = await import('./page.mjs');
-  const { url, port: got } = await serve(ctx.log, wanted);
+  const { serveHome } = await import('./home.mjs');
+  const { url, port: got } = await serveHome(ctx.log, wanted);
   say(`The board is at ${url} ${only(got, wanted)}`);
+}
+
+/** The picture of whoever's computer this is. Their own page shows it, and nothing else does. */
+async function ownPicture(from) {
+  const { setPicture } = await import('./me.mjs');
+  say(setPicture(from) ? 'Your picture is on your page now, in all your projects on this computer. An open page shows it within seconds.' : 'Your picture is gone, and your letter is back.');
 }
 
 /** Works anywhere, also outside a project: it looks for them itself. */
@@ -1440,6 +1447,7 @@ async function main([name, ...argv]) {
   if (name === 'init') return init(options);
   if (name === 'uninstall') return uninstall(options);
   if (name === 'demo') return demo(null, args, options);
+  if (name === 'page' && options.me !== undefined) return ownPicture(options.me); // it's for all projects, so it needs none
   if (name === 'page' && (options.all || options.in !== undefined)) return allProjects(options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.

@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { request } from 'node:http';
+import { after, before, describe, it } from 'node:test';
+import { crewFor, headline, numberOf, movesOf, needsOf, placed, runWith, sortWaiting, tasksOf, teamOf, titleOf, wallOf } from '../tool/home-view.mjs';
+import { serveHome, slow } from '../tool/home.mjs';
+import { forPage } from '../tool/page.mjs';
+import { replay } from '../tool/rules.mjs';
+import { openLog } from '../tool/git.mjs';
+import { exec, repo } from './helpers.mjs';
+
+const MIN = 60_000;
+const T0 = Date.parse('2027-01-01T09:00:00Z');
+const RUN = [{ command: 'npm test', code: 0 }];
+function boardOf(lines, minute) {
+  const results = {};
+  const log = lines.map(([at, name, type, task, rest = {}], i) => {
+    const [person, agent] = name.split('/');
+    const id = `e${String(i).padStart(4, '0')}`;
+    const of = ['check', 'confirm', 'reject'].includes(type) ? { of: results[task] } : {};
+    if (type === 'done') results[task] = id;
+    return { id, raw: { v: 1, at: T0 + at * MIN, type, who: { person, agent, worker: '1' }, task, ...of, ...rest } };
+  });
+  return forPage(replay(log), null, null, { repo: 'shop', now: T0 + minute * MIN });
+}
+const RUNS = [
+  [0, 'Sam/Claude', 'claim', 'api/12-cart', { title: 'Do GitHub issue 12: cart total (#12)' }],
+  [1, 'Sam/Codex', 'claim', 'web/search', { title: 'Search' }],
+  [2, 'Sam/Claude', 'done', 'api/12-cart', { text: 'It adds up', ran: RUN }],
+  [3, 'Sam/Grok', 'check', 'api/12-cart'],
+  [4, 'Sam/Grok', 'reject', 'api/12-cart', { why: 'Wrong with tax', ran: [{ command: 'npm test', code: 1 }] }],
+  [5, 'Sam/Claude', 'claim', 'api/12-cart'],
+  [6, 'Sam/Codex', 'stuck', 'web/search', { text: 'Which words count?' }],
+  [7, 'Sam/Claude', 'done', 'api/12-cart', { text: 'With tax now', ran: RUN }],
+  [8, 'Sam/Grok', 'check', 'api/12-cart'],
+  [9, 'Sam/Grok', 'confirm', 'api/12-cart', { checked: 'Same total', ran: RUN }],
+];
+const at = (n, minute = n + 1) => tasksOf(boardOf(RUNS.slice(0, n), minute));
+const cart = (list) => list.find((t) => t.id === 'api/12-cart');
+
+describe('what the page says about the board', () => {
+  it('has each task in one place, and follows it there and back', () => {
+    assert.deepEqual([1, 3, 4, 5, 6, 8, 9, 10].map((n) => cart(at(n)).is), ['build', 'wait', 'check', 'next', 'fix', 'wait', 'check', 'done']);
+    assert.equal(cart(at(4)).who.app, 'Grok', 'a task that is checked is with its checker');
+    assert.equal(cart(at(10)).by.app, 'Claude');
+    assert.equal(cart(at(10)).checker.app, 'Grok');
+  });
+  it('knows a task by its number, and says its title once', () => {
+    assert.equal(numberOf({ id: 'api/12-cart', title: '' }), '12');
+    assert.equal(numberOf({ id: 'web/review-2041', title: '' }), '2041');
+    assert.equal(numberOf({ id: 'web/search', title: 'Search' }), null);
+    assert.equal(titleOf({ id: 'api/12-cart', title: 'Do GitHub issue 12: cart total (#12)' }), 'Cart total');
+    assert.equal(titleOf({ id: 'web/2040-menu-notes', title: 'web/2040-menu-notes' }), 'Menu notes');
+  });
+  it('moves something only when it changed hands', () => {
+    assert.deepEqual(movesOf(at(4), at(4)), []);
+    assert.deepEqual(movesOf(at(3), at(4)).map((m) => [m.id, m.to, m.who]), [['api/12-cart', 'check', 'sam/grok']]);
+    assert.equal(movesOf(at(5), at(6))[0].back, true);
+    assert.equal(movesOf(at(9), at(10))[0].wall, true);
+    assert.equal(movesOf(at(6), at(7))[0].up, true);
+  });
+  it('asks for a person only for what is written down, never for silence', () => {
+    assert.deepEqual(needsOf(at(7), 'Sam', [], T0 + 8 * MIN).map((one) => one.kind), ['ask']);
+    assert.deepEqual(needsOf(at(7), 'Ana', [], T0 + 8 * MIN), [], 'a question is for the one whose agent asks');
+    const late = at(1, 300);
+    assert.ok(late[0].quiet > 4 * 60 * MIN);
+    assert.deepEqual(needsOf(late, 'Sam', [], T0 + 300 * MIN), []);
+    assert.deepEqual(needsOf(at(3, 90), 'Sam', [], T0 + 90 * MIN).map((one) => one.kind), ['check']);
+  });
+  it('shows an agent that has nothing as free, and a question before everything else', () => {
+    const team = teamOf(at(7), { person: 'Sam', apps: [{ app: 'Antigravity', state: 'here' }, { app: 'DeepSeek', state: 'needs-key' }], chats: { Claude: { main: 1, helpers: 3 } }, now: T0 + 8 * MIN });
+    assert.deepEqual(team.map((one) => [one.app, one.mood]), [['Codex', 'ask'], ['Claude', 'build'], ['Antigravity', 'free']]);
+    assert.equal(team[1].helpers, 3);
+    assert.deepEqual(placed(team).map((one) => one.app), ['Claude', 'Codex', 'Antigravity'], 'each keeps its place, whatever it does');
+  });
+  it('puts what came up this week before what has been lying there', () => {
+    const now = T0 + 20 * 24 * 60 * MIN;
+    const { now: fresh, older } = sortWaiting([{ number: 1, at: T0 }, { number: 2, at: now - MIN }, { number: 3, at: now }], now);
+    assert.deepEqual([fresh.map((w) => w.number), older.map((w) => w.number)], [[3, 2], [1]]);
+  });
+  it('knows a person whatever the capitals, and never calls a quiet agent free', () => {
+    assert.deepEqual(needsOf(at(7), 'sAM', [], T0 + 8 * MIN).map((one) => one.kind), ['ask']);
+    const [one] = teamOf(at(1, 300), { person: 'SAM', now: T0 + 300 * MIN }).filter((agent) => agent.mine);
+    assert.deepEqual([one.mine, one.mood, one.says], [true, 'quiet', 'Went quiet']);
+  });
+  it('knows an app whatever the capitals, and counts a silent agent apart', () => {
+    const board = boardOf([[0, 'Sam/codex', 'claim', 'web/search', { title: 'Search' }]], 40);
+    const team = teamOf(tasksOf(board), { person: 'Sam', apps: [{ app: 'Codex', state: 'here' }, { app: 'Grok', state: 'here' }], now: board.now });
+    assert.deepEqual(team.map((one) => [one.app, one.mood]), [['Codex', 'quiet'], ['Grok', 'free']]);
+    assert.equal(headline(team), '1 free, 1 went quiet');
+    assert.equal(headline(team.slice(0, 1)), '1 went quiet');
+    assert.equal(headline([]), 'No agents found');
+  });
+  it('suggests the fast crew for many tasks, and keeps to what was chosen', () => {
+    assert.deepEqual([crewFor(null, 1), crewFor(null, 4), crewFor(null, 5), crewFor('normal', 20), crewFor('fast', 1), crewFor('odd')], ['normal', 'normal', 'fast', 'normal', 'fast', 'normal']);
+    assert.match(runWith('fast'), /^After my yes, .*board\.mjs crew --fast --tasks /);
+    assert.doesNotMatch(runWith('normal'), /--fast/);
+  });
+  it('makes one thing of a pile of reviews, and keeps what is broken apart', () => {
+    const one = (number, kind) => ({ number, kind, at: T0, text: `${kind} ${number}` });
+    assert.deepEqual(needsOf([], 'Sam', [one(1, 'review'), one(2, 'review')], T0).map((n) => n.id), ['review-2', 'review-1']);
+    const many = needsOf([], 'Sam', [one(1, 'review'), one(2, 'review'), one(3, 'conflict'), one(4, 'review')], T0);
+    assert.deepEqual(many.map((n) => n.id), ['conflict-3', 'reviews']);
+    assert.match(many[1].title, /^3 pull requests/);
+  });
+  it('keeps the wall by day', () => assert.deepEqual(wallOf(at(10)).map((day) => day.list.map((t) => t.id)), [['api/12-cart']]));
+});
+
+describe('the page for one person', () => {
+  let page;
+  const asked = [];
+  const call = (path, { method = 'GET', headers = {} } = {}) => new Promise((resolve, reject) => {
+    const { port } = new URL(page.url);
+    request({ host: '127.0.0.1', port, path, method, headers }, (res) => { let text = ''; res.on('data', (part) => { text += part; }).on('end', () => resolve({ status: res.statusCode, headers: res.headers, text })); }).on('error', reject).end();
+  });
+  before(async () => {
+    const { clones } = repo();
+    const log = openLog({ cwd: clones[0], ref: 'refs/agent-board/log', remote: 'origin' });
+    page = await serveHome(log, 0, { count: { look: () => ({ usage: null, counting: { done: 1, of: 2 } }), logs: () => [] }, apps: () => [{ app: 'Claude', state: 'here' }], hub: async (part) => { asked.push(part); return { part }; } });
+  });
+  after(() => page?.close());
+
+  it('serves itself and lets nothing else in', async () => {
+    const first = await call('/');
+    assert.equal(first.status, 200);
+    assert.match(first.headers['content-security-policy'], /script-src 'self'/);
+    for (const url of ['/home.css', '/home-browser.mjs', '/home-view.mjs', '/logos.mjs', '/simple', '/browser.mjs']) assert.equal((await call(url)).status, 200, url);
+    for (const url of ['/usage.mjs', '/home.mjs', '/../package.json', '/board.mjs']) assert.notEqual((await call(url)).status, 200, url);
+    assert.notEqual((await call('/', { method: 'POST' })).status, 200);
+    assert.notEqual((await call('/home.json', { headers: { host: 'evil.example' } })).status, 200, 'another name for this computer gets nothing');
+  });
+  it('gives the board at once, and GitHub when it has answered', async () => {
+    const data = JSON.parse((await call('/home.json')).text);
+    assert.equal(data.stats.counting.of, 2);
+    assert.ok(data.person);
+    assert.equal(JSON.parse((await call('/github.json')).text).reading, true);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(JSON.parse((await call('/github.json')).text), { issues: { part: 'issues' }, news: { part: 'news' }, reading: false });
+    assert.deepEqual(asked, ['issues', 'news'], 'asked once, not for every look');
+  });
+  it('never builds markup from words', () => {
+    const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+  });
+  it('hides nothing at the end of a long list', () => {
+    const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');
+    assert.match(source, /S\.more \? list : list\.slice\(0, 15\)/);
+    assert.match(source, /^ {4}days\.map\(/m, 'the wall goes back to the first day');
+  });
+  it('keeps the last answer when a later one fails', async () => {
+    let n = 0;
+    const get = slow(() => { n += 1; if (n > 1) throw new Error('no'); return { n }; }, 0);
+    assert.equal(get(), null);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(get(), { n: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(get(), { n: 1 });
+  });
+  it('answers from what is here while the network is slow', async () => {
+    const { clones } = repo();
+    await exec(clones[0], ['init']);
+    await exec(clones[0], ['claim', 'api/1-slow', '--title', 'A task']);
+    const log = openLog({ cwd: clones[0], ref: 'refs/agent-board/log', remote: 'origin' });
+    const stuck = await serveHome(log, 0, { count: { look: () => ({}), logs: () => [] }, apps: () => [], hub: async () => ({}), fetching: () => new Promise(() => {}) });
+    try {
+      for (const file of ['home.json', 'board.json']) {
+        const got = await fetch(`${stuck.url}/${file}`, { signal: AbortSignal.timeout(5_000) });
+        assert.match(await got.text(), /1-slow/, `${file}, which the simple page reads too`);
+      }
+    } finally { stuck.close(); }
+  });
+});
+
+describe('your own picture', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agent-board-me-'));
+  const env = { XDG_CONFIG_HOME: path.join(dir, 'config') };
+  const at = (name, bytes) => { const file = path.join(dir, name); writeFileSync(file, bytes); return file; };
+  const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(20)]);
+  let cwd;
+  before(async () => { cwd = repo().clones[0]; await exec(cwd, ['init']); });
+  it('keeps a copy outside the project, and serves it', async () => {
+    const said = await exec(cwd, ['page', '--me', at('me and you.png', png)], { env });
+    assert.deepEqual([said.code, existsSync(path.join(env.XDG_CONFIG_HOME, 'agent-board/me'))], [0, true], said.err);
+    const was = process.env.XDG_CONFIG_HOME;
+    Object.assign(process.env, env);
+    const log = openLog({ cwd, ref: 'refs/agent-board/log', remote: 'origin' });
+    const own = await serveHome(log, 0, { count: { look: () => ({}), logs: () => [] }, apps: () => [], hub: async () => ({}), fetching: async () => ({}) });
+    try {
+      const got = await fetch(`${own.url}/me?1`);
+      assert.deepEqual([got.status, got.headers.get('content-type').split(';')[0], Buffer.from(await got.arrayBuffer()).equals(png)], [200, 'image/png', true]);
+      assert.equal(typeof (await (await fetch(`${own.url}/home.json`)).json()).picture, 'number');
+      assert.equal((await exec(dir, ['page', '--all', '--me', 'none'], { env })).code, 0, 'from anywhere, as it is for all projects');
+      assert.equal((await fetch(`${own.url}/me`)).status, 404);
+      assert.equal((await (await fetch(`${own.url}/home.json`)).json()).picture, null);
+    } finally { own.close(); if (was === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = was; }
+  });
+  it('takes nothing that only calls itself a picture', async () => {
+    for (const file of [at('page.png', '<html><script>1</script>'), at('draw.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'), dir, path.join(dir, 'gone.png')]) {
+      const said = await exec(cwd, ['page', '--me', file], { env });
+      assert.notEqual(said.code, 0, file);
+      assert.match(said.err, /picture/);
+    }
+    assert.equal(existsSync(path.join(env.XDG_CONFIG_HOME, 'agent-board/me')), false);
+  });
+});

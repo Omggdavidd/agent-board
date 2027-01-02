@@ -247,7 +247,7 @@ const hasOurs = (value, { key, events, app }, id) => Object.entries(events).ever
 function written(folder) {
   try {
     const { files } = JSON.parse(readFileSync(path.join(folder, 'board.json'), 'utf8'));
-    return files.filter((name) => typeof name === 'string' && /^(?:[a-z]+\.mjs|LICENSE)$/.test(name));
+    return files.filter((name) => typeof name === 'string' && /^(?:[a-z]+(?:-[a-z]+)*\.mjs|LICENSE)$/.test(name));
   } catch {
     return [];
   }

@@ -1,0 +1,484 @@
+// What the browser runs for the page. Everything on the board and from GitHub was written by someone else, so it only
+// ever becomes text here: no markup is built from it.
+import { CREWS, countOf, crewFor, headline, isToday, movesOf, needsOf, placed, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
+import { LOGOS } from './logos.mjs';
+
+const $ = (selector, from = document) => from.querySelector(selector);
+const NS = 'http://www.w3.org/2000/svg';
+const node = (make, tag, set = {}, parts = []) => {
+  const [name, ...classes] = tag.split('.');
+  const one = make(name || 'div');
+  if (classes.length) one.setAttribute('class', classes.join(' '));
+  for (const [key, value] of Object.entries(set ?? {})) {
+    if (value == null || value === false) continue;
+    if (key === 'on') one.addEventListener('click', value);
+    else if (key === 'css') for (const [name2, v] of Object.entries(value)) one.style.setProperty(name2, v);
+    else if (key === 'data') Object.assign(one.dataset, value);
+    else one.setAttribute(key, value === true ? '' : value);
+  }
+  one.append(...parts.flat(Infinity).filter((part) => part != null && part !== false && part !== ''));
+  return one;
+};
+const el = (tag, set, ...parts) => node((name) => document.createElement(name), tag, set, parts);
+const svg = (tag, set, ...parts) => node((name) => document.createElementNS(NS, name), tag, set, parts);
+const calm = matchMedia('(prefers-reduced-motion:reduce)');
+
+// --- Pictures ---
+
+const ICONS = { today: 'M3 9.5 10 4l7 5.5V16a1 1 0 0 1-1 1h-3.500v-4.500h-5V17H4a1 1 0 0 1-1-1z', work: 'M3 5.500h3v3H3zM3 12h3v3H3zM9.500 7H17M9.500 13.500H17', agents: 'M4 8h12v6H4zM7 14v2.500M13 14v2.500M7.500 10.500v1M12.500 10.500v1M10 8V4.500', wall: 'M2.500 4.500h15v11h-15zM2.500 10h15M8 4.500V10M12.500 10v5.500', stats: 'M4 16v-5M8 16V6M12 16V9M16 16V4', doc: 'M5 2.500h6.500L16 7v10.500H5zM11.500 2.500V7H16M8 11h5M8 14h5', git: 'M5 6.500v7M15 13.500V8q0-3-3-3H9.500M5 2.500a2 2 0 1 0 .01 0M5 13.500a2 2 0 1 0 .01 0M15 13.500a2 2 0 1 0 .01 0', health: 'M2.500 10.500H6l2-5 3.500 9 2-4h4', plus: 'M10 4v12M4 10h12', bad: 'm5 5 10 10M15 5 5 15' };
+const icon = (name, size = 20) => svg('svg', { viewBox: '0 0 20 20', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }));
+const logo = (app, size = 22) => {
+  const [box, ...paths] = Object.hasOwn(LOGOS, app) ? LOGOS[app] : [];
+  return box ? svg('svg', { viewBox: box, width: size, height: size, fill: 'currentColor', 'aria-hidden': 'true' }, paths.map(([d, light, dark]) => svg('path', { d, fill: dark ?? light }))) : el('span.letter', { 'aria-hidden': 'true' }, app[0]);
+};
+// Each agent is a small character made from its own mark. 16 by 10: # body, o eye, w light, a and b legs that take turns.
+const SPRITES = {
+  Claude: ['..############..', '..############..', '..##o######o##..', '..##o######o##..', '################', '################', '..############..', '..############..', '...a.b....a.b...', '...a.b....a.b...'],
+  Codex: ['...##########...', '..############..', '..#oooooooooo#..', '###owoooooooo###', '###oowooooooo###', '..#owoowwwooo#..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
+  Grok: ['.............ww.', '....#######ww...', '...#######ww##..', '..###o##oww###..', '..###o##o#####..', '..####ww######..', '...#ww#######...', '..ww.######.....', 'ww..a.b..a.b....', '....a.b..a.b....'],
+  Antigravity: ['......####......', '.....######.....', '....########....', '....#o####o#....', '...##o####o##...', '...##########...', '..#####..#####..', '..####....####..', '.###........###.', '.##..........##.'],
+  Copilot: ['...##########...', '..############..', '.##wwww##wwww##.', '.##woow##woow##.', '.##wwww##wwww##.', '..############..', '..##oooooooo##..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
+  other: ['.......ww.......', '.......##.......', '...##########...', '..############..', '..##oo####oo##..', '..##oo####oo##..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
+};
+const COLORS = { Claude: 'var(--claude)', Codex: 'var(--codex)', Grok: 'var(--grok)', Antigravity: 'var(--anti)', Copilot: '#8fc7a8', DeepSeek: '#7f9cf5' };
+const color = (app) => (Object.hasOwn(COLORS, app ?? '') ? COLORS[app] : '#b5aea4');
+const cells = (rows, want) => rows.map((row, y) => [...row].map((c, x) => (c === want ? `M${x} ${y}h1v1h-1z` : '')).join('')).join('');
+/** mood: free, quiet, build, check or ask. What it says is always in words beside it too. */
+const mini = (app, mood = 'free', size = 40) => {
+  if (mood === 'quiet') mood = 'free'; // it sits still either way: the words say which
+  const rows = SPRITES[Object.hasOwn(SPRITES, app ?? '') ? app : 'other'];
+  return el(`span.mini.m-${mood}${app === 'Antigravity' ? '.is-Antigravity' : ''}`, { css: { '--s': `${size}px`, '--ac': color(app) }, 'aria-hidden': 'true' },
+    svg('svg', { viewBox: '0 0 16 10.4', 'shape-rendering': 'crispEdges' }, svg('path', { d: cells(rows, '#'), fill: 'currentColor' }), svg('path', { d: cells(rows, 'w'), fill: '#f5f2ec' }), svg('path.la', { d: cells(rows, 'a'), fill: 'currentColor' }), svg('path.lb', { d: cells(rows, 'b'), fill: 'currentColor' }), svg('path.eye', { d: cells(rows, 'o'), fill: '#151412' })), el('i'));
+};
+
+// --- Words ---
+
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const whole = (n) => Math.round(n).toLocaleString('en-US');
+const usd = (n) => `$${whole(n)}`;
+const big = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${whole(n / 1e6)} million` : whole(n));
+const date = (at) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const dayAt = (d) => new Date(`${d}T12:00`);
+const time = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const when = (at) => (isToday(at, Date.now()) ? time(at) : Date.now() - at < 6 * 86_400_000 ? new Date(at).toLocaleDateString('en-GB', { weekday: 'short' }) : date(at));
+const long = (ms) => { const m = Math.max(1, Math.round(ms / 60_000)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h${m % 60 && m < 600 ? ` ${m % 60} min` : ''}` : `${Math.floor(m / 1440)} days`; };
+const short = (text, n = 60) => { const one = String(text ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n).replace(/\s\S*$/, '')}…` : one; };
+const whoIs = (who) => (!who ? 'Nobody' : `${who.app ?? who.person}${who.app && !same(who.person, S.data.person) ? ` (${who.person})` : ''}`);
+
+// --- What is known, and where the reader is ---
+
+const PAGES = [['today', 'Today'], ['work', 'Work'], ['agents', 'Agents'], ['wall', 'Wall'], ['stats', 'Stats']];
+const store = { get: (key) => { try { return localStorage.getItem(key); } catch { return null; } }, set: (key, value) => { try { localStorage.setItem(key, value); } catch { /* a private window: it's forgotten */ } } };
+const S = { page: 'today', data: null, hub: null, tasks: [], team: [], needs: [], need: 0, view: store.get('view') === 'steps' ? 'steps' : 'tree', group: 'ready', picked: new Set(), how: 'usd', pay: store.get('pay') ?? '', more: false, crew: null };
+const ready = () => S.hub?.issues?.groups?.ready ?? [];
+const nextUp = () => S.tasks.filter((t) => t.is === 'next' && !t.waits);
+
+function know(data) {
+  const before = S.tasks;
+  S.data = data;
+  S.tasks = tasksOf(data);
+  S.team = teamOf(S.tasks, { person: data.person, apps: Array.isArray(data.agents) ? data.agents : [], chats: data.chats ?? {}, now: data.now }).filter((one) => Array.isArray(data.agents) || one.mine || one.live); // until it's known which agents are here, nobody takes their places
+  S.needs = needsOf(S.tasks, data.person, S.hub?.news?.waiting ?? [], data.now);
+  return before.length ? movesOf(before, S.tasks) : [];
+}
+
+// --- The frame ---
+
+const tab = ([key, label]) => {
+  const n = key === 'today' ? S.needs.length : key === 'work' ? ready().length : 0;
+  return el('button.tab', { type: 'button', on: () => go(key), 'aria-current': S.page === key && 'page' }, icon(key), el('span', {}, label), n ? el(`span.n${key === 'today' ? '.hot' : ''}`, { 'aria-label': key === 'today' ? `${n} need you` : `${n} ready` }, n) : el('span'));
+};
+const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key) }, mini(one.app, one.mood, 24), el('span', {}, el('b', {}, one.app ?? one.person), el(`span${one.mood === 'ask' ? '.ask' : ''}`, {}, one.mine ? one.says : `${one.person}: ${one.says}`)));
+const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
+function frame() {
+  const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
+  redraw($('#side'), key, [el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
+  redraw($('#tabs'), key, PAGES.map(tab));
+  document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? 'Start work'}, ${S.data.repo}`;
+}
+const topbar = () => el('div.topbar', {}, el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
+function go(page) { location.hash = page; }
+function draw({ top = false } = {}) {
+  frame();
+  $('#main').replaceChildren(topbar(), ...[VIEWS[S.page]()].flat(Infinity).filter(Boolean));
+  if (S.page === 'today' && $('.tree')) { fill(); requestAnimationFrame(wires); }
+  if (top) scrollTo(0, 0);
+}
+
+// --- Something to hand to an agent: this page only reads, so it gives the words ---
+
+const copy = (words, label = 'Copy') => el('button.btn.main', { type: 'button', on: async (event) => { const button = event.currentTarget; try { await navigator.clipboard.writeText(typeof words === 'function' ? words() : words); button.textContent = 'Copied'; } catch { button.textContent = 'Select it and copy'; } setTimeout(() => { button.textContent = label; }, 2_000); } }, label);
+const dialog = (...parts) => { const box = $('#box'); box.replaceChildren(el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => box.close() }, '×'), ...parts.flat().filter(Boolean)); if (!box.open) box.showModal(); };
+const hand = (title, words, after, app) => dialog(el('h2', {}, title), el('p.mute.gap', {}, app ? `Paste this in ${app}, in this project:` : 'Paste this in Claude Code, Codex or any of your agents, in this project:'), el('pre.words', { tabindex: 0 }, words), el('div.acts', {}, copy(words, 'Copy')), el('p.mute.gap', {}, after));
+/** Normal or fast: what's chosen stays chosen until the page is opened again. */
+function crewSwitch(tasks, changed) {
+  const now = crewFor(S.crew, tasks);
+  const about = el('span.mute', { 'aria-live': 'polite' }, CREWS[now].about);
+  const buttons = Object.entries(CREWS).map(([key, { label }]) => el('button', { type: 'button', 'aria-pressed': String(key === now), on: () => {
+    S.crew = key;
+    for (const [i, name] of Object.keys(CREWS).entries()) buttons[i].setAttribute('aria-pressed', String(name === key));
+    about.textContent = CREWS[key].about;
+    changed?.();
+  } }, label));
+  return el('div.how', {}, el('div.seg', { role: 'group', 'aria-label': 'Which crew' }, buttons), about);
+}
+/** Words that end with a crew, with the choice of which one right above them. */
+function handCrew(title, words, after, tasks) {
+  const text = () => `${words}\n${runWith(crewFor(S.crew, tasks))}`;
+  const box = el('pre.words', { tabindex: 0 }, text());
+  dialog(el('h2', {}, title), el('div.gap', {}, crewSwitch(tasks, () => { box.textContent = text(); })), el('p.mute.gap', {}, 'Paste this in Claude Code, Codex or any of your agents, in this project:'), box, el('div.acts', {}, copy(text, 'Copy')), el('p.mute.gap', {}, after));
+}
+const startIssues = (numbers) => handCrew(numbers.length === 1 ? `Start ${numbers[0]}` : `Start ${numbers.length} issues`, `Put GitHub ${numbers.length === 1 ? 'issue' : 'issues'} ${numbers.join(', ')} on the board: node .agent-board/board.mjs plan --issues ${numbers.join(',')}\nShow me the list first.`, 'It shows you the list first. Nothing starts before your yes, and then you can watch it here.', numbers.length);
+const yourPicture = () => dialog(el('h2', {}, 'Your picture'), el('p.mute.gap', {}, 'Copy this to your terminal, in this project. Then type a space, drag a picture in, and press Enter:'), el('pre.words', { tabindex: 0 }, 'node .agent-board/board.mjs page --me'), el('div.acts', {}, copy('node .agent-board/board.mjs page --me ', 'Copy')), el('p.mute.gap', {}, 'It shows in all your projects, on this computer only. Your teammates don\'t get it. With "none" instead of a picture, your letter comes back.'));
+const startTask = (t, app) => hand(`Give ${t.n ?? t.id} to ${app ?? 'an agent'}`, `Do the task ${t.id} on the board: node .agent-board/board.mjs claim ${t.id}\nRead what it says first. When it's done, hand it in with a test, so another agent can check it.`, 'It shows up here as soon as it has claimed it.', app);
+
+// --- Today ---
+
+const TRACK = [['build', 'Build'], ['check', 'Check'], ['done', 'Wall']];
+const stage = { build: 0, fix: 0, ask: 0, wait: 1, check: 1, done: 2 };
+function card(t) {
+  const at = stage[t.is];
+  const said = { build: t.says ? short(t.says, 90) : 'Started', fix: 'Fixing what came back', check: t.by ? `${whoIs(t.by)} built it` : '', wait: 'Finished. Waits for a check.', ask: 'Waits for your answer', done: `${whoIs(t.by)} built it${t.all.check ? `, ${whoIs(t.checker)} checked it` : ''}`, next: t.waits ? `Comes after ${t.waits.slice(0, 2).join(', ')}` : '' }[t.is];
+  return [el('span.jt', {}, el('b.num', {}, t.n ?? short(t.id.split('/').at(-1), 14)), t.is === 'next' ? null : el('span.track', { 'aria-hidden': 'true' }, TRACK.map(([, word], i) => el(`i${i === at ? '.now' : i < at ? '.was' : ''}`, {}, word))), S.view === 'steps' && t.who ? el('span.mk', {}, mini(t.who.app, t.is === 'ask' ? 'ask' : t.is === 'check' ? 'check' : t.is === 'build' || t.is === 'fix' ? 'build' : 'free', 24)) : null), el('span.nm', {}, short(t.title)), t.is === 'next' && !t.waits ? null : el(`span.st.${t.is}`, {}, el('span.step', {}, t.quiet ? `No word for ${long(t.quiet)}` : said), t.is === 'fix' ? el('small', {}, short(t.says, 90)) : null)];
+}
+const jobs = new Map();
+const words = { next: 'ready', build: 'being built', fix: 'being fixed', check: 'being checked', wait: 'waits for a check', ask: 'waits for your answer', done: 'done' };
+function job(t) {
+  let one = jobs.get(t.id);
+  if (!one) { one = el('button', { type: 'button', on: () => proof(t.id) }); jobs.set(t.id, one); }
+  const set = S.view === 'tree' && t.is === 'done';
+  const key = JSON.stringify([set, S.view, t.is, t.says, t.title, t.by, t.checker, t.quiet && Math.round(t.quiet / 600_000)]);
+  if (one.dataset.key !== key) { one.dataset.key = key; one.replaceChildren(...(set ? [el('i', { css: { '--c': color(t.by?.app) } }), t.n ?? short(t.id.split('/').at(-1), 16), t.all.check ? el('i', { css: { '--c': color(t.checker?.app) } }) : null].filter(Boolean) : card(t).filter(Boolean))); }
+  one.className = `job ${t.is}${set ? ' set' : ''}${t.quiet ? ' quiet' : ''}`;
+  one.style.setProperty('--ac', color(t.who?.app));
+  one.setAttribute('aria-label', `${t.n ?? ''} ${t.title}: ${words[t.is]}${t.who ? `, ${whoIs(t.who)}` : ''}`);
+  return one;
+}
+const MOST = 3;
+const LANES = [['next', 'Ready'], ['build', 'Building'], ['check', 'Checking'], ['ask', 'Needs you'], ['done', 'On the wall']];
+const laneOf = { next: 'next', build: 'build', fix: 'build', wait: 'check', check: 'check', ask: 'ask', done: 'done' };
+/** Puts every task where it is now. A node that moved keeps itself, so that it can glide there. */
+function fill() {
+  const used = new Set();
+  const place = (at, list) => { if (!at) return; const nodes = list.map((t) => { used.add(t.id); return job(t); }); const now = [...at.children]; if (nodes.length !== now.length || nodes.some((one, i) => one !== now[i])) at.replaceChildren(...nodes); };
+  if (S.view === 'tree') {
+    const offers = [...nextUp().map((t) => ({ n: t.n ?? t.id, title: t.title, go: (app) => startTask(t, app) })), ...ready().filter((one) => !S.tasks.some((t) => t.n === String(one.number))).map((one) => ({ n: one.number, title: one.title, go: () => startIssues([one.number]) }))];
+    for (const one of shownTeam()) {
+      const branch = $(`[data-agent="${CSS.escape(one.key)}"]`);
+      if (!branch) continue;
+      place($('[data-under]', branch), one.cards.slice(0, MOST));
+      const over = one.cards.length - MOST;
+      const unchecked = one.pile.filter((t) => t.is === 'wait').length;
+      const still = one.pile.length - unchecked;
+      const pile = [over > 0 && `${over} more`, unchecked && `${unchecked} finished, not checked`, still && `${still} went quiet`].filter(Boolean).join('\n');
+      const more = $('.more', branch);
+      if (more.textContent !== pile) { more.textContent = pile; more.hidden = !pile; }
+      const box = $('.agentc', branch);
+      const key = `${one.mood}${one.says}${one.helpers}${one.chats}`;
+      if (box.dataset.key !== key) { box.dataset.key = key; box.className = `agentc ${one.mood === 'quiet' ? 'free' : one.mood}`; $('.face', box).replaceChildren(mini(one.app, one.mood, 46)); $('.say', box).textContent = one.says; $('.hs', box).replaceChildren(...(one.helpers ? [...Array.from({ length: Math.min(one.helpers, 6) }, () => mini(one.app, 'build', 20)), el('small', {}, count(one.helpers, 'helper'))] : [])); }
+      const slot = $('.slot', branch);
+      const offer = one.mine && one.mood === 'free' && offers.shift();
+      slot.hidden = !offer;
+      if (offer) { slot.replaceChildren(el('b', {}, `Give it ${offer.n}`), short(offer.title)); slot.onclick = () => offer.go(one.app); }
+    }
+    const done = S.tasks.filter((t) => t.is === 'done').sort((a, b) => a.at - b.at);
+    const fresh = done.filter((t) => isToday(t.at, S.data.now));
+    const title = fresh.length || !done.length ? "Today's wall" : 'Last on the wall';
+    if ($('.wallc h2').textContent !== title) $('.wallc h2').textContent = title;
+    $('.wallc .none').hidden = done.length > 0;
+    place($('[data-wall]'), fresh.length ? fresh.slice(-40) : done.slice(-12));
+    place($('[data-next]'), nextUp().slice(0, MOST));
+  } else for (const [lane] of LANES) {
+    const list = S.tasks.filter((t) => laneOf[t.is] === lane).sort((a, b) => b.at - a.at);
+    place($(`[data-lane="${lane}"]`), list.slice(0, 8));
+    $(`[data-n="${lane}"]`).textContent = list.length;
+    $(`[data-more="${lane}"]`).textContent = list.length > 8 ? `and ${list.length - 8} more` : '';
+  }
+  for (const [id, one] of jobs) if (!used.has(id)) { one.remove(); jobs.delete(id); }
+  you();
+  const mine = S.team.filter((one) => one.mine);
+  const { busy, free } = countOf(mine);
+  const said = S.data.problem ?? (busy && mine.length === 1 ? `${mine[0].app} is working. You don't have to watch.` : busy ? `${busy} of your ${count(mine.length, 'agent')} ${busy === 1 ? 'is' : 'are'} working. You don't have to watch.` : free ? `${count(free, 'agent is', 'agents are')} free. Give one something to do.` : mine.length ? 'Your agents went quiet. Nobody has written on the board for a while.' : 'No agent is on the board yet.');
+  if ($('[data-working]').textContent !== said) $('[data-working]').textContent = said; // a screen reader reads it again each time it's set
+}
+const shownTeam = () => placed(S.team);
+function you() {
+  const at = $('#you');
+  if (!at) return;
+  const list = S.needs;
+  S.need = list.length ? ((S.need % list.length) + list.length) % list.length : 0;
+  const one = list[S.need];
+  const older = sortWaiting(S.hub?.news?.waiting, S.data.now).older.length;
+  const key = JSON.stringify([S.need, list.length, one?.id, one?.title, one?.why, older, !!S.hub?.news, S.data.picture]);
+  if (at.dataset.key === key) return;
+  at.dataset.key = key;
+  const turn = (by) => () => { S.need += by; you(); $(`[data-turn="${by}"]`)?.focus(); };
+  const act = !one ? el('button.btn.main', { type: 'button', on: () => go('start') }, 'Start work') : one.kind === 'ask' ? [el('button.btn.main', { type: 'button', on: () => answer(one) }, 'Answer'), el('button.btn', { type: 'button', on: () => proof(one.t.id) }, 'Read it all')] : one.kind === 'reviews' ? el('button.btn.main', { type: 'button', on: () => { S.allWaiting = true; draw(); $('[data-waiting]')?.scrollIntoView({ block: 'start' }); $('[data-waiting]')?.focus({ preventScroll: true }); } }, 'Show them') : one.kind === 'check' ? [el('button.btn.main', { type: 'button', on: () => hand('Get them checked', `Check the finished tasks on the board that you didn't build, one at a time: node .agent-board/board.mjs next\nRun each proof yourself. Say what you ran, and send back what doesn't hold.`, 'Use an agent that built none of them, or only a few: nobody can check their own work.') }, 'Get them checked'), el('button.btn', { type: 'button', on: () => look('steps') }, 'Show them')] : one.url ? el('a.btn.main', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.button ?? 'Open on GitHub') : null;
+  at.replaceChildren(el(`section.youc${list.length && ['ask', 'fix'].includes(one.kind) ? '.hot' : ''}`, { 'aria-label': 'What needs you' },
+    el('div.me', {}, el('button.av', { type: 'button', 'aria-label': 'Change your picture', title: 'Change your picture', on: yourPicture }, S.data.picture ? el('img', { src: `/me?${S.data.picture}`, alt: '' }) : S.data.person[0].toUpperCase()), el('h1', {}, list.length ? `${count(list.length, 'thing')} ${list.length === 1 ? 'needs' : 'need'} you` : older ? 'Nothing new needs you' : 'Nothing needs you'), list.length > 1 ? el('span.pg', {}, el('button', { type: 'button', data: { turn: -1 }, 'aria-label': 'Previous', on: turn(-1) }, '‹'), el('span.num', {}, `${S.need + 1} of ${list.length}`), el('button', { type: 'button', data: { turn: 1 }, 'aria-label': 'Next', on: turn(1) }, '›')) : null),
+    el('div.qq', {}, el('b', {}, one ? short(one.title, 180) : !S.hub?.news ? 'Nothing on the board does. Still asking GitHub.' : S.hub.news.problem ? 'Nothing on the board does.' : older ? `${count(older, 'older thing still waits', 'older things still wait')} for you on GitHub, further down.` : 'Nobody waits for you, here or on GitHub.'), el('p', {}, one?.why ?? '')), el('div.acts', {}, act)));
+  requestAnimationFrame(wires);
+}
+const answer = (one) => hand('Answer it', `About ${one.t.id} on the board: [write your answer here]`, 'Use the chat that asked. Once it goes on, this leaves your list.', one.t.who.app);
+
+function numbers() {
+  const days = S.data.stats?.usage?.days;
+  const news = S.hub?.news?.numbers;
+  const line = (value, text) => el('div', {}, el('b', {}, value), el('span', {}, text));
+  const today = days?.at(-1);
+  return el('div.nums', {}, news?.mine ? line(whole(news.mine / 30 * 7), 'merges a week, yours') : null, !today ? line('…', 'counting your chats') : today.usd >= 1 ? line(usd(today.usd), 'at API prices today') : null, today && today.work >= 0.5 ? line(`${whole(today.work)} h`, 'of agent work today') : null);
+}
+const news = () => { const { happened = [], problem } = S.hub?.news ?? {}; return el('section.sec', {}, el('header', {}, el('h2', {}, 'While you were away')), happened.length ? el('ul.news', {}, happened.map((one) => el('li', {}, el('time', {}, when(one.at)), one.url ? el('a', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.text) : el('span', {}, one.text)))) : el('p.mute', {}, problem ?? (S.hub?.news ? 'Nothing new on GitHub since yesterday.' : 'Asking GitHub…'))); };
+const waiting = () => { const sorted = sortWaiting(S.hub?.news?.waiting, S.data.now); const all = [...sorted.now, ...sorted.older]; const list = all.slice(0, S.allWaiting ? all.length : Math.min(5, sorted.now.length || 5)); return el('section.sec', {}, el('header', {}, el('h2', { 'data-waiting': '', tabindex: '-1' }, 'Waiting for you on GitHub'), el('span.mute', {}, all.length ? `${sorted.now.length} from this week${sorted.older.length ? `, ${sorted.older.length} older` : ''}` : '')), list.length ? el('div.needs', {}, list.map((one) => el('div.need', {}, icon('git'), el('div', {}, el('b', {}, one.text), el('p', {}, one.why)), one.url ? el('a.btn', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.button ?? 'Open') : null)), all.length > list.length ? el('button.link.fit', { type: 'button', on: () => { S.allWaiting = true; draw(); } }, `Show all ${all.length}`) : null) : el('p.mute', {}, S.hub?.news?.problem ?? (S.hub?.news ? 'Nothing there waits for you.' : 'Asking GitHub…'))); };
+function today() {
+  const pick = (view, label) => el('button', { type: 'button', data: { view }, 'aria-pressed': String(S.view === view), on: () => look(view) }, label);
+  const tree = S.view === 'tree';
+  const branch = (one) => el('div.branch', { data: { agent: one.key } }, el('button.agentc.free', { type: 'button', on: () => zoom(one.key) }, el('span.face'), el('b', {}, one.app ?? one.person, one.mine ? '' : el('small', {}, ` ${one.person}`)), el('span.say'), el('span.hs')), el('div.under', {}, el('div.stack2', { data: { under: '' } }), el('button.slot', { type: 'button', hidden: true }), el('button.more', { type: 'button', hidden: true, on: () => look('steps') })));
+  const hidden = S.team.length - shownTeam().length;
+  return [el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
+    el('div.tree', {}, tree ? [svg('svg.wires', { 'aria-hidden': 'true' }), el('div.dots', { 'aria-hidden': 'true' })] : null,
+      el('section.head', { hidden: !tree }, numbers(), el('div', { id: 'you' }), el('div.upnext', {}, el('header', {}, el('h2', {}, 'Up next'), el('button.link', { type: 'button', on: () => go('work') }, ready().length ? `${ready().length} ready on GitHub` : 'All work')), el('div', { 'data-next': '' }), nextUp().length ? null : el('p.mute', {}, 'Nothing is waiting on the board.'))),
+      tree ? [el('div.branches', { css: { '--n': Math.max(1, shownTeam().length) } }, shownTeam().map(branch)), hidden > 0 ? el('button.link.rest', { type: 'button', on: () => go('agents') }, `${count(hidden, 'more agent')}${S.team.slice(4).some((one) => one.tasks.length) ? '' : ', free'}`) : null, el('section.wallc', {}, el('header', {}, el('h2', {}, "Today's wall"), el('span.mute', {}, 'Left dot built it, right dot checked it.')), el('div', { 'data-wall': '' }), el('p.mute.none', { hidden: true }, 'Nothing here yet. A task lands on the wall once another agent has checked it.'))]
+        : el('div.lanes', {}, LANES.map(([key, label]) => el(`section.lane${key === 'ask' ? '.hot' : ''}`, {}, el('header', {}, label, el('span', { data: { n: key } })), el('div', { data: { lane: key } }), el('span.more', { data: { more: key } }))))),
+    S.hub?.news?.problem && !S.hub.news.waiting?.length && !S.hub.news.happened?.length ? el('p.mute', {}, S.hub.news.problem) : el('div.cols', {}, waiting(), el('aside', {}, news()))];
+}
+function look(view) { if (view === S.view) return; glide(() => { S.view = view; store.set('view', view); draw(); }); $(`[data-view="${view}"]`)?.focus(); }
+
+// --- What moves. Nothing does unless it happened on the board. ---
+
+const paths = {};
+function wires() {
+  const at = $('.wires');
+  const me = $('.youc');
+  if (!at || !me) return;
+  const box = $('.tree').getBoundingClientRect();
+  const of = (one) => { const r = one.getBoundingClientRect(); return { l: r.left - box.left, x: r.left - box.left + r.width / 2, t: r.top - box.top, b: r.bottom - box.top }; };
+  const Y = of(me);
+  const W = of($('.wallc'));
+  const thin = innerWidth <= 760;
+  const lines = [];
+  for (const branch of document.querySelectorAll('[data-agent]')) {
+    const A = of($('.agentc', branch));
+    const key = branch.dataset.agent;
+    const m = A.t - 20;
+    const s = Math.sign(A.x - Y.x);
+    paths[key] = thin ? `M10 ${Y.b}V${A.t + 34}H${A.l}` : Math.abs(A.x - Y.x) < 10 ? `M${Y.x} ${Y.b}V${A.t}` : `M${Y.x} ${Y.b}V${m - 10}Q${Y.x} ${m} ${Y.x + 10 * s} ${m}H${A.x - 10 * s}Q${A.x} ${m} ${A.x} ${m + 10}V${A.t}`;
+    paths[`${key} wall`] = thin ? '' : `M${A.x} ${A.b}V${W.t}`;
+    lines.push([key, paths[key]], [`${key} wall`, paths[`${key} wall`]]);
+  }
+  at.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+  const key = JSON.stringify(lines);
+  if (at.dataset.key !== key) { at.dataset.key = key; at.replaceChildren(...lines.filter(([, d]) => d).map(([name, d]) => svg('path', { d, data: { w: name } }))); }
+}
+function dot(name, { back = false, hue } = {}) {
+  const box = $('.dots');
+  if (calm.matches || document.hidden || !box || !paths[name]) return;
+  const one = el('i', { css: { 'offset-path': `path("${paths[name]}")`, background: hue } });
+  box.append(one);
+  const ends = back ? ['100%', '0%'] : ['0%', '100%'];
+  one.animate([{ offsetDistance: ends[0], opacity: 0 }, { opacity: 1, offset: .12 }, { opacity: 1, offset: .88 }, { offsetDistance: ends[1], opacity: 0 }], { duration: 1_000, easing: 'cubic-bezier(.45,0,.55,1)' }).finished.finally(() => one.remove());
+  const wire = $(`[data-w="${CSS.escape(name)}"]`);
+  wire?.classList.add('lit');
+  setTimeout(() => wire?.classList.remove('lit'), 1_000);
+}
+/** Changes the page, and lets what moved glide from where it was. */
+function glide(change) {
+  const was = new Map([...jobs].filter(([, one]) => one.isConnected).map(([id, one]) => [id, one.getBoundingClientRect()]));
+  change();
+  if (calm.matches || document.hidden) return;
+  for (const [id, one] of jobs) {
+    const a = was.get(id);
+    if (!a || !one.isConnected) continue;
+    const b = one.getBoundingClientRect();
+    const [x, y] = [a.left - b.left, a.top - b.top];
+    if (Math.abs(x) + Math.abs(y) < 2) continue;
+    const far = Math.hypot(x, y) > 120;
+    one.style.zIndex = far ? 6 : 1;
+    one.animate([{ transform: `translate(${x}px,${y}px)` }, ...(far ? [{ transform: `translate(${x / 2}px,${y / 2 - 16}px) rotate(${x > 0 ? -2.5 : 2.5}deg)`, offset: .5 }] : []), { transform: 'none' }], { duration: far ? 760 : 320, easing: far ? 'cubic-bezier(.6,0,.2,1)' : 'cubic-bezier(.23,1,.32,1)' }).finished.then(() => { one.style.zIndex = ''; }, () => {});
+  }
+}
+function show(moves) {
+  if (S.page !== 'today') return;
+  for (const move of moves.slice(0, 6)) {
+    if (move.wall) dot(`${move.who} wall`, { hue: 'var(--ok)' });
+    else if (move.back) dot(move.who, { hue: 'var(--back)' });
+    else if (move.up) dot(move.who, { back: true, hue: 'var(--build)' });
+    else if (move.who) dot(move.who, { back: move.note, hue: color(move.who.split('/').at(-1)) });
+  }
+}
+
+// --- One agent, one task ---
+
+function zoom(key) {
+  const one = S.team.find((a) => a.key === key);
+  if (!one) return;
+  const about = (Array.isArray(S.data.agents) ? S.data.agents : []).find((a) => a.app === one.app);
+  dialog(el('div.hd', {}, mini(one.app, one.mood, 72), el('div', {}, el('h2', {}, one.app ?? one.person), el('p.mute', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`))),
+    one.chats || one.helpers ? el('p.gap', {}, `${[one.chats && count(one.chats, 'chat'), one.helpers && count(one.helpers, 'helper')].filter(Boolean).join(' and ')} at work in this project right now.`) : null,
+    one.tasks.length ? el('ul.facts', {}, one.tasks.slice(0, 8).map((t) => el('li', {}, el('button.link', { type: 'button', on: () => proof(t.id) }, `${t.n ?? ''} ${short(t.title, 70)}`), el('b', {}, t.quiet ? `quiet ${long(t.quiet)}` : words[t.is])))) : null, one.tasks.length > 8 ? el('p.mute', {}, `And ${one.tasks.length - 8} more, on the board's simple page.`) : null,
+    about?.best ? el('p.gap', {}, el('b', {}, 'Best at '), el('span.mute', {}, about.best)) : null, about?.watch ? el('p.gap', {}, el('b', {}, 'Watch for '), el('span.mute', {}, about.watch)) : null);
+}
+function proof(id) {
+  const t = S.tasks.find((one) => one.id === id);
+  if (!t) return;
+  const { result, check, sentBack } = t.all;
+  // the story of how it got here: what was finished and sent back before the newest of each
+  const earlier = S.data.events.filter((one) => one.what === t.id && ['finished', 'sent back'].includes(one.did) && one.at !== result?.at && one.at !== sentBack?.at).sort((a, b) => a.at - b.at);
+  const ran = (list) => (list ?? []).map((run) => el('code', {}, `${run.command}  →  ${run.code === 0 ? 'passed' : `failed (${run.code ?? 'stopped'})`}`));
+  const step = (who, mood, head, kind, text, runs) => el('li', {}, mini(who?.app, mood, 26), el('div', {}, el(`b${kind}`, {}, head), text ? el('p', {}, text) : null, ran(runs)));
+  dialog(el('h2', {}, `${t.n ? `${t.n}. ` : ''}${t.title}`), el('p.mute', {}, t.id), el('ol.proof', {},
+    t.is === 'ask' ? step(t.who, 'ask', `${whoIs(t.who)} asks`, '', t.says) : null,
+    ['build', 'fix'].includes(t.is) ? step(t.who, 'build', `${whoIs(t.who)} ${t.is === 'fix' ? 'is fixing it' : 'is building it'}${t.quiet ? `, but no word for ${long(t.quiet)}` : ''}`, '', t.is === 'build' ? t.says : '') : null,
+    earlier.map((one) => step(one.who, 'free', `${whoIs(one.who)} ${one.did === 'finished' ? 'built it' : 'sent it back'}`, one.did === 'finished' ? '' : '.bad', one.text, one.ran)),
+    result ? step(result.who, 'free', `${whoIs(result.who)} ${earlier.length ? 'fixed it' : 'built it'}`, '', result.text || result.proof, result.ran) : null,
+    sentBack ? step(sentBack.who, 'free', `${whoIs(sentBack.who)} sent it back`, '.bad', sentBack.why, sentBack.ran) : null,
+    t.is === 'check' ? step(t.checker, 'check', `${whoIs(t.checker)} is checking it`, '') : null,
+    check ? step(check.who, 'free', `${whoIs(check.who)} checked it`, '.good', check.checked, check.ran) : null), t.all.tries && t.is === 'done' && !earlier.length ? el('p.mute', {}, t.all.tries === 1 ? 'It took a second try.' : `It took ${t.all.tries + 1} tries.`) : null, t.is === 'next' && !t.waits ? el('button.btn.main', { type: 'button', on: () => startTask(t) }, 'Give it to an agent') : null);
+}
+
+// --- Work ---
+
+const GROUPS = [['ready', 'Ready', 'says what done looks like'], ['almost', 'Almost there', 'something is missing'], ['built', 'Maybe done already', 'look before you start'], ['teammate', 'With someone', 'leave these'], ['answer', 'Waits for an answer', 'a person decides'], ['big', 'Too big', 'split these first']];
+const ABOUT = { ready: 'Tick some, then start them. You see the list again before anything happens.', almost: 'Nobody could tell when these are finished. Add that, and they move to Ready.', built: 'A merged pull request says it fixes these. Check, then close them.', teammate: 'Someone has these. Starting them again would be double work.', answer: 'These stop at a question only a person can answer.', big: 'Too much for one agent. Let one split them into parts you can say yes to.' };
+function work() {
+  const { groups, problem } = S.hub?.issues ?? {};
+  const board = S.tasks.filter((t) => t.is === 'next');
+  const onBoard = board.length ? el('section.sec', {}, el('header', {}, el('h2', {}, 'On the board'), el('span.mute', {}, board.length)), el('div.rows', {}, board.map((t) => el('div.rowi.no', {}, el('span.block', {}, t.n ?? 'task'), el('span.t', {}, t.title, t.waits ? el('small', {}, `Comes after ${t.waits.join(', ')}`) : null), t.waits ? null : el('button.btn', { type: 'button', on: () => startTask(t) }, 'Give it away'))))) : null;
+  if (!groups) return [el('header', {}, el('h1', {}, 'Work'), el('p.sub', {}, problem ?? 'Reading your GitHub issues…')), onBoard];
+  const total = Object.values(groups).reduce((n, list) => n + list.length, 0);
+  const list = groups[S.group] ?? [];
+  const ours = list.filter((one) => !one.outside && !one.hidden); // a stranger's words are for a person to read first
+  const tray = el('div.tray', { hidden: !S.picked.size }, el('span', {}, el('b.num', {}, S.picked.size), ' chosen'), el('button.btn.main', { type: 'button', on: () => startIssues([...S.picked]) }, 'Start'));
+  const pick = (n) => (event) => { if (event.currentTarget.checked) S.picked.add(n); else S.picked.delete(n); tray.hidden = !S.picked.size; $('b', tray).textContent = S.picked.size; };
+  const row = (one) => { const inner = [el('span.block', {}, one.number), el('span.t', {}, one.title, el('small', {}, [one.hidden && 'Has words that GitHub hides. Read it first. ', S.group === 'ready' ? `Opened ${one.age < 1 ? 'today' : one.age < 21 ? `${count(one.age, 'day')} ago` : one.age < 90 ? `${Math.round(one.age / 7)} weeks ago` : `${Math.round(one.age / 30)} months ago`} by ${one.by ?? 'someone'}` : one.why])), el('a.s', { href: one.url, target: '_blank', rel: 'noreferrer' }, 'Open')]; if (S.group !== 'ready') return el('div.rowi.no', {}, inner); const box = el('input', { type: 'checkbox', checked: S.picked.has(one.number) }); box.checked = S.picked.has(one.number); box.addEventListener('change', pick(one.number)); return el('label.rowi', {}, box, inner); };
+  return [el('header', {}, el('h1', {}, `${whole(total)} open ${total === 1 ? 'issue' : 'issues'}, sorted for you`), el('p.sub', {}, ABOUT[S.group])), onBoard,
+    el('div.split', {}, el('div.groups', {}, GROUPS.map(([key, label, about]) => el('button.group', { type: 'button', data: { group: key }, 'aria-pressed': String(S.group === key), on: () => { S.group = key; S.more = false; draw(); $(`[data-group="${key}"]`)?.focus(); } }, el('b', {}, groups[key]?.length ?? 0), el('span', {}, label, el('small', {}, about))))),
+      el('div.sec', {}, list.length ? el('div.rows', {}, (S.more ? list : list.slice(0, 15)).map(row)) : el('p.mute', {}, 'None.'), list.length > 15 && !S.more ? el('button.link', { type: 'button', on: () => { S.more = true; draw(); } }, `Show all ${list.length}`) : null,
+        S.group === 'big' && ours.length ? el('button.btn.main.fit', { type: 'button', on: () => hand('Split the first ones', `Read GitHub issues ${ours.slice(0, 5).map((one) => one.number).join(', ')}. Split each into parts that one agent can finish, as a plan for the board: node .agent-board/board.mjs plan\nShow me the list first. Add nothing before my yes.`, 'You see the parts before anything is added.') }, 'Split the first ones') : null)), tray];
+}
+
+// --- Agents ---
+
+function agents() {
+  const list = Array.isArray(S.data.agents) ? S.data.agents : null;
+  const mine = placed(S.team.filter((one) => one.mine), 20);
+  const others = S.team.filter((one) => !one.mine);
+  const about = (app) => list?.find((one) => one.app === app);
+  const more = (list ?? []).filter((one) => one.state !== 'here');
+  const record = (app) => S.data.apps?.find?.((one) => same(one.app, app));
+  const row = (one) => { const a = one.mine ? about(one.app) : null; const r = one.mine ? record(one.app) : null; const unchecked = one.tasks.filter((t) => t.is === 'wait').length; return el('article.agent', {}, mini(one.app, one.mood, 42), el('div', {}, el('b.big', {}, one.app ?? one.person), el('p', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`), a?.version ? el('p.small', {}, `Version ${a.version}`) : null, one.helpers ? el('div.helpers', {}, Array.from({ length: Math.min(6, one.helpers) }, () => mini(one.app, 'build', 20)), count(one.helpers, 'helper')) : null), el('div', {}, a?.best ? el('p', {}, el('b', {}, 'Best at '), a.best) : one.mine ? el('p', {}, 'Not measured yet.') : el('p', {}, one.tasks[0] ? short(one.tasks[0].title, 80) : ''), a?.watch ? el('p', {}, el('b', {}, 'Watch for '), a.watch) : null), el('div', {}, r?.checked ? el('p', {}, el('b', {}, `${r.first} of ${r.checked}`), ' right first time in this project') : one.mine ? el('p', {}, 'No checked work in this project yet.') : null, unchecked ? el('p', {}, `${unchecked} finished, not checked yet`) : null)); };
+  return [el('header', {}, el('h1', {}, headline(mine)), el('p.sub', {}, 'What each is good at comes from our own tests, in small numbers. Your own work here counts more, and shows on the right.')), el('div.agents', {}, mine.map(row)),
+    others.length ? el('section.sec', {}, el('h2', {}, "Your teammates' agents"), el('div.agents', {}, others.map(row))) : null,
+    more.length ? el('section.sec', {}, el('h2', {}, 'Connect another'), el('div', {}, more.map((one) => el('div.connect', {}, logo(one.app, 22), el('div', {}, el('b', {}, one.app), el('p.mute', {}, one.get)))))) : !list ? el('p.mute', {}, 'Looking for other agents on this computer…') : null];
+}
+
+// --- Wall ---
+
+function wall() {
+  const days = wallOf(S.tasks);
+  const all = days.reduce((n, day) => n + day.list.length, 0);
+  if (!all) return [el('header', {}, el('h1', {}, 'Nothing here yet'), el('p.sub', {}, 'Each finished task becomes a brick, once a different agent has checked it. Nothing lands here on an agent\'s word alone.'))];
+  const checked = days.reduce((n, day) => n + day.list.filter((t) => t.all.check).length, 0);
+  return [el('header', {}, el('h1', {}, `${count(all, 'brick')}, ${checked === all ? 'all checked' : `${checked} checked`}`), el('p.sub', {}, 'Every brick is finished work. Press one to see who built it, who checked it, and what they ran.')),
+    days.map((day) => el('section.sec', {}, el('header', {}, el('h2', {}, new Date(day.at).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })), el('span.mute', {}, count(day.list.length, 'task'))), el('div.bricks.big', { css: { '--w': 4 } }, day.list.map((t) => el('button.brick', { type: 'button', on: () => proof(t.id) }, el('span.t', {}, t.title), el('span.m', {}, el('span', {}, t.n ?? ''), el('span.marks', {}, mini(t.by?.app, 'free', 22), t.all.check ? mini(t.checker?.app, 'free', 22) : null)))))))];
+}
+
+// --- Stats ---
+
+function stats() {
+  const { usage, counting, problem, pushes = {} } = S.data.stats ?? {};
+  if (!usage) return [el('header', {}, el('h1', {}, counting?.of ? `Counting your chats, ${Math.round(counting.done / counting.of * 100)}%` : 'Counting your chats'), el('p.sub', {}, problem ?? 'The first time it reads a whole month, which can take a minute. After that only what is new. Nothing of it leaves this computer.'))];
+  const days = usage.days;
+  const sum = (get) => days.reduce((n, day) => n + get(day), 0);
+  const all = (day) => day.tokens.reduce((a, b) => a + b, 0);
+  const cost = sum((d) => d.usd);
+  const hours = sum((d) => d.work);
+  const on = sum((d) => d.on);
+  if (!hours && !cost) return [el('header', {}, el('h1', {}, 'Nothing counted yet'), el('p.sub', {}, 'Numbers show up here once Claude Code or Codex has worked on this computer.'))];
+  const merged = S.hub?.news?.numbers;
+  const merges = Object.fromEntries((merged?.merged ?? []).map(({ day, count: n }) => [day, n]));
+  const HOW = { usd: ['API price', (d) => d.usd, usd], tokens: ['Tokens', all, big], work: ['Agent hours', (d) => d.work, (n) => `${n.toFixed(n < 10 ? 1 : 0)} h`], push: ['Pushes here', (d) => pushes[d.d] ?? 0, (n) => `${n}`], merge: ['Merges here', (d) => merges[d.d] ?? 0, (n) => `${n}`] };
+  const [, get, say] = HOW[S.how];
+  const top = Math.max(...days.map(get));
+  const best = days.reduce((a, b) => (b.work > a.work ? b : a));
+  const peak = days.reduce((a, b) => (b.peak > a.peak ? b : a));
+  const apps = [...new Set(days.flatMap((d) => Object.keys(d.apps)))].sort();
+  const fig = (value, label, about) => el('div.fig', {}, el('b', {}, value), el('span', {}, label), el('small', {}, about));
+  const tell = el('p.read', { 'aria-live': 'polite' }, 'Busiest day: ', el('b', {}, date(dayAt(best.d))), `, ${whole(best.work)} agent hours and up to ${best.peak} at the same time.`);
+  const bar = (d) => { const value = get(d); const parts = S.how === 'usd' ? apps.map((app) => [color(app), d.apps[app] ?? 0]) : [['#a39c92', value]]; const words2 = `${date(dayAt(d.d))}: ${say(value)}`; const more = () => tell.replaceChildren(el('b', {}, date(dayAt(d.d))), `: ${usd(d.usd)}, ${big(all(d))} tokens, ${d.work.toFixed(1)} agent hours, ${count(d.you, 'message')} from you.`); const one = el('button.bar', { type: 'button', 'aria-label': words2, on: more }, parts.filter(([, n]) => n > 0).map(([hue, n]) => el('i', { css: { '--c': hue, height: `${top ? n / top * 100 : 0}%` } }))); one.addEventListener('pointerenter', more); one.addEventListener('focus', more); return one; };
+  const tokens = sum(all);
+  const again = sum((d) => d.tokens[1]);
+  const wrote = sum((d) => d.tokens[4]);
+  const top5 = usage.projects.slice(0, 5);
+  const rest = usage.projects.slice(5).reduce((n, p) => n + p.usd, 0);
+  const worth = el('output', {});
+  const paid = () => { const n = Number(String(S.pay).replace(/[^\d.]/g, '')); worth.textContent = n ? `${usd(cost)} of API use for ${usd(n)} paid, ${(cost / n).toFixed(cost / n < 10 ? 1 : 0)} times as much.` : ''; };
+  const input = el('input', { id: 'pay', inputmode: 'decimal', placeholder: '$ a month', value: S.pay });
+  input.addEventListener('input', () => { S.pay = input.value; store.set('pay', S.pay); paid(); });
+  paid();
+  const first = days.find((d) => d.work || d.usd) ?? days[0];
+  return [el('header.hero', {}, el('p', {}, `Your agents worked ${whole(hours)} hours in 30 days. For ${whole(sum((d) => d.away))} hours they worked without you.`), el('p.sub', {}, `${date(dayAt(first.d))} to ${date(dayAt(days.at(-1).d))}, ${apps.join(' and ')}, in all your projects on this computer.`)),
+    el('section.lines', {}, fig(usd(cost), 'at API prices', "What the same use would cost without your plans. It isn't your bill."), fig(`${whole(hours - on)} h`, 'more work than the clock had', `${whole(hours)} agent hours fit into ${whole(on)}, because they work side by side.`), merged?.mine !== undefined ? fig(whole(merged.mine / 30 * 7), 'merges a week here, yours', "A typical engineer at a small tech company merges 3.8. More isn't always better.") : fig(whole(sum((d) => d.helpers)), 'hours by helpers', 'The small agents that yours start themselves.'), fig(whole(Object.values(pushes).reduce((a, b) => a + b, 0)), 'pushes here', 'From this computer, in this project, in 30 days.')),
+    el('section.sec', {}, el('header', {}, el('h2', {}, 'Day by day'), el('div.seg', { role: 'group', 'aria-label': 'What to show' }, Object.entries(HOW).map(([key, [label]]) => el('button', { type: 'button', data: { how: key }, 'aria-pressed': String(S.how === key), on: () => { S.how = key; draw(); $(`[data-how="${key}"]`)?.focus(); } }, label)))), tell,
+      el('div.chart', {}, el('span.peak', {}, say(top)), el('div.plot', {}, days.map(bar)), el('div.ticks', {}, [0, 14, 29].map((i) => el('span', {}, date(dayAt(days[i].d)))))),
+      S.how === 'usd' ? el('div.key', {}, apps.map((app) => el('span', {}, el('i', { css: { '--c': color(app) } }), `${app} ${usd(sum((d) => d.apps[app] ?? 0))}`))) : null,
+      el('details', {}, el('summary', {}, 'Show it as a table'), el('table', {}, el('thead', {}, el('tr', {}, ['Day', 'API price', 'Tokens', 'Agent hours', 'Pushes here'].map((label) => el('th', { scope: 'col' }, label)))), el('tbody', {}, [...days].reverse().map((d) => el('tr', {}, el('td', {}, date(dayAt(d.d))), el('td', {}, usd(d.usd)), el('td', {}, big(all(d))), el('td', {}, d.work.toFixed(1)), el('td', {}, pushes[d.d] ?? 0))))))),
+    el('section.sec', {}, el('h2', {}, 'Are your plans worth it?'), el('div.pay', {}, el('label', { for: 'pay' }, `All ${apps.join(' and ')} plans together`), input, worth), el('p.mute', {}, 'Stays on this computer.')),
+    el('div.two', {}, el('section.sec', {}, el('h2', {}, 'Where it went'), el('div', {}, [...top5, ...(rest ? [{ name: 'Everything else', usd: rest }] : [])].map((p) => el('div.hb', {}, el('span', {}, p.name), el('i', { css: { width: `${p.usd / Math.max(...top5.map((one) => one.usd), rest) * 100}%` } }), el('b', {}, usd(p.usd)))))),
+      el('section.sec', {}, el('h2', {}, `${big(tokens)} tokens`), el('div.stackbar', { 'aria-hidden': 'true' }, [['#6b655d', again], ['var(--check)', tokens - again - wrote], ['var(--ok)', wrote]].map(([hue, n]) => el('i', { css: { '--c': hue, flex: n } }))), el('ul.facts', {}, el('li', {}, el('span', {}, 'Read again from memory, the cheap kind'), el('b', {}, `${(again / tokens * 100).toFixed(0)}%`)), el('li', {}, el('span', {}, 'Read for the first time'), el('b', {}, `${((tokens - again - wrote) / tokens * 100).toFixed(1)}%`)), el('li', {}, el('span', {}, 'Written by your agents'), el('b', {}, big(wrote)))))),
+    el('section.sec', {}, el('h2', {}, 'Your records'), el('ul.facts', {}, el('li', {}, el('span', {}, 'Most agents at the same time, helpers included'), el('b', {}, `${peak.peak}, on ${date(dayAt(peak.d))}`)), usage.longest ? el('li', {}, el('span', {}, 'Longest they kept going without you'), el('b', {}, `${long(usage.longest.to - usage.longest.from)}, on ${date(usage.longest.from)}`)) : null, el('li', {}, el('span', {}, 'Biggest day of agent work'), el('b', {}, `${whole(best.work)} hours, on ${date(dayAt(best.d))}`)))),
+    el('details', {}, el('summary', {}, 'How each number is counted'), el('div.in', {}, el('p', {}, "Agent hours: the time between an agent's steps, in every chat and helper. A gap longer than five minutes doesn't count."), el('p', {}, 'Without you: an agent was working, and you wrote nothing in the ten minutes before or after.'), el('p', {}, `API price: each answer counted once, at the public price of its model on ${date(dayAt(usage.priced))} ${usage.priced.slice(0, 4)}. New reading, memory and writing each have their own price.`), usage.unpriced ? el('p', {}, `${big(usage.unpriced)} tokens are left out of the price, as their model has none that is known here.`) : null, el('p', {}, 'The 3.8 merges a week to compare with: the middle engineer at small tech companies, in numbers that DX publishes (getdx.com/research/benchmarks).'), el('p', {}, 'Only Claude Code and Codex are counted: the others keep no such numbers here.'), el('p', {}, 'There is no "time saved compared to you". In a 2025 study, developers felt 20% faster with AI while the clock said 19% slower, so a guess would flatter you.')))];
+}
+
+// --- Start ---
+
+function start() {
+  const door = (name, title, about, title2, text, after, give = hand) => el('button.door', { type: 'button', on: () => give(title2, text, after) }, icon(name, 30), el('b', {}, title), el('span', {}, about));
+  const say = el('input', { type: 'text', 'aria-label': 'What should they build?', placeholder: 'Say what you want, in your own words' });
+  const send = () => { if (say.value.trim()) handCrew('Start it', `${say.value.trim()}\n\nTurn this into tasks for the board: node .agent-board/board.mjs plan\nSay back what I want first, then show me the list.`, 'It says back what it understood, shows the list, and waits for your yes.'); else say.focus(); };
+  say.addEventListener('keydown', (event) => { if (event.key === 'Enter') send(); });
+  return [el('header', {}, el('h1', {}, 'What should they do?'), el('p.sub', {}, 'You get the words to paste in one of your agents. It shows you a list and waits for your yes. Then watch it here.')),
+    el('div.say', {}, say, el('button.btn.main', { type: 'button', on: send }, 'Get the words')),
+    el('section.sec', {}, el('h2', {}, 'Who builds it'), crewSwitch()),
+    el('div.doors', {}, door('doc', 'From a document', 'A brief, notes or a design. It becomes a list of tasks.', 'From a document', 'Read docs/brief.md and turn it into tasks for the board: node .agent-board/board.mjs plan\nSay back what I want first, then show me the list.', 'Change docs/brief.md to where your document is.', handCrew),
+      el('button.door', { type: 'button', on: () => go('work') }, icon('git', 30), el('b', {}, 'From GitHub issues'), el('span', {}, ready().length ? `${ready().length} look ready. Tick the ones you want.` : 'Sorted by what can be done with them now.')),
+      door('health', 'Check its health', 'What fails, what is out of date, what nobody tests.', "Check this project's health", "Check this project's health: run its tests, and look for what fails, what has no test, what the docs say that is no longer true, and packages with known problems.\nShow me at most ten findings, each with how you saw it. Add nothing to the board before I pick.", 'You pick what is worth doing.'))];
+}
+
+const VIEWS = { today, work, agents, wall, stats, start };
+
+// --- Keeping up ---
+
+async function ask(url) { const got = await fetch(url); if (!got.ok) throw new Error(String(got.status)); return got.json(); }
+let drawn = '';
+/** Only what changed is drawn again, and never under someone who is reading a dialog or typing. */
+function update(moves) {
+  const team = shownTeam().map((one) => one.key).join();
+  const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length) }[S.page];
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox';
+  frame();
+  if (`${S.page}${shape}` !== drawn && !typing) { const at = document.activeElement?.textContent; glide(() => draw()); drawn = `${S.page}${shape}`; if (at) [...$('#main').querySelectorAll('button')].find((one) => one.textContent === at)?.focus({ preventScroll: true }); } else if (S.page === 'today') { glide(fill); wires(); }
+  if (moves.length) requestAnimationFrame(() => show(moves));
+}
+async function turn() {
+  if (!document.hidden) {
+    try { update(know(await ask('/home.json'))); } catch { const at = $('[data-working]'); if (at) at.textContent = 'This page has stopped. Start it again in your terminal.'; }
+  }
+  setTimeout(turn, 4_000);
+}
+async function hub() {
+  let soon = 30_000;
+  if (!document.hidden || !S.hub) {
+    try { const got = await ask('/github.json'); if (got.reading) soon = 1_500; S.hub = { ...got, at: `${got.news?.at ?? ''}${got.issues?.at ?? ''}` }; } catch { soon = 15_000; }
+    if (S.data) update(know(S.data));
+  }
+  setTimeout(hub, soon);
+}
+addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; if (S.data) { draw({ top: true }); } });
+addEventListener('resize', wires);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.data) ask('/home.json').then((data) => update(know(data)), () => {}); });
+$('#box').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
+S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
+try { know(await ask('/first.json')); update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
+turn();
+hub();

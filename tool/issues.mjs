@@ -1,0 +1,151 @@
+// GitHub's records suggest what to read next; a closing reference is not proof of a fix.
+import { spawnSync } from 'node:child_process';
+import { place, TEAM } from './github.mjs';
+import { clean } from './rules.mjs';
+
+const DAY = 86_400_000;
+const hiddenTag = /<(?:picture|source|script|style|template|head)\b/i;
+const invisible = /\p{Default_Ignorable_Code_Point}/u;
+const normalized = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+const names = (issue) => (issue.labels ?? []).map((label) => normalized(typeof label === 'string' ? label : label.name));
+const time = (value) => value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Date.parse(value);
+const visible = (body) => body.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(picture|script|style|template|head)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '').replace(/<[^>]*>/g, '');
+
+function manyIssues(body, number) {
+  let count = 0;
+  for (const [line] of body.matchAll(/^\s*(?:[-+*]|\d+[.)])\s+\[ \].*$/gm)) {
+    if ([...line.matchAll(/(?:#|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/)(\d+)\b/g)].some((match) => +match[1] !== number)) count += 1;
+    if (count >= 5) return true;
+  }
+  return false;
+}
+
+/** Index references once, rather than comparing every issue with every pull request. */
+function references(pulls, merged, urls) {
+  const found = new Map();
+  for (const pull of pulls) {
+    // Naming an issue is enough from someone on the team. A stranger has to say they fix it, or one list could take them all.
+    const closing = merged || (pull.author_association !== undefined && !TEAM.includes(pull.author_association));
+    const put = (number) => { if (!found.has(+number)) found.set(+number, pull.number); };
+    const title = String(pull.title ?? '');
+    // Resolve full URLs and owner/repo#number only against the issues in this repository.
+    const local = (text) => String(text ?? '')
+      .replace(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+/gi, (url) => urls.has(url.toLowerCase()) ? `#${urls.get(url.toLowerCase())}` : url)
+      .replace(/(^|[^\w./:#-])([\w.-]+\/[\w.-]+)#(\d+)\b/g, (match, before, repo, number) => {
+        const url = `https://github.com/${repo}/issues/${number}`.toLowerCase();
+        return urls.has(url) ? `${before}#${urls.get(url)}` : match;
+      });
+    const text = `${local(title)}\n${local(pull.body)}`;
+    const pattern = closing
+      ? /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi
+      : /(?:^|[^\w/#])#(\d+)\b/g;
+    for (const match of text.matchAll(pattern)) put(match[1]);
+    if (closing) for (const match of title.matchAll(/\(#(\d+)\)/g)) put(match[1]);
+    const branch = String(pull.head?.ref ?? pull.headRefName ?? '');
+    const branchPattern = closing
+      ? /(?:^|[/_-])(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)[/_-]+#?(\d+)(?=$|[/_-])/gi
+      : /(?:^|[/_-])(?:issues?|close[sd]?|fix(?:es|ed)?|resolve[sd]?)[/_-]+#?(\d+)(?=$|[/_-])/gi;
+    for (const match of branch.matchAll(branchPattern)) put(match[1]);
+  }
+  return found;
+}
+
+/** Returns the six groups alone. age is whole days since creation (null for an unknown date); by is the author. */
+export function sortIssues({ issues = [], open = [], merged = [], me, now = Date.now() } = {}) {
+  const groups = { ready: [], almost: [], built: [], teammate: [], answer: [], big: [] };
+  const urls = new Map(issues.filter((issue) => issue.html_url).map((issue) => [issue.html_url.toLowerCase(), issue.number]));
+  const built = references(merged, true, urls);
+  const taken = references(open, false, urls);
+  const order = new Map();
+  for (const issue of issues) {
+    if (issue.pull_request) continue; // REST's issues endpoint includes pull requests.
+    const body = String(issue.body ?? '');
+    const words = visible(body);
+    const labels = names(issue);
+    const outside = !TEAM.includes(issue.author_association);
+    const assigned = (issue.assignees ?? []).find(({ login }) => login && login.toLowerCase() !== String(me ?? '').toLowerCase());
+    const done = /^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:acceptance\b|done when\b|expected\b|how to verify\b|steps\b)/im.test(words)
+      || /^\s*(?:[-+*]|\d+[.)])\s+\[[ xX]\]/m.test(words);
+    let group;
+    let why;
+    if (built.has(issue.number)) {
+      group = 'built';
+      why = `Pull request ${built.get(issue.number)} says it fixes this. Look before you start.`;
+    } else if (assigned || taken.has(issue.number)) {
+      group = 'teammate';
+      why = assigned ? `Assigned to ${clean(assigned.login, 40)}.` : `Pull request ${taken.get(issue.number)} names this issue.`;
+    } else if (!words.trim() || labels.some((label) => /decision|question|needsinfo|blocked|discussion|wontfix/.test(label))) {
+      group = 'answer';
+      why = !words.trim() ? 'It has no description; ask what needs to happen.' : 'Its labels say it needs an answer before work starts.';
+    } else if (labels.some((label) => /epic|sizex+l/.test(label)) || manyIssues(words, issue.number)) {
+      group = 'big';
+      why = outside ? 'Several pieces of work, and someone outside the team wrote it. Read it first.' : 'Its label or list of other issues describes several pieces of work.';
+    } else if (outside || !done) {
+      group = 'almost';
+      why = outside ? 'Someone outside the team wrote it. Read it first.' : 'It needs a description of how to tell when it is done.';
+    } else {
+      group = 'ready';
+      why = 'It says what done looks like.';
+    }
+    const created = time(issue.created_at);
+    groups[group].push({ number: issue.number, title: clean(issue.title, 200), url: issue.html_url ?? null, why,
+      age: Number.isFinite(created) ? Math.max(0, Math.floor((time(now) - created) / DAY)) : null,
+      by: clean(issue.user?.login, 60), outside, hidden: body.includes('<!--') || hiddenTag.test(body) || invisible.test(body) });
+    // Labelled priority, then bugs, then creation time. No ranking value leaves this function.
+    order.set(issue.number, { priority: labels.some((label) => /^(?:p[01]|priorityp[01]|high|priorityhigh|highpriority|urgent|priorityurgent)$/.test(label)), bug: labels.some((label) => label.includes('bug')), created: Number.isFinite(created) ? created : Infinity });
+  }
+  groups.ready.sort((a, b) => {
+    const x = order.get(a.number), y = order.get(b.number);
+    return Number(y.priority) - Number(x.priority) || Number(y.bug) - Number(x.bug) || x.created - y.created || a.number - b.number;
+  });
+  return groups;
+}
+
+/** Read through gh's existing sign-in. at is the ISO time of this attempt; failed reads never look like an empty backlog. */
+export function readIssues(log, run = spawnSync) {
+  const at = new Date().toISOString();
+  const until = Date.now() + 15_000;
+  try {
+    const repo = place(log);
+    if (!repo) return { at, groups: null, problem: 'Set a GitHub remote for this repository to read its issues.' };
+    const ask = (address, pages = false) => {
+      const timeout = until - Date.now();
+      if (timeout <= 0) throw new Error('GitHub took too long; try reading the issues again.');
+      const result = run('gh', ['api', ...(pages ? ['--paginate', '--slurp'] : []), '--hostname', 'github.com', address], {
+        encoding: 'utf8', timeout, maxBuffer: 1 << 26, windowsHide: true,
+        env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' },
+      });
+      if (result.error?.code === 'ENOENT') throw new Error('Install the GitHub CLI (gh), then sign in with gh auth login.');
+      if (result.error) throw new Error('GitHub could not be reached; check your connection and try again.');
+      if (result.status !== 0) throw new Error('GitHub refused the request; run gh auth login and check access to this repository.');
+      try {
+        const data = JSON.parse(result.stdout);
+        if (pages && (!Array.isArray(data) || !data.every(Array.isArray))) throw new Error();
+        return pages ? data.flat() : data;
+      } catch {
+        throw new Error('GitHub returned an unreadable answer; update gh and try again.');
+      }
+    };
+    const me = ask('user');
+    if (typeof me?.login !== 'string' || !me.login) throw new Error('Sign in with gh auth login to identify your assigned issues.');
+    const base = `repos/${repo.path}`;
+    const issues = ask(`${base}/issues?state=open&per_page=100`, true);
+    const open = ask(`${base}/pulls?state=open&per_page=100`, true);
+    // Closed pulls are ordered by update time, not merge time. Read until older updates cannot hide a newer merge.
+    let merged = [];
+    for (let page = 1; ; page += 1) {
+      const rows = ask(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+      if (!Array.isArray(rows)) throw new Error('GitHub returned an unreadable answer; update gh and try again.');
+      merged.push(...rows.filter((pull) => pull.merged_at));
+      merged.sort((a, b) => time(b.merged_at) - time(a.merged_at));
+      merged = merged.slice(0, 200);
+      if (rows.length < 100 || (merged.length === 200 && time(rows.at(-1).updated_at) <= time(merged.at(-1).merged_at))) break;
+    }
+    return { at, groups: sortIssues({ issues, open, merged, me: me.login, now: at }), problem: null };
+  } catch (error) {
+    // Only our own actionable messages escape; gh output can contain private details.
+    const problem = /^(?:GitHub |Install the GitHub CLI|Sign in with gh auth login)/.test(error.message ?? '')
+      ? error.message : 'GitHub could not be read; check your remote and gh sign-in, then try again.';
+    return { at, groups: null, problem };
+  }
+}

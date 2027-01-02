@@ -26,10 +26,32 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 ## See it
 
 - **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
-- **On your computer:** `node .agent-board/board.mjs page`, which updates by itself. Each row shows who did the work and who checked it, by app; point at a name to see all of it.
+- **On your computer:** `node .agent-board/board.mjs page` opens [your own page](#your-own-page): what needs you, what each agent does now, your GitHub issues sorted, the finished work with its proof, and what it all used. The short version of it, as on GitHub, is at `/simple`.
 - **All your projects:** `node .agent-board/board.mjs page --all` puts every project on this computer that has a board on one page: how each stands, and what needs someone, waits for a check or is being worked on in any of them. Click a project for its own page. It looks four folders deep in your home folder and next to the project you're in. On a Mac it leaves out Documents, Desktop, Downloads and the like, because macOS would ask you about each; `page --in ~/Documents` looks in the folder you name instead. Two clones of one project count once. Nothing is sent anywhere, and no board says what else you work on.
 - **At an address of your own:** `server.mjs` shows the same page from any host that runs Node, behind a password. See [hosting](hosting.md).
 - **In a terminal:** `status`, `status --area api` for one part of the work, or `show <task>`. `log` lists the last things that happened.
+
+## Your own page
+
+`node .agent-board/board.mjs page` is a page in your browser that runs on your computer. Only programs on your computer can reach it, and nothing of it is hosted by us. Each teammate starts their own.
+
+- **Today.** You're on top, with what needs you: a question an agent wrote on the board, a pull request that waits for you, finished tasks that nobody checked. Under you is each agent with its tasks. A card moves, and a dot runs along the line, only when something really happened on the board. An agent that says nothing is called quiet, never stuck. "By step" shows the same tasks as Ready, Building, Checking, Needs you and On the wall.
+- **Work.** Your open GitHub issues, each in one group: ready, almost there, maybe done already, with someone, waits for an answer, too big. It goes by labels, assignees, pull requests and whether the issue says when it's finished, and each row says why. It can be wrong, so an agent reads an issue again before it starts.
+- **Agents.** Which apps are on this computer, what each was good and bad at in our own small tests, how its work did in this project, and how to connect another one.
+- **Wall.** Every finished task, with who built it, who checked it, and what they ran.
+- **Stats.** Thirty days of tokens, hours and pushes, and what the same use would cost at API prices, which isn't your bill. It's counted from the logs that Claude Code and Codex keep on this computer. What it keeps is in `~/.cache/agent-board/usage.json`, which only your own account can read: numbers, times, model names, and for each chat its folder and its log's name. Never what was said, and nothing is sent anywhere. `agentboard.tokens off` is about the shared board, so it doesn't change this page. The first count of a busy month can take a minute. The 3.8 merges a week that it compares yours with is the middle engineer at small tech companies in [DX's numbers](https://getdx.com/research/benchmarks/).
+
+**It can't start or change anything.** "Start" gives you words to paste in one of your agents, which shows you a list and waits for your yes. A page that can start programs can be misused by any other page in your browser, so this one has no such button.
+
+**Normal or fast crew?** "Start" has a switch for it, and so does every box whose words end with a crew. It changes the words you paste. With five issues or more ticked it suggests the [fast one](#many-tasks-at-once).
+
+**Your picture** instead of your letter, for you alone: type this with a space after it, drag a picture into the terminal, and press Enter. It takes PNG, JPEG, WebP and GIF, and keeps a copy in `~/.config/agent-board/me`. `--me none` takes it away.
+
+```bash
+node .agent-board/board.mjs page --me
+```
+
+What it asks GitHub goes through your own `gh`. Without `gh`, or without GitHub, the rest of the page works and says what is missing.
 
 ## Checking
 
