@@ -11,6 +11,7 @@ import { amount } from './text.mjs';
 import { asset, listen, repoName } from './page.mjs';
 import { pictureAt } from './pictures.mjs';
 import { FOLDER, REFS, readBoard } from './setup.mjs';
+import { HTML, homeAsset } from './home.mjs';
 
 const DEEP = 4; // folders inside the one that was named, such as Projects/work/shop
 const FOLDERS = 20_000; // looked in at most: a moment's work, and far more than anyone keeps projects in
@@ -27,6 +28,8 @@ const LATE = 90_000; // older than this is no longer news
 const FIRST = 1_500; // how long the first answer waits for what this computer has
 const NEW = 3_000; // how long every other one waits for news; what comes later is in the next
 const NEWS = 60;
+const HOMES = 4; // projects whose own page stays ready
+const IDLE = 5 * 60_000; // one that nobody looked at for so long stops
 // Folders macOS asks the person about before a program may look inside. Nobody asked for that question.
 export const PRIVATE = process.platform === 'darwin' ? ['Library', 'Applications', 'Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'] : [];
 
@@ -255,7 +258,7 @@ function together({ all, more }, first) {
     const base = { key: one.key, name: name.get(one), problem };
     if (!brief) return { ...base, waiting: !problem };
     const late = !first && !problem && Date.now() - (one.good ?? 0) > LATE;
-    return { ...base, color: brief.color, counts: brief.counts, last: brief.events[0] ?? null, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
+    return { ...base, color: brief.color, counts: brief.counts, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
   };
   return {
     now: Date.now(),
@@ -269,6 +272,44 @@ function together({ all, more }, first) {
   };
 }
 
+/** The own pages of the projects that someone has open: each in a thread of its own, and only while it's looked at. */
+function homes() {
+  const open = new Map();
+  let last = 0;
+  const shut = (root) => { const one = open.get(root); open.delete(root); void one?.worker.terminate(); for (const done of one?.jobs.values() ?? []) done(null); };
+  const tidy = setInterval(() => { for (const [root, one] of open) if (Date.now() - one.at > IDLE) shut(root); }, 60_000).unref();
+  return {
+    ask(root, url) {
+      const now = stamp(root);
+      if (open.has(root) && open.get(root).stamp !== now) shut(root); // it was moved, or its remote changed
+      let one = open.get(root);
+      if (!one) {
+        for (const [old] of [...open].sort(([, a], [, b]) => a.at - b.at).slice(0, Math.max(0, open.size - HOMES + 1))) shut(old);
+        const worker = new Worker(new URL('./home-reader.mjs', import.meta.url), { workerData: { root } });
+        worker.unref();
+        one = { worker, stamp: now, jobs: new Map() };
+        open.set(root, one);
+        worker.on('message', ({ id, got }) => { one.jobs.get(id)?.(got); one.jobs.delete(id); });
+        worker.on('error', () => { if (open.get(root) === one) shut(root); });
+      }
+      one.at = Date.now();
+      return new Promise((done) => {
+        const id = (last += 1);
+        const limit = setTimeout(() => { one.jobs.delete(id); done(null); }, HANGS).unref();
+        one.jobs.set(id, (got) => { clearTimeout(limit); done(got); });
+        one.worker.postMessage({ id, url });
+      }).then((got) => got ?? [503, 'text/plain', "This project can't be read right now."]).then(([status, type, body]) => [status, type, typeof body === 'string' ? body : Buffer.from(body)]);
+    },
+    close() { clearInterval(tidy); for (const root of [...open.keys()]) shut(root); },
+  };
+}
+
+const ALL = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>All projects</title><link rel="stylesheet" href="/home.css"></head>
+<body class="everything"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><p id="old" role="status" hidden></p>
+<script type="module" src="/all-browser.mjs"></script></body></html>`;
+const OWN_FILES = new Set(['first.json', 'home.json', 'github.json', 'limits.json', 'me']);
+
 /** The page. `count` is how many projects it found so far; one added while it's open comes in by itself. */
 export async function serveAll(folders, port) {
   const known = [];
@@ -277,6 +318,7 @@ export async function serveAll(folders, port) {
   let looked = Date.now();
   let asked = 0;
   const { ask, close } = readers();
+  const own = homes();
   const read = async (one, what) => {
     const turn = (asked += 1);
     const got = await ask(one.root, what, one.fails > 0);
@@ -321,14 +363,20 @@ export async function serveAll(folders, port) {
       await within(NEW, found.all.map((one) => fresh(one, 'brief', Math.min(EVERY * 2 ** Math.max(0, one.fails - 1), LONGEST))));
       return json(together(found));
     }
-    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|last\.json|board\.json|shots\/[\w./-]+)$/.exec(address) ?? [];
+    if (address === '/') return [200, 'text/html', ALL];
+    if (address === '/simple') return [200, ...asset('/')]; // the plain one, as the board's page on GitHub's side looks
+    if (address === '/all-browser.mjs') return [200, 'text/javascript', readFileSync(new URL('./all-browser.mjs', import.meta.url), 'utf8')];
+    if (homeAsset(address)) return [200, ...homeAsset(address)];
+    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|simple|(?:first|home|github|limits|last|board)\.json|me(?:\?\d+)?|shots\/[\w./-]+)$/.exec(address) ?? [];
     const one = key && known.find((project) => project.key === key);
     if (!one) return asset(address) ? [200, ...asset(address)] : null;
-    if (!file) return [200, ...asset('/')];
+    if (!file) return [200, 'text/html', HTML];
+    if (file === 'simple') return [200, ...asset('/')];
+    if (OWN_FILES.has(file.split('?')[0])) return own.ask(one.root, `/${file}`);
     if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
     const inTime = await within(NEW, [file === 'board.json' ? fresh(one, 'board', OWN) : fresh(one, 'last', 0)]);
     const problem = file === 'last.json' ? null : (one.problem ?? (inTime ? null : 'No answer yet from where this board is kept.'));
     return json({ ...(one.page ?? { repo: one.name, now: Date.now(), groups: null, accounts: [], findings: [], events: [] }), problem, back: true });
   }, port);
-  return { url, port: got, count: found.all.length + found.more, cut: found.cut, close: () => (close(), end()) };
+  return { url, port: got, count: found.all.length + found.more, cut: found.cut, close: () => (close(), own.close(), end()) };
 }

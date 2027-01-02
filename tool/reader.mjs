@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { parentPort } from 'node:worker_threads';
 import { tokens } from './known.mjs';
 import { forPage, reading } from './page.mjs';
+import { needsOf, tasksOf, teamOf } from './home-view.mjs';
 import { boardIn, stamp } from './projects.mjs';
 
 const NEWS = 20; // more than the page shows of one project
@@ -16,8 +17,21 @@ function here(value, ahead) {
   return JSON.parse(JSON.stringify(value, (key, v) => (['at', 'seen', 'now'].includes(key) && typeof v === 'number' ? v - ahead : v)));
 }
 
+/** What needs this person there, and who is at work: by the same rules as the project's own page, so both say the same. */
+function going(page, log) {
+  const person = log.config('user.name') ?? 'You';
+  const tasks = tasksOf(page);
+  const team = teamOf(tasks, { person, now: page.now }).filter((one) => one.live);
+  const today = new Date(page.now).toDateString();
+  return {
+    needs: needsOf(tasks, person, log.recall('page')?.hub?.news?.waiting ?? [], page.now, page.decide).map(({ id, kind, title }) => ({ id, kind, title: String(title).slice(0, 300) })),
+    team: team.slice(0, 6).map(({ key, app, person: whose, mood, says, live }) => ({ key, app, person: whose, mood, says, live })),
+    today: tasks.filter((t) => t.is === 'done' && new Date(t.at).toDateString() === today).length,
+  };
+}
+
 /** What the page with all projects shows of one. */
-function brief(page, board) {
+function brief(page, board, log) {
   if (!page.groups) return { name: page.repo };
   const { trouble, check, working, open, done } = page.groups;
   const used = tokens(board).people.filter((one) => one.in + one.out);
@@ -28,6 +42,7 @@ function brief(page, board) {
     counts: { trouble: trouble.length, check: check.length, working: working.length, open: open.length, done: done.length },
     tasks: { trouble: trouble.slice(0, MOST), check: check.slice(0, MOST), working: working.slice(0, MOST) },
     events: page.events.slice(0, NEWS),
+    ...going(page, log),
     ...(used.length ? { tokens: { part: used.some((one) => one.part), in: used.reduce((sum, one) => sum + one.in, 0), out: used.reduce((sum, one) => sum + one.out, 0) } } : {}),
   };
 }
@@ -47,7 +62,7 @@ parentPort.on('message', ({ id, root, what }) => {
     const board = what === 'last' ? read.last() : read.load({ logins: what === 'board' });
     const page = forPage(board, read.log, null);
     const ahead = Math.round((read.log.now() - Date.now()) / 1000) * 1000;
-    answer = { problem: what === 'last' ? null : read.problem, brief: here(brief(page, board), ahead), ...(what === 'brief' ? {} : { page }) };
+    answer = { problem: what === 'last' ? null : read.problem, brief: here(brief(page, board, read.log), ahead), ...(what === 'brief' ? {} : { page }) };
   } catch (error) {
     answer = { problem: error.message };
   }

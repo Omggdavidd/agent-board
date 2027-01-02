@@ -4,9 +4,10 @@
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 
 const VERSION = 2;
+const COUNTS = 'agent-board counts a log';
 export const DAYS = 30;
 const DAY = 86_400_000;
 const GAP = 300; // seconds without a line, after which an agent wasn't at work
@@ -337,7 +338,7 @@ export function counting({ file = keptIn(), every = 60_000, logs = logsHere, thr
     const took = (one, got) => { progress.done += Math.max(0, left(one)); if (got) have.set(one.file, got); };
     if (all < 32 << 20) for (const one of todo) { try { took(one, readLog(one.file, one.kind, have.get(one.file))); } catch { took(one, null); } await new Promise(setImmediate); }
     else await Promise.all(Array.from({ length: Math.min(threads, todo.length) }, () => new Promise((resolve, reject) => {
-      const worker = new Worker(new URL(import.meta.url));
+      const worker = new Worker(new URL(import.meta.url), { workerData: COUNTS });
       let now = null;
       const next = () => { now = todo.shift(); if (now) worker.postMessage({ ...now, before: have.get(now.file) ?? null }); else worker.terminate().then(() => resolve(), reject); };
       worker.on('message', (got) => { took(now, got); next(); });
@@ -359,7 +360,8 @@ export function counting({ file = keptIn(), every = 60_000, logs = logsHere, thr
   };
 }
 
-if (!isMainThread && parentPort) parentPort.on('message', ({ file, kind, before }) => {
+// Other threads load this file too, and have messages of their own.
+if (workerData === COUNTS) parentPort.on('message', ({ file, kind, before }) => {
   let got = null;
   try { got = readLog(file, kind, before); } catch { /* it's gone, or can't be read: the rest still counts */ }
   parentPort.postMessage(got);

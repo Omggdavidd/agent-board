@@ -19,6 +19,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const source = (name) => readFileSync(path.join(HERE, name), 'utf8');
 const MINE = new Set(['/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/home-guide.mjs', '/logos.mjs']);
 const MINUTE = 60_000;
+const KEEP = MINUTE / 2;
+
+/** The page's own files, the same for every project. */
+export const homeAsset = (url) =>
+  url === '/home.css' ? ['text/css', CSS + GUIDE_CSS] : MINE.has(url) ? ['text/javascript', source(url.slice(1))] : undefined;
 
 /** One thing that takes a while, asked for again when it's old. Whoever looks gets the last answer at once. */
 export function slow(get, every) {
@@ -63,30 +68,54 @@ export function home(log, { count = counting(), apps = ready, left = limits, hub
   };
   const agents = slow(apps, 10 * MINUTE);
   const room = ASKED.map((only) => slow(() => left({ only }), 5 * MINUTE)); // asked for only while someone looks at the page with the limits
-  const parts = Object.fromEntries(PARTS.map((part) => [part, slow(() => hub(part), 2 * MINUTE)]));
   const person = clean(log.config('user.name') ?? 'You', 80);
   const git = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir'], { allow: true }).out.trim();
   const json = (value) => [200, 'application/json', JSON.stringify(value)];
+  // What the page showed last, in this clone's own .git folder: there to look at while all of it is read and asked for again.
+  let kept = log.recall('page');
+  let keptAt = 0;
+  const save = () => { try { if (kept) log.remember('page', kept); } catch { /* a full disk: the page itself goes on */ } };
+  const keep = (page) => {
+    const more = (page.agents && !kept?.page.agents) || (page.stats.usage && !kept?.page.stats?.usage);
+    if (!page.groups || (Date.now() - keptAt < KEEP && !more)) return;
+    keptAt = Date.now();
+    kept = { at: keptAt, page, hub: kept?.hub ?? {} };
+    save();
+  };
+  // Each part is kept as soon as it's there, also when whoever asked has left the page by then.
+  const parts = Object.fromEntries(PARTS.map((part) => [part, slow(async () => {
+    const got = await hub(part);
+    if (got && !got.problem && kept) { kept.hub = { ...kept.hub, [part]: got }; save(); }
+    return got;
+  }, 2 * MINUTE)]));
+  const github = () => Object.fromEntries(PARTS.map((part) => { const got = parts[part](); return [part, got && !got.problem ? got : (kept?.hub?.[part] ?? got)]; }));
+  const today = (then) => !!then && new Date(then).toDateString() === new Date().toDateString();
   const answer = (now) => {
     const look = count.look();
-    return json({ ...forPage(now, log, problem), person, picture: pictureSet(), agents: agents(), chats: activeIn(count.logs(), log.root), stats: { ...look, pushes: pushes(git, Date.now() - 30 * 86_400_000) } });
+    if (!look.usage && today(kept?.at)) look.usage = kept.page.stats?.usage ?? null; // today's numbers from before hold until they're counted again
+    const page = { ...forPage(now, log, problem), person, picture: pictureSet(), agents: agents() ?? kept?.page.agents ?? null, chats: activeIn(count.logs(), log.root), stats: { ...look, pushes: pushes(git, Date.now() - 30 * 86_400_000) } };
+    keep(page);
+    return page;
   };
   return async (url) => {
     if (url === '/') return [200, 'text/html', HTML];
-    if (url === '/home.css') return [200, 'text/css', CSS + GUIDE_CSS];
-    if (MINE.has(url)) return [200, 'text/javascript', source(url.slice(1))];
-    if (url === '/first.json') return answer(local());
+    if (homeAsset(url)) return [200, ...homeAsset(url)];
+    if (url === '/first.json') {
+      const hub = kept?.hub ?? null;
+      if (!here && kept?.page?.groups) return json({ ...kept.page, now: log.now(), problem: null, chats: {}, picture: pictureSet(), hub, saved: Math.min(kept.at, ...PARTS.map((part) => +new Date(hub?.[part]?.at ?? kept.at))) });
+      return json({ ...answer(local()), hub });
+    }
     if (url === '/home.json' || url === '/board.json') {
       const coming = refresh();
       if (!local()) await coming; // nothing to show yet: then the first look is worth waiting for
       const now = local();
-      if (url === '/home.json') return answer(now);
+      if (url === '/home.json') return json(answer(now));
       if (now) withLogins(now, pushers(log, now.tip, { ms: 0 }).logins); // only what the other process wrote down: no network
       return json(forPage(now, log, problem));
     }
     if (url === '/github.json') {
-      const got = Object.fromEntries(PARTS.map((part) => [part, parts[part]()]));
-      return json({ ...got, reading: PARTS.some((part) => !got[part]) });
+      const reading = PARTS.some((part) => !parts[part]());
+      return json({ ...github(), reading });
     }
     if (url === '/limits.json') {
       const got = room.map((one) => one());
@@ -101,9 +130,9 @@ export function home(log, { count = counting(), apps = ready, left = limits, hub
 }
 export const serveHome = (log, port, options) => listen(home(log, options), port);
 
-const HTML = `<!doctype html>
+export const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>Agent board</title><link rel="stylesheet" href="/home.css"></head>
-<body><div id="app"><aside id="side"></aside><main id="main"><p class="mute" role="status">Reading the board…</p></main></div><nav id="tabs" aria-label="Pages"></nav><dialog id="box"></dialog>
+<body><div id="app"><aside id="side"></aside><main id="main"><p class="mute" role="status">Reading the board…</p></main></div><nav id="tabs" aria-label="Pages"></nav><dialog id="box"></dialog><p id="old" role="status" hidden></p>
 <script type="module" src="/home-browser.mjs"></script></body></html>`;
 
 const CSS = `:root{--bg:#151412;--side:#1a1917;--up:#211f1c;--line:#36322e;--ink:#eeebe6;--mute:#a8a29a;--build:#e8b04b;--check:#8fb8ff;--ok:#6fd3a0;--back:#ff9379;--claude:#d97757;--codex:#e4e1db;--grok:#93a7bd;--anti:#b79cf5;--out:cubic-bezier(.23,1,.32,1);color-scheme:dark}
@@ -148,6 +177,11 @@ dialog{background:var(--up);color:var(--ink);border:1px solid var(--line);border
 @media(max-width:760px){#app{display:block}#side{display:none}main{padding:22px 18px 110px;gap:34px}h1{font-size:25px}#tabs{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;inset:auto 0 0;background:var(--side);border-top:1px solid var(--line);padding:6px 6px calc(8px + env(safe-area-inset-bottom));z-index:8}#tabs .tab{grid-template-columns:1fr;justify-items:center;gap:2px;min-height:50px;padding:5px 0;font-size:12px;position:relative}#tabs .tab .n{display:none}#tabs .tab .n.hot{display:block;position:absolute;top:1px;left:calc(50% + 5px);font-size:11px;min-width:18px;padding:0 5px}#tabs .tab[aria-current=page]{background:none}.topbar{display:flex!important}.need{grid-template-columns:22px minmax(0,1fr);gap:12px}.need>.btn,.need>.acts{grid-column:2;justify-self:start}.need.ask{grid-template-columns:1fr}.split{grid-template-columns:1fr;gap:20px}.groups{position:static;display:flex;overflow:auto;margin:0 -18px;padding:0 18px 4px;scrollbar-width:none}.group{grid-template-columns:auto auto;white-space:nowrap;flex:none;width:auto;gap:8px;align-items:center}.group small{display:none}.group b{font-size:15px}.rowi{grid-template-columns:20px minmax(0,1fr)}.rowi .block,.rowi .s{display:none}.rowi.no{grid-template-columns:minmax(0,1fr)}.agent{grid-template-columns:32px minmax(0,1fr);gap:12px 14px}.agent>*:nth-child(n+3){grid-column:2}.doors{grid-template-columns:1fr;gap:12px}.door{min-height:0;padding:20px}.door b{margin-top:8px}.say{flex-direction:column}.say input{flex:none;width:100%}.say .btn{align-self:flex-start}.two{grid-template-columns:1fr;gap:36px}.lines{gap:26px 18px}.fig b{font-size:25px}.plot{gap:2px;height:170px}.bricks.big{--w:2!important}.proj{grid-template-columns:1fr auto;gap:6px 16px}.proj>:nth-child(2){grid-column:1/-1;grid-row:2}.proj>:nth-child(4){display:none}.tray{bottom:72px}.steps{gap:14px}.sec>header{flex-wrap:wrap}.seg{overflow:auto;max-width:100%}.connect{grid-template-columns:26px minmax(0,1fr)}.connect .btn{grid-column:2;justify-self:start}dialog{padding:24px 20px}}
 .topbar{display:none;align-items:center;justify-content:space-between;gap:12px;margin:0 -8px}.topbar .project{width:auto;gap:8px}.topbar .start{width:auto;padding:0 16px}
 @media(prefers-reduced-motion:reduce){dialog,.btn{transition-duration:0s}}
+#old{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--up);border:1px solid var(--line);border-radius:99px;padding:7px 16px;font-size:13.5px;color:var(--mute);z-index:9;max-width:calc(100vw - 32px);text-align:center}#old[hidden]{display:none}@media(max-width:760px){#old{bottom:calc(74px + env(safe-area-inset-bottom))}}
+.project.back{justify-content:flex-start;gap:8px;text-decoration:none;padding:4px 10px 4px 6px}.project.back svg{flex:none;color:var(--mute)}.project.back span{min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:1.25}.project.back small{display:block;font-size:12.5px;font-weight:450;color:var(--mute)}
+.everything main{max-width:920px}.everything #old{bottom:20px}.need.go{grid-template-columns:minmax(0,1fr) auto;text-decoration:none}.need.go p{margin-top:2px}.projs{border-top:1px solid var(--line)}.proj{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:18px;align-items:center;min-height:68px;padding:12px 0;border-bottom:1px solid var(--line);text-decoration:none}.proj b{font-size:16px;font-weight:600;display:block;overflow-wrap:anywhere}.proj small{display:block;font-size:13.5px;color:var(--mute);overflow-wrap:anywhere}.proj small.flag{color:var(--build)}.proj .crewed{display:flex;gap:6px}.proj .much{font-size:13.5px;color:var(--mute);white-space:nowrap;font-variant-numeric:tabular-nums}.proj .hot{background:var(--build);color:#151412;border-radius:99px;font-weight:650;padding:3px 10px}
+@media(hover:hover){.project.back:hover{background:var(--up);border-radius:10px}.proj:hover b{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}.need.go:hover .btn{background:var(--up)}}
+@media(max-width:760px){.everything main{padding-bottom:60px}.proj{gap:12px}.need.go{align-items:start}}
 .mini{display:inline-block;position:relative;width:var(--s);height:calc(var(--s)*.65);color:var(--ac);flex:none}.mini svg{width:100%;height:100%;overflow:visible;display:block}.mini g,.mini path{transform-box:fill-box}.mini .eye{transform-origin:50% 60%;animation:blink 5.3s steps(1) var(--d) infinite}@keyframes blink{0%,96%{transform:none}97%,99%{transform:scaleY(.15)}}
 .m-build .body,.m-fix .body,.m-check .body,.m-chat .body{animation:bob 1.28s steps(2) var(--d) infinite}@keyframes bob{50%{transform:translateY(-.3px)}}
 .m-build .tool g{transform-origin:55% 100%;animation:hammer .96s steps(4,jump-none) infinite}@keyframes hammer{0%,45%{transform:rotate(14deg)}60%,70%{transform:rotate(-24deg)}100%{transform:rotate(14deg)}}.m-fix .tool g{transform-origin:50% 25%;animation:wrench 1.6s steps(4,jump-none) infinite}@keyframes wrench{0%,20%{transform:rotate(-16deg)}60%,75%{transform:rotate(20deg)}100%{transform:rotate(-16deg)}}.m-check .tool g{animation:look 2.4s steps(4,jump-none) infinite}@keyframes look{0%,25%{transform:none}50%,75%{transform:translate(1.5px,1.2px)}100%{transform:none}}

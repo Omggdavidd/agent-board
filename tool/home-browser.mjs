@@ -80,12 +80,15 @@ const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key
 const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
 function frame() {
   const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
-  redraw($('#side'), key, [el('div.project', {}, S.data.repo), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
+  redraw($('#side'), key, [project(), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
   redraw($('#tabs'), key, PAGES.map(tab));
   document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? (S.page === 'guide' ? 'How it works' : 'Start work')}, ${S.data.repo}`;
 }
+/** The project's name, and under the app the way back to all of them. */
+const MANY = location.pathname.startsWith('/p/');
+const project = () => (MANY ? el('a.project.back', { href: '/' }, svg('svg', { viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: 'M12.5 4.5 7 10l5.5 5.5' })), el('span', {}, el('small', {}, 'All projects'), S.data.repo)) : el('div.project', {}, S.data.repo));
 const helps = () => el('button.help', { type: 'button', on: () => go('guide'), 'aria-current': S.page === 'guide' && 'page' }, 'How it works');
-const topbar = () => el('div.topbar', {}, el('div.project', {}, S.data.repo), helps(), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
+const topbar = () => el('div.topbar', {}, project(), helps(), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
 function go(page) { location.hash = page; }
 function draw({ top = false } = {}) {
   frame();
@@ -227,7 +230,7 @@ function you() {
   const turn = (by) => () => { S.need += by; you(); $(`[data-turn="${by}"]`)?.focus(); };
   const act = !one ? el('button.btn.main', { type: 'button', on: () => go('start') }, 'Start work') : one.kind === 'ask' ? [el('button.btn.main', { type: 'button', on: () => answer(one) }, 'Answer'), el('button.btn', { type: 'button', on: () => proof(one.t.id) }, 'Read it all')] : one.kind === 'decide' ? el('button.btn.main', { type: 'button', on: () => dialog(el('h2', {}, 'Does it stand from now on?'), el('ul.gap', {}, S.data.decide.map((d) => el('li', {}, d.text))), el('p.mute.gap', {}, 'Type this in a terminal of your own, in this project. It asks you about each one:'), el('pre.words', { tabindex: 0 }, 'node .agent-board/board.mjs approve'), el('div.acts', {}, copy('node .agent-board/board.mjs approve')), el('p.mute.gap', {}, 'Your agents can’t say yes for you. Once you do, every one of them hears it.')) }, 'Decide') : one.kind === 'reviews' ? el('button.btn.main', { type: 'button', on: () => { S.allWaiting = true; draw(); $('[data-waiting]')?.scrollIntoView({ block: 'start' }); $('[data-waiting]')?.focus({ preventScroll: true }); } }, 'Show them') : one.kind === 'check' ? [el('button.btn.main', { type: 'button', on: () => hand('Get them checked', `Check the finished tasks on the board that you didn't build, one at a time: node .agent-board/board.mjs next\nRun each proof yourself. Say what you ran, and send back what doesn't hold.`, 'Use an agent that built none of them, or only a few: nobody can check their own work.') }, 'Get them checked'), el('button.btn', { type: 'button', on: () => look('steps') }, 'Show them')] : one.url ? el('a.btn.main', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.button ?? 'Open on GitHub') : null;
   at.replaceChildren(el(`section.youc${list.length && ['ask', 'fix'].includes(one.kind) ? '.hot' : ''}`, { 'aria-label': 'What needs you' },
-    el('div.me', {}, el('button.av', { type: 'button', 'aria-label': 'Change your picture', title: 'Change your picture', on: yourPicture }, S.data.picture ? el('img', { src: `/me?${S.data.picture}`, alt: '' }) : S.data.person[0].toUpperCase()), el('h1', {}, list.length ? `${count(list.length, 'thing')} ${list.length === 1 ? 'needs' : 'need'} you` : older ? 'Nothing new needs you' : 'Nothing needs you'), list.length > 1 ? el('span.pg', {}, el('button', { type: 'button', data: { turn: -1 }, 'aria-label': 'Previous', on: turn(-1) }, '‹'), el('span.num', {}, `${S.need + 1} of ${list.length}`), el('button', { type: 'button', data: { turn: 1 }, 'aria-label': 'Next', on: turn(1) }, '›')) : null),
+    el('div.me', {}, el('button.av', { type: 'button', 'aria-label': 'Change your picture', title: 'Change your picture', on: yourPicture }, S.data.picture ? el('img', { src: `me?${S.data.picture}`, alt: '' }) : S.data.person[0].toUpperCase()), el('h1', {}, list.length ? `${count(list.length, 'thing')} ${list.length === 1 ? 'needs' : 'need'} you` : older ? 'Nothing new needs you' : 'Nothing needs you'), list.length > 1 ? el('span.pg', {}, el('button', { type: 'button', data: { turn: -1 }, 'aria-label': 'Previous', on: turn(-1) }, '‹'), el('span.num', {}, `${S.need + 1} of ${list.length}`), el('button', { type: 'button', data: { turn: 1 }, 'aria-label': 'Next', on: turn(1) }, '›')) : null),
     el('div.qq', {}, el('b', {}, one ? short(one.title, 180) : !S.hub?.news ? 'Your agents have what they need. Still asking GitHub.' : S.hub.news.problem ? 'Your agents have what they need.' : older ? `${count(older, 'older thing still waits', 'older things still wait')} for you on GitHub, further down.` : 'Nobody waits for you, here or on GitHub.'), el('p', {}, one?.why ?? '')), el('div.acts', {}, act)));
   requestAnimationFrame(wires);
 }
@@ -423,7 +426,7 @@ const room = () => {
 async function askRoom() {
   let soon = 60_000;
   if (!document.hidden && S.page === 'stats') {
-    try { const got = await ask('/limits.json'); if (got.asking) soon = 1_500; S.room = got; const at = $('[aria-label="What\'s left of your limits"]'); const next = room(); if (at && at.textContent !== next.textContent) at.replaceWith(next); } catch { /* asked again in a minute */ }
+    try { const got = await ask('limits.json'); if (got.asking) soon = 1_500; S.room = got; const at = $('[aria-label="What\'s left of your limits"]'); const next = room(); if (at && at.textContent !== next.textContent) at.replaceWith(next); } catch { /* asked again in a minute */ }
   } else soon = 1_000;
   setTimeout(askRoom, soon);
 }
@@ -526,24 +529,28 @@ function update(moves) {
 }
 async function turn() {
   if (!document.hidden) {
-    try { update(know(await ask('/home.json'))); } catch { const at = $('[data-working]'); if (at) at.textContent = 'This page has stopped. Start it again in your terminal.'; }
+    try { update(know(await ask('home.json'))); if (older.board) { older.board = false; saysOld(); } } catch { const at = $('[data-working]'); if (at) at.textContent = 'This page has stopped. Start it again in your terminal.'; }
   }
   setTimeout(turn, 4_000);
 }
 async function hub() {
   let soon = 30_000;
   if (!document.hidden || !S.hub) {
-    try { const got = await ask('/github.json'); if (got.reading) soon = 1_500; S.hub = { ...got, at: `${got.news?.at ?? ''}${got.issues?.at ?? ''}` }; } catch { soon = 15_000; }
+    try { const got = await ask('github.json'); if (got.reading) soon = 1_500; else if (older.hub) { older.hub = false; saysOld(); } S.hub = { ...got, at: `${got.news?.at ?? ''}${got.issues?.at ?? ''}` }; } catch { soon = 15_000; }
     if (S.data) update(know(S.data));
   }
   setTimeout(hub, soon);
 }
 addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); leave?.(); if (S.data) { draw({ top: true }); } });
 addEventListener('resize', wires);
-document.addEventListener('visibilitychange', () => { document.body.classList.toggle('away', document.hidden); if (document.hidden) minis.stop(); if (!document.hidden && S.data) ask('/home.json').then((data) => update(know(data)), () => {}); });
+document.addEventListener('visibilitychange', () => { document.body.classList.toggle('away', document.hidden); if (document.hidden) minis.stop(); if (!document.hidden && S.data) ask('home.json').then((data) => update(know(data)), () => {}); });
 $('#box').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
 S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
-try { know(await ask('/first.json')); update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
+/** While the saved screen shows, it says so: nothing old may pass for new. */
+const old = $('#old');
+const older = { board: false, hub: false };
+const saysOld = () => { old.hidden = !(older.board || older.hub); };
+try { const first = await ask('first.json'); S.hub = first.hub ? { ...first.hub, at: 'saved' } : null; know(first); if (first.saved) { older.board = true; older.hub = !!first.hub; old.textContent = `Saved ${isToday(first.saved, Date.now()) ? 'at' : 'on'} ${when(first.saved)}. Getting the latest…`; setTimeout(saysOld, 800); } update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
 turn();
 hub();
 askRoom();
