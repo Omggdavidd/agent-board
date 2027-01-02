@@ -103,6 +103,7 @@ export function sortIssues({ issues = [], open = [], merged = [], me, now = Date
 }
 
 const FULL = 100; // GitHub's largest page
+const AT_ONCE = 6; // pages of what is open asked at once: GitHub says no to someone who asks a hundred things together
 const AHEAD = 3; // pages of closed pull requests asked at once: a busy project has more than one
 const BROKEN = 'GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.';
 
@@ -119,6 +120,7 @@ export async function readIssues(log, run, pause) {
       if (result.error?.code === 'ENOENT') throw new Error(`GitHub's own small app is missing. Ask one of your agents: "Install gh from cli.github.com and help me sign in."`);
       if (offline(result)) throw new Error("GitHub can't be reached from here. Look at your internet connection.");
       if (result.error?.code === 'ETIMEDOUT' || /HTTP 5\d\d/.test(result.stderr ?? '')) throw new Error('GitHub is slow right now. It is asked again by itself.');
+      if (/secondary rate limit/i.test(result.stderr ?? '')) throw new Error('GitHub asks us to wait a minute. It is asked again by itself.');
       if (/rate limit/i.test(result.stderr ?? '')) throw new Error('GitHub takes no more questions from you for now. Try again in an hour.');
       if (result.status !== 0) throw new Error('GitHub said no. Ask one of your agents to check that you are signed in and may see this project.');
       try {
@@ -135,7 +137,9 @@ export async function readIssues(log, run, pause) {
       const first = await look(`${base}/${kind}?state=open&per_page=${FULL}&page=1`);
       if (first.length < FULL) return first;
       const pages = kind === 'issues' ? Math.ceil((await count) / FULL) : 2;
-      const rest = await Promise.all(Array.from({ length: Math.max(1, pages - 1) }, (_, i) => look(`${base}/${kind}?state=open&per_page=${FULL}&page=${i + 2}`)));
+      const left = Array.from({ length: Math.max(1, pages - 1) }, (_, i) => i + 2);
+      const rest = [];
+      for (let i = 0; i < left.length; i += AT_ONCE) rest.push(...(await Promise.all(left.slice(i, i + AT_ONCE).map((page) => look(`${base}/${kind}?state=open&per_page=${FULL}&page=${page}`)))));
       // More may have come in since, or there are more pull requests than that.
       for (let page = rest.length + 2; rest.at(-1).length === FULL; page += 1) rest.push(await look(`${base}/${kind}?state=open&per_page=${FULL}&page=${page}`));
       return [...new Map([...first, ...rest.flat()].map((one) => [one.number, one])).values()];

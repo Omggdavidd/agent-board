@@ -24,12 +24,12 @@ const FEW = 4; // of what needs you, beside one project
 const HELD = 3_000; // while someone moves among the covers, none of them goes to another place
 const STALE = 12 * 60_000; // what GitHub said longer ago is asked again, and until then the page says so
 const when = (at) => { const then = new Date(at); return then.toDateString() === new Date().toDateString() ? then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : Date.now() - at < 6 * 86_400_000 ? then.toLocaleDateString('en-GB', { weekday: 'long' }) : then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }); };
-let drawn = '';
 
 const at = (one) => one.last?.at ?? 0;
 const narrow = matchMedia('(max-width: 979px)');
 const known = (one) => one.counts && !one.problem && !one.late; // who was at work in an old copy may be long gone
-const lit = (one) => !!known(one) && !!one.team?.length;
+const lit = (one) => !!known(one) && one.busy > 0;
+const there = (one) => (known(one) ? (one.team ?? []) : []); // who only waits for an answer is there too
 
 // --- The rows ---
 
@@ -66,17 +66,17 @@ function stands(one, now, most = 3) {
   }
   return one.last ? `Nobody at work. Last change ${ago(now - at(one))}.` : 'Nothing on the board yet.';
 }
-const crew = (one, size, most) => (lit(one) ? el('span.who', { 'aria-hidden': 'true' }, one.team.slice(0, most).map((a) => mini(a.app, a.mood, size, one.key + a.key))) : null);
+const crew = (one, size, most) => (there(one).length ? el('span.who', { 'aria-hidden': 'true' }, one.team.slice(0, most).map((a) => mini(a.app, a.mood, size, one.key + a.key))) : null);
 
 function tile(one, now) {
-  const had = tiles.get(one.key) ?? { one: el('button.tile', { type: 'button', 'data-key': one.key, on: () => press(one.key) }) };
+  const had = tiles.get(one.key) ?? { one: el('button.tile', { type: 'button', 'data-key': one.key, 'aria-describedby': 'how', on: () => press(one.key) }) };
   const needs = one.needs?.length ?? 0;
-  const shape = JSON.stringify([one.name, one.about, lit(one), land.get(one.key), needs, lit(one) ? one.team : 0, stands(one, now), one.problem]);
+  const shape = JSON.stringify([one.name, one.about, lit(one), land.get(one.key), needs, one.readme, there(one), stands(one, now), one.problem]);
   if (had.shape !== shape) {
     had.shape = shape;
     had.one.replaceChildren(
-      el(`span.cover${one.name.length > 16 ? '.long' : ''}${needs ? '.asks' : ''}`, {}, had.scene && had.lit === lit(one) && had.land === land.get(one.key) ? had.scene : (had.scene = scene(one.key, { lit: lit(one), land: land.get(one.key) })), el('span.name', {}, one.name), crew(one, 34, 4), needs ? el('span.for', {}, `${needs} for you`) : null),
-      el('span.about', {}, one.about ?? (one.counts ? 'No README yet.' : '')), el('span.says', { class: one.problem ? 'flag' : null }, stands(one, now).replace(/^Nobody at work\. (?=Last)/, '')));
+      el(`span.cover${one.name.length > (needs ? 12 : 16) ? '.long' : ''}${needs ? '.asks' : ''}`, {}, had.scene && had.lit === lit(one) && had.land === land.get(one.key) ? had.scene : (had.scene = scene(one.key, { lit: lit(one), land: land.get(one.key) })), el('span.name', { dir: 'auto', title: one.name }, one.name), crew(one, 34, 4), needs ? el('span.for', { title: `${count(needs, 'thing')} for you` }, String(needs), el('span.unseen', {}, ' for you')) : null),
+      el('span.about', { dir: 'auto' }, one.about ?? (one.readme === false ? 'No README yet.' : '')), el('span.says', { class: one.problem ? 'flag' : null }, stands(one, now).replace(/^Nobody at work\. (?=Last)/, '')));
     Object.assign(had, { lit: lit(one), land: land.get(one.key) });
   }
   tiles.set(one.key, had);
@@ -122,15 +122,15 @@ function shelve(order, now) {
 
 // --- One of them, beside the rows ---
 
-const readmes = new Map(); // key → { at, got }
-const parts = (said) => said.map((one) => { const inner = one.c ? el('code', {}, one.t) : one.b ? el('b', {}, one.t) : one.i ? el('i', {}, one.t) : one.t; return one.a ? el('a', { href: one.a, target: '_blank', rel: 'noreferrer' }, inner) : inner; });
+const readmes = new Map(); // key → { at, got, text }. `got` is false when it could not be read
+const parts = (said) => said.map((one) => { const inner = one.c ? el('code', {}, one.t) : one.b ? el('b', {}, one.t) : one.i ? el('i', {}, one.t) : one.t; return one.a ? el('a', { href: one.a, title: one.a, target: '_blank', rel: 'noreferrer' }, inner) : inner; });
 function piece(one, key) {
-  if (one.h) return el(one.level < 3 ? 'h3' : 'h4', {}, one.h);
-  if (one.p) return el('p', {}, parts(one.p));
-  if (one.quote) return el('blockquote', {}, parts(one.quote));
-  if (one.code) return el('pre', { tabindex: '0' }, el('code', {}, one.code));
-  if (one.list) return el(one.ordered ? 'ol' : 'ul', {}, one.list.map(({ deep, said }) => el('li', { class: deep ? 'deep' : null }, parts(said))));
-  if (one.table) return el('div.wide', { tabindex: '0', role: 'group', 'aria-label': 'Table' }, el('table', {}, one.table.head.some((cell) => cell.length) ? el('thead', {}, el('tr', {}, one.table.head.map((cell) => el('th', {}, parts(cell))))) : null, el('tbody', {}, one.table.rows.map((cells) => el('tr', {}, cells.map((cell) => el('td', {}, parts(cell))))))));
+  if (one.h) return el(one.level < 3 ? 'h3' : 'h4', { dir: 'auto' }, one.h);
+  if (one.p) return el('p', { dir: 'auto' }, parts(one.p));
+  if (one.quote) return el('blockquote', { dir: 'auto' }, parts(one.quote));
+  if (one.code) return el('pre', { tabindex: '0', dir: 'ltr' }, el('code', {}, one.code));
+  if (one.list) return el(one.ordered ? 'ol' : 'ul', { dir: 'auto' }, one.list.map(({ deep, said }) => el('li', { class: deep ? 'deep' : null }, parts(said))));
+  if (one.table) return el('div.wide', { tabindex: '0', role: 'group', 'aria-label': 'Table' }, el('table', {}, one.table.head.some((cell) => cell.length) ? el('thead', {}, el('tr', {}, one.table.head.map((cell) => el('th', { dir: 'auto' }, parts(cell))))) : null, el('tbody', {}, one.table.rows.map((cells) => el('tr', {}, cells.map((cell) => el('td', { dir: 'auto' }, parts(cell))))))));
   const picture = el('img', { src: `p/${key}/art/${one.picture}`, alt: one.alt, loading: 'lazy' });
   picture.addEventListener('error', () => picture.remove());
   return picture;
@@ -140,44 +140,55 @@ const bare = (text) => String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/
 function readme(one) {
   const { got } = readmes.get(one.key) ?? {};
   if (got === undefined) return el('p.mute', { role: 'status' }, 'Opening its README…');
+  if (got === false) return el('p.mute', { role: 'status' }, "Its README can't be read right now. It's tried again by itself.");
   if (!got?.pieces.length) return el('p.mute', {}, 'It has no README yet. Ask one of your agents: "Write a README: what this is, who it is for, and how to start it."');
   const first = got.pieces.findIndex((p) => p.h && p.level === 1);
   const says = bare(got.what);
   const left = got.pieces.filter((p, i) => !(i === first && i < 4) && !((p.p ?? p.quote) && says && bare((p.p ?? p.quote).map((x) => x.t).join('')) === says));
   return left.length ? el('article.readme', { 'aria-label': 'README' }, left.map((p) => piece(p, one.key))) : null;
 }
-const shown = { key: null, head: '', body: null };
-function beside(one, now, fresh = false) {
+const shown = { key: null, head: '', got: undefined, place: '' };
+/** Shows it beside the rows, or in the sheet. What someone may be reading stays the same piece of the page while only what is above it changes. */
+function beside(one, now) {
   const place = narrow.matches ? $('#sheet') : $('#beside');
-  if (!one) { $('#beside').hidden = true; return; }
-  $('#beside').hidden = false;
-  if (narrow.matches && !place.open) return;
+  $('#beside').hidden = !one;
+  if (!one || (narrow.matches && !place.open && !place.dataset.soon)) return;
   const needs = one.needs ?? [];
-  const head = JSON.stringify([place.id, one.key, one.name, one.about, lit(one), lit(one) ? one.team : 0, needs, stands(one, now, 6), one.problem]);
-  const got = readmes.get(one.key)?.got;
-  if (!fresh && shown.head === head && shown.body === got) return;
-  const same = shown.key === one.key && shown.place === place.id;
-  const top = same ? place.scrollTop : 0;
-  const hand = same ? [...place.querySelectorAll('a,button')].indexOf(document.activeElement) : -1;
-  const body = same && shown.body === got && place.querySelector('[data-body]') ? place.querySelector('[data-body]') : el('div', { 'data-body': '' }, readme(one));
-  Object.assign(shown, { key: one.key, head, body: got, place: place.id });
-  place.setAttribute('aria-label', one.name);
-  place.replaceChildren(...[narrow.matches ? el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => place.close() }, '×') : null,
-    el(`div.big${one.name.length > 18 ? '.long' : ''}`, {}, scene(one.key, { lit: lit(one), land: land.get(one.key), width: 104, height: 52 }), el('h2', {}, one.name), crew(one, 52, 5)),
-    el('div.leaf', {},
-      el('div', {}, one.about ? el('p.lead', {}, one.about) : null, el('p.now', { class: one.problem ? 'flag' : null }, stands(one, now, 6), one.today ? ` ${one.today} done today.` : '')),
-      el('a.btn.main', { href: `p/${one.key}/` }, 'Open project'),
-      needs.length ? el('div.waits', {}, el('h3', {}, 'Waiting for you'), needs.slice(0, needs.length === FEW + 1 ? FEW + 1 : FEW).map((need) => el('a', { href: `p/${one.key}/` }, el('span', {}, short(need.name || need.title), need.name ? el('small', {}, short(need.title)) : null))), needs.length > FEW + 1 ? el('p.mute', {}, `And ${needs.length - FEW} more, when you open it.`) : null) : null,
-      body)].filter(Boolean));
-  if (!same) { place.classList.remove('fresh'); void place.offsetWidth; if (place.id === 'beside') place.classList.add('fresh'); }
-  place.scrollTop = top;
-  if (hand >= 0) place.querySelectorAll('a,button')[hand]?.focus({ preventScroll: true });
+  const same = shown.key === one.key && shown.place === place.id && place.childElementCount > 0;
+  const head = JSON.stringify([one.name, one.about, one.today, land.get(one.key), lit(one), there(one), needs, stands(one, now, 6), one.problem]);
+  const { got } = readmes.get(one.key) ?? {};
+  if (!same) {
+    place.setAttribute('aria-label', one.name);
+    place.replaceChildren(...[narrow.matches ? el('div.grip', {}, el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => place.close() }, '×')) : null, el('div', { 'data-head': '' }), el('div.leaf.text', { 'data-body': '' })].filter(Boolean));
+    place.scrollTop = 0;
+    place.classList.remove('fresh');
+    void place.offsetWidth;
+    if (place.id === 'beside') place.classList.add('fresh');
+  }
+  if (!same || shown.head !== head) {
+    const at = place.querySelector('[data-head]');
+    const hand = at.contains(document.activeElement) ? document.activeElement.dataset.at : null;
+    const few = needs.slice(0, needs.length === FEW + 1 ? FEW + 1 : FEW);
+    at.replaceChildren(
+      el(`div.big${one.name.length > 60 ? '.longer' : one.name.length > 18 ? '.long' : ''}`, {}, scene(one.key, { lit: lit(one), land: land.get(one.key), width: 104, height: 52 }), el('h2', { dir: 'auto', title: one.name }, one.name), crew(one, 52, 5)),
+      el('div.leaf', {},
+        el('div', {}, one.about ? el('p.lead', { dir: 'auto' }, one.about) : null, el('p.now', { class: one.problem ? 'flag' : null }, stands(one, now, 6), one.today ? ` ${one.today} done today.` : '')),
+        el('a.btn.main', { href: `p/${one.key}/`, 'data-at': 'open' }, 'Open project'),
+        needs.length ? el('div.waits', {}, el('h3', {}, 'Waiting for you'), few.map((need) => el('a', { href: `p/${one.key}/`, 'data-at': `need ${need.id}` }, el('span', { dir: 'auto' }, short(need.name || need.title), need.name ? el('small', {}, short(need.title)) : null))), needs.length > few.length ? el('p.mute', {}, `And ${needs.length - few.length} more, when you open it.`) : null) : null));
+    if (hand) ([...at.querySelectorAll('[data-at]')].find((other) => other.dataset.at === hand) ?? at.querySelector('[data-at=open]')).focus({ preventScroll: true });
+  }
+  if (!same || shown.got !== got) place.querySelector('[data-body]').replaceChildren(...[readme(one)].filter(Boolean));
+  Object.assign(shown, { key: one.key, head, got, place: place.id });
 }
 async function fetchReadme(key) {
   const had = readmes.get(key);
   if (had && Date.now() - had.at < 60_000) return;
   readmes.set(key, { ...had, at: Date.now() });
-  try { readmes.set(key, { at: Date.now(), got: await ask(`p/${key}/readme.json`) }); } catch { readmes.set(key, { at: 0, got: had?.got ?? null }); }
+  try {
+    const got = await ask(`p/${key}/readme.json`);
+    const text = JSON.stringify(got);
+    readmes.set(key, { at: Date.now(), text, got: had?.text === text ? had.got : got }); // the same one stays where it is, with what is selected in it
+  } catch { readmes.set(key, { ...had, at: Date.now() - 50_000, got: had?.got || false }); }
   if (picked === key && data) beside(data.projects.find((one) => one.key === key), data.now);
 }
 let soon = null;
@@ -190,16 +201,37 @@ function pick(key, { focus = false } = {}) {
   mark();
   if (focus) { const button = tiles.get(key)?.one; button?.focus({ preventScroll: true }); button?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
   clearTimeout(soon);
-  soon = setTimeout(() => { beside(one, data.now); void fetchReadme(key); }, focus ? 90 : 0); // going past a few with the keys opens only the last
+  const show = () => { beside(one, data.now); void fetchReadme(key); };
+  if (focus) soon = setTimeout(show, 90); else show(); // going past a few with the keys opens only the last
 }
-const mark = () => { for (const [key, { one }] of tiles) { one.setAttribute('aria-pressed', String(key === picked && !narrow.matches)); one.tabIndex = key === picked ? 0 : -1; } };
+const HOW = { wide: 'Press it again to open the project.', small: 'Shows what it is.' };
+const mark = () => {
+  const how = narrow.matches ? HOW.small : HOW.wide;
+  if ($('#how').textContent !== how) $('#how').textContent = how;
+  for (const [key, { one }] of tiles) {
+    one.tabIndex = key === picked ? 0 : -1;
+    if (key === picked && !narrow.matches) one.setAttribute('aria-current', 'true'); else one.removeAttribute('aria-current');
+    if (narrow.matches) one.setAttribute('aria-haspopup', 'dialog'); else one.removeAttribute('aria-haspopup');
+  }
+};
 /** The first press shows it beside the rows. The next one, or Enter, opens it. */
 function press(key) {
-  if (narrow.matches) { const sheet = $('#sheet'); if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; pick(key); return; }
-  if (key === picked) location.href = `p/${key}/`; else pick(key);
+  if (!narrow.matches) { if (key === picked) location.href = `p/${key}/`; else pick(key); return; }
+  const sheet = $('#sheet');
+  sheet.dataset.soon = '1'; // filled before it opens, so that it opens on its first button
+  shown.key = null;
+  pick(key);
+  delete sheet.dataset.soon;
+  if (sheet.open) return;
+  sheet.showModal();
+  sheet.scrollTop = 0;
+  history.pushState({ sheet: true }, ''); // going back closes it, as on any phone
 }
+if (history.state?.sheet) history.replaceState(null, '');
+addEventListener('popstate', () => { if ($('#sheet').open) $('#sheet').close(); });
+$('#sheet').addEventListener('close', () => { if (history.state?.sheet) history.back(); });
 $('#sheet').addEventListener('click', (event) => { if (event.target === $('#sheet')) $('#sheet').close(); });
-narrow.addEventListener('change', () => { if ($('#sheet').open) $('#sheet').close(); mark(); if (data) beside(data.projects.find((one) => one.key === picked), data.now, true); });
+narrow.addEventListener('change', () => { if ($('#sheet').open) $('#sheet').close(); shown.key = null; mark(); if (data) beside(data.projects.find((one) => one.key === picked), data.now); });
 $('#main').addEventListener('keydown', (event) => {
   const now = event.target.closest?.('.tile');
   const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], Home: [-999, 0], End: [999, 0] }[event.key];
@@ -218,6 +250,13 @@ $('#main').addEventListener('keydown', (event) => {
   pick(to.dataset.key, { focus: true });
 });
 for (const what of ['pointermove', 'pointerdown', 'keydown', 'wheel']) $('#main').addEventListener(what, (event) => { if (event.target.closest?.('.run')) touched = Date.now(); }, { passive: true });
+
+// What stands above and under the rows is made once. Only its words change, so the rows never leave the page.
+const words = (one, text) => { if (one.textContent !== text) one.textContent = text; };
+const top = el('header.first', {}, el('div', {}, el('h1'), el('p.sub')), app ? el('button.btn', { type: 'button', on: openPhone }, 'Phone') : null);
+const none = el('p.mute', { hidden: '' });
+const more = el('p.mute', { hidden: '' });
+let back = own; // came back from a project: then its cover is where it was left
 
 function draw(got) {
   data = got;
@@ -239,30 +278,33 @@ function draw(got) {
   const title = needs ? `${count(needs, 'thing')} ${needs === 1 ? 'needs' : 'need'} you${asks > 1 ? `, in ${asks} projects` : ''}` : reading || asking ? 'Looking at your projects…' : 'Nothing needs you';
   const sub = `${busy ? `${count(busy, 'agent')} at work in ${count(spots, 'project')}.` : order.length ? 'No agent is at work on a board right now.' : ''}${asking ? ' Asking GitHub what waits for you…' : ''}${github ? ` ${github}` : ''}`;
   const main = $('#main');
-  const shape = JSON.stringify([title, sub, data.more, !order.length]);
-  if (shape !== drawn) {
-    drawn = shape;
-    const had = document.activeElement?.dataset?.key === 'phone';
-    main.replaceChildren(el('header.first', {}, el('div', {}, el('h1', {}, title), el('p.sub', {}, sub)), app ? el('button.btn', { type: 'button', 'data-key': 'phone', on: openPhone }, 'Phone') : null), ...[...lines.values()].map(({ line }) => line).filter((line) => line.isConnected),
-      order.length ? '' : el('p.mute', {}, 'No project with a board was found on this computer. In a project: node .agent-board/board.mjs init'),
-      data.more ? el('p.mute', {}, `${data.more} more ${data.more === 1 ? "isn't" : "aren't"} shown. Start it with --in and a folder to see those.`) : '');
-    if (had) $('[data-key=phone]')?.focus();
-  }
+  if (!top.isConnected) main.replaceChildren(top, none, more);
+  words(top.querySelector('h1'), title);
+  words(top.querySelector('.sub'), sub.trim());
+  none.hidden = !!order.length;
+  words(none, 'No project with a board was found on this computer. In a project: node .agent-board/board.mjs init');
+  more.hidden = !data.more;
+  words(more, data.more ? `${data.more} more ${data.more === 1 ? "isn't" : "aren't"} shown. Start it with --in and a folder to see those.` : '');
   const hand = document.activeElement?.closest?.('.tile');
   const lefts = [...lines.values()].map(({ run }) => [run, run.scrollLeft]);
   const rows = shelve(order, now);
-  const there = [...main.querySelectorAll(':scope > .line')];
-  if (rows.length !== there.length || rows.some((line, i) => there[i] !== line)) {
-    for (const line of there) if (!rows.includes(line)) line.remove();
-    let after = main.querySelector('.first');
-    for (const line of rows) { if (after.nextElementSibling !== line) after.after(line); after = line; }
-    for (const [run, left] of lefts) if (run.scrollLeft !== left) run.scrollLeft = left;
-  }
+  for (const line of main.querySelectorAll(':scope > .line')) if (!rows.includes(line)) line.remove();
+  let after = top;
+  for (const line of rows) { if (after.nextElementSibling !== line) after.after(line); after = line; }
+  for (const [run, left] of lefts) if (run.scrollLeft !== left) run.scrollLeft = left;
   if (hand && document.activeElement !== hand && hand.isConnected) hand.focus({ preventScroll: true });
+  if ($('#sheet').open && !order.some((one) => one.key === picked)) $('#sheet').close(); // it's gone, and another one would be a surprise
   if (!order.some((one) => one.key === picked) || (!own && performance.now() < 20_000 && !$('#beside').scrollTop && !$('#beside').contains(document.activeElement))) picked = places.size ? [...places].sort((a, b) => ROWS.findIndex(([id]) => id === a[1]) - ROWS.findIndex(([id]) => id === b[1]))[0][0] : null;
   mark();
   beside(order.find((one) => one.key === picked), now);
   if (picked && !narrow.matches) void fetchReadme(picked);
+  if (hand && !hand.isConnected && document.activeElement === document.body) tiles.get(picked)?.one.focus({ preventScroll: true }); // its project is gone
+  if (back && places.size) {
+    back = false;
+    const one = tiles.get(picked)?.one;
+    one?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (document.activeElement === document.body) one?.focus({ preventScroll: true, focusVisible: false });
+  }
 }
 
 // --- Your phone ---

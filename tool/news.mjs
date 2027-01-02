@@ -339,6 +339,7 @@ function refused({ error, stderr }, said, path) {
   const words = `${stderr ?? ''} ${said ?? ''}`;
   if (error?.code === 'ENOENT') return "GitHub's own small app is missing. Ask one of your agents: \"Install gh from cli.github.com and help me sign in.\"";
   if (error?.code === 'ETIMEDOUT') return 'GitHub is slow right now. It is asked again by itself.';
+  if (/secondary rate limit/i.test(words)) return 'GitHub asks us to wait a minute. It is asked again by itself.';
   if (/rate limit/i.test(words)) return 'GitHub takes no more questions from you for now. Try again in an hour.';
   if (/auth login|bad credentials|HTTP 401/i.test(words)) return 'Sign in to GitHub with: gh auth login';
   if (/could not resolve to a repository|HTTP 404/i.test(words)) return `Your GitHub account can't see ${path}. Look which account is signed in with: gh auth status`;

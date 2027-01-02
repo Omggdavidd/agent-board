@@ -267,7 +267,7 @@ function together({ all, more }, first) {
     const base = { key: one.key, name: name.get(one), problem };
     if (!brief) return { ...base, waiting: !problem };
     const late = !first && !problem && Date.now() - (one.good ?? 0) > LATE;
-    return { ...base, color: brief.color, counts: brief.counts, about: brief.about ?? null, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, busy: brief.busy, hub: brief.hub, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
+    return { ...base, color: brief.color, counts: brief.counts, about: brief.about ?? null, ...(brief.readme === undefined ? {} : { readme: brief.readme }), last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, busy: brief.busy, hub: brief.hub, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
   };
   return {
     now: Date.now(),
@@ -347,7 +347,7 @@ function news(told) {
 
 const ALL = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>All projects</title><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/all.css"></head>
-<body class="everything"><div id="opening"></div><div class="shelf"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><aside id="beside" aria-label="The project" hidden></aside></div><dialog id="sheet" aria-label="The project"></dialog><dialog id="box" aria-label="Your phone"></dialog><p id="old" role="status" hidden></p>
+<body class="everything"><div id="opening"></div><div class="shelf"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><aside id="beside" aria-label="The project" hidden></aside></div><p id="how" hidden></p><dialog id="sheet" aria-label="The project"></dialog><dialog id="box" aria-label="Your phone"></dialog><p id="old" role="status" hidden></p>
 <script type="module" src="/all-opening.mjs"></script><script type="module" src="/all-browser.mjs"></script></body></html>`;
 const ALL_FILES = new Set(['/all-browser.mjs', '/all-opening.mjs', '/opening.mjs', '/home-scene.mjs']);
 const OWN_FILES = new Set(['first.json', 'home.json', 'github.json', 'limits.json', 'me']);
@@ -418,7 +418,7 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
     if (!file) return [200, 'text/html', dress(HTML).replace(/<body[^>]*/, (tag) => `${tag} data-name="${(names(found.all).get(one) ?? one.name).replace(/[&<>"]/g, (sign) => `&#${sign.charCodeAt()};`)}"`)];
     if (file === 'simple') return [200, ...asset('/')];
     if (OWN_FILES.has(file.split('?')[0])) return own.ask(one.root, `/${file}`);
-    if (file === 'readme.json') return json((await ask(one.root, 'readme')).readme ?? null);
+    if (file === 'readme.json') { const { readme } = await ask(one.root, 'readme'); return readme === undefined ? [503, 'text/plain', "Its README can't be read right now."] : json(readme); }
     if (file.startsWith('art/')) { const { art } = await ask(one.root, `art ${file.slice(4)}`); return art ? [200, art[0], Buffer.from(art[1])] : null; }
     if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
     const inTime = await within(NEW, [file === 'board.json' ? fresh(one, 'board', OWN) : fresh(one, 'last', 0)]);

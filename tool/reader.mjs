@@ -15,6 +15,8 @@ const NEWS = 20; // more than the page shows of one project
 const MOST = 100; // tasks of one kind, as on a project's own page
 const boards = new Map();
 const readmes = new Map();
+/** Whether it has one, and its first words. A README that can't be read costs only itself, never the board. */
+const about = (root) => { try { const one = readme(root); return { about: one?.what ?? null, readme: !!one }; } catch { return { about: null }; } };
 const readme = (root) => { const now = readmeOf(root, readmes.get(root)); readmes.set(root, now); return now; };
 
 /** A project's times by this computer's clock: its board goes by the clock of the place it's kept. */
@@ -76,7 +78,7 @@ parentPort.on('message', ({ id, root, what }) => {
     const board = what === 'last' ? read.last() : read.load({ logins: what === 'board' });
     const page = forPage(board, read.log, null);
     const ahead = Math.round((read.log.now() - Date.now()) / 1000) * 1000;
-    answer = { problem: what === 'last' ? null : read.problem, brief: { ...here(brief(page, board, read.log), ahead), about: readme(root)?.what ?? null }, ...(what === 'brief' ? {} : { page }) };
+    answer = { problem: what === 'last' ? null : read.problem, brief: { ...here(brief(page, board, read.log), ahead), ...about(root) }, ...(what === 'brief' ? {} : { page }) };
   } catch (error) {
     answer = { problem: error.message };
   }

@@ -33,13 +33,25 @@ describe('a README as plain pieces', () => {
     assert.equal(pictures.length, 0, 'nothing from another site');
   });
 
+  it('takes the first words under the title, short or not, and never the licence', () => {
+    for (const [text, what] of [['# Foo\n\nA tiny shop.', 'A tiny shop.'], ['# 請求書\n\n小さなスタジオのためのアプリ。', '小さなスタジオのためのアプリ。'], ['# X\n\n- one\n\n## License\n\nReleased under a licence that you can read in the file.', null], ['# X\n\n## What it is\n\nA page that shows what is ripe in your garden.', 'A page that shows what is ripe in your garden.']]) assert.equal(readReadme(text).what, what);
+  });
+
+  it('says where a link goes when its words name another place, and hides no sign in code', () => {
+    const [login] = readReadme('[https://github.com/login](https://evil.test/x)').pieces[0].p;
+    assert.deepEqual(login, { t: 'https://github.com/login (evil.test)', a: 'https://evil.test/x' });
+    assert.equal(readReadme('[https://github.com/a](https://github.com/b)').pieces[0].p[0].t, 'https://github.com/a');
+    assert.equal(readReadme('[x](https://me:pw@ok.test/)').pieces[0].p[0].a, undefined);
+    for (const text of ['```\n  npm i x \u202e\u2066// y\u200b\n```', '    npm i x \u202e\u0007// y']) assert.match(readReadme(text).pieces[0].code, /^ *npm i x \/\/ y$/);
+  });
+
   it('makes a link only of what starts with http', () => {
     const links = readReadme('# A\n\n[a](javascript:alert(1)) [b](data:text/html,x) [c](file:///etc/passwd) [d](//evil.test) [e](https://ok.test) [f](JaVaScRiPt:x)\n').pieces.flatMap((one) => one.p ?? []).filter((one) => one.a).map((one) => one.a);
     assert.deepEqual(links, ['https://ok.test/']);
   });
 
   it('is quick with text made to be slow, and with a very long one', () => {
-    for (const text of ['*'.repeat(50_000), '['.repeat(50_000), '<'.repeat(50_000), '_a'.repeat(30_000), '`'.repeat(50_001), '|'.repeat(50_000), `${'![a]('.repeat(9_000)}`, '<!--'.repeat(20_000), '- '.repeat(40_000), `${' '.repeat(60_000)}x`, 'word '.repeat(400_000), '**a'.repeat(20_000), `# A\n\n${'a_b*c'.repeat(10_000)}`]) {
+    for (const text of ['*'.repeat(50_000), '['.repeat(50_000), '<'.repeat(50_000), '_a'.repeat(30_000), '`'.repeat(50_001), '|'.repeat(50_000), `${'![a]('.repeat(9_000)}`, '<!--'.repeat(20_000), '- '.repeat(40_000), `${' '.repeat(60_000)}x`, 'word '.repeat(400_000), '**a'.repeat(20_000), `# a${' '.repeat(190_000)}b`, `a|b\n${' '.repeat(190_000)}x|`, '<a '.repeat(60_000), '<p '.repeat(60_000), '<img '.repeat(40_000), `# a ${'#'.repeat(150_000)}x`, `# a\n\n${`${' '.repeat(39)}x`.repeat(4_000)}`, '<h1>'.repeat(40_000), '<summary>'.repeat(20_000), 'a.'.repeat(60_000), `# A\n\n${'a_b*c'.repeat(10_000)}`]) {
       const began = performance.now();
       readReadme(text);
       const took = performance.now() - began;
