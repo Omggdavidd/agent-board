@@ -206,21 +206,35 @@ describe('the page for one person', () => {
     const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
     const first = home(at(), { ...options, hub: async (part) => ({ part, at: part === 'issues' ? new Date(made).toISOString() : made + 5 }) });
     assert.equal((await see(first, '/first.json')).saved, undefined, 'nothing was kept yet');
-    await wait();
     await see(first, '/home.json');
     await see(first, '/github.json');
     await wait(); // whoever looked may have left by now: it's kept all the same
+    const kept = JSON.parse(readFileSync(path.join(dir, '.git/agent-board/page'), 'utf8'));
+    assert.deepEqual([kept.page.saved, Object.keys(kept.hub).sort()], [undefined, ['issues', 'news']]);
+
     let asked = 0;
-    const again = home(at(), { ...options, count: { look: () => ({ usage: null, counting: {} }), logs: () => [] }, apps: () => new Promise(() => {}), hub: async () => { asked += 1; return { problem: 'GitHub could not be asked.' }; } });
+    let answers;
+    const again = home(at(), { ...options, fetching: () => new Promise((done) => { answers = done; }), count: { look: () => ({ usage: null, counting: {} }), logs: () => [] }, apps: () => new Promise(() => {}), hub: async () => { asked += 1; return { problem: 'GitHub could not be asked.' }; } });
     const old = await see(again, '/first.json');
-    assert.equal(old.saved, made, 'as old as the oldest thing on it');
+    assert.deepEqual([old.saved, old.hub.issues.saved, old.hub.news.saved, old.hub.news.failed], [kept.at, made, made + 5, undefined]);
     assert.deepEqual([old.groups.working[0].id, old.hub.news.part, old.agents[0].app, old.stats.usage.at, Object.keys(old.chats).length, asked], ['api/limits', 'news', 'Codex', 1, 0, 0]);
     const now = await see(again, '/home.json');
-    assert.deepEqual([now.saved, now.agents[0].app, now.stats.usage.at], [undefined, 'Codex', 1], 'and it stays until the new one is known');
+    assert.deepEqual([now.saved, now.agents[0].app, now.stats.usage.at], [kept.at, 'Codex', 1], 'read here, but not confirmed by the place where the board is kept');
+    assert.equal((await see(again, '/first.json')).saved, kept.at, 'also when the page is loaded again');
+    answers({ problem: "The board couldn't be read from origin: fatal: '/x/shop.git' does not appear to be a git repository. Check that this works, then try again: git fetch origin" });
     assert.equal((await see(again, '/github.json')).reading, true);
     await wait();
+    const late = await see(again, '/home.json');
+    assert.equal(late.saved, undefined);
+    assert.match(late.problem, /^The board can't be reached just now\./, "not git's own words");
+    assert.equal(JSON.parse(readFileSync(path.join(dir, '.git/agent-board/page'), 'utf8')).at, kept.at, 'an old copy is not kept as if it were new');
     const hub = await see(again, '/github.json');
-    assert.deepEqual([hub.reading, hub.news.part, asked], [false, 'news', 2], 'what was known is better than that it could not be asked');
+    assert.deepEqual([hub.reading, hub.news.part, hub.news.saved, hub.news.failed, asked], [false, 'news', made + 5, 'GitHub could not be asked.', 2], 'what was known is better than nothing, and it says that it is old');
+    for (const broken of ['{}', '[]', '{"hub":{}}', '{"at":1,"page":{"groups":null}}', '{"at"']) {
+      writeFileSync(path.join(dir, '.git/agent-board/page'), broken);
+      const page = home(at(), { ...options, hub: async () => null });
+      assert.equal((await see(page, '/first.json')).groups.working.length, 1, broken);
+    }
   });
   it('asks the apps what is left only when someone looks at that, and once', async () => {
     const names = async () => { const { apps, asking } = JSON.parse((await call('/limits.json')).text); return [apps.map((one) => one.app).join(), asking]; };

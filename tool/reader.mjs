@@ -4,7 +4,9 @@ import { existsSync } from 'node:fs';
 import { parentPort } from 'node:worker_threads';
 import { tokens } from './known.mjs';
 import { forPage, reading } from './page.mjs';
+import { place } from './github.mjs';
 import { needsOf, tasksOf, teamOf } from './home-view.mjs';
+import { newsOf } from './home.mjs';
 import { boardIn, stamp } from './projects.mjs';
 
 const NEWS = 20; // more than the page shows of one project
@@ -23,9 +25,12 @@ function going(page, log) {
   const tasks = tasksOf(page);
   const team = teamOf(tasks, { person, now: page.now }).filter((one) => one.live);
   const today = new Date(page.now).toDateString();
+  const news = newsOf(log);
   return {
-    needs: needsOf(tasks, person, log.recall('page')?.hub?.news?.waiting ?? [], page.now, page.decide).map(({ id, kind, title }) => ({ id, kind, title: String(title).slice(0, 300) })),
-    team: team.slice(0, 6).map(({ key, app, person: whose, mood, says, live }) => ({ key, app, person: whose, mood, says, live })),
+    needs: needsOf(tasks, person, news.waiting, page.now, page.decide).map(({ id, kind, title }) => ({ id, kind, title: String(title).slice(0, 300) })),
+    team: team.slice(0, 6).map(({ key, app, person: whose, mine, mood, says }) => ({ key, app, person: whose, mine, mood, says })),
+    busy: team.reduce((n, one) => n + one.sessions.filter((s) => s.mood !== 'ask').length, 0), // who only waits for an answer isn't at work
+    hub: place(log) ? { at: news.at, failed: news.failed } : null,
     today: tasks.filter((t) => t.is === 'done' && new Date(t.at).toDateString() === today).length,
   };
 }

@@ -27,7 +27,7 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 
 - **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
 - **On your computer:** `node .agent-board/board.mjs page` opens [your own page](#your-own-page): what needs you, what each agent does now, your GitHub issues sorted, the finished work with its proof, and what it all used. The short version of it, as on GitHub, is at `/simple`.
-- **All your projects:** `node .agent-board/board.mjs page --all` puts every project on this computer that has a board on one page, in your browser. On a Mac there is [an app](#the-app-and-your-phone) for it. It shows how each stands, and what needs someone, waits for a check or is being worked on in any of them. Click a project for its own page. It looks four folders deep in your home folder and next to the project you're in. On a Mac it leaves out Documents, Desktop, Downloads and the like, because macOS would ask you about each; `page --in ~/Documents` looks in the folder you name instead. Two clones of one project count once. Nothing is sent anywhere, and no board says what else you work on.
+- **All your projects:** `node .agent-board/board.mjs page --all` puts every project on this computer that has a board on one page, in your browser. On a Mac there is [an app](#the-app-and-your-phone) for it. It shows what needs you in any of them, on the board and on GitHub, and who is at work where. Click a project for its own page. The longer version, with every task, is at `/simple`. It looks four folders deep in your home folder and next to the project you're in. On a Mac it leaves out Documents, Desktop, Downloads and the like, because macOS would ask you about each; `page --in ~/Documents` looks in the folder you name instead. Two clones of one project count once. Nothing is sent anywhere, and no board says what else you work on.
 - **At an address of your own:** `server.mjs` shows the same page from any host that runs Node, behind a password. See [hosting](hosting.md).
 - **In a terminal:** `status`, `status --area api` for one part of the work, or `show <task>`. `log` lists the last things that happened.
 
@@ -48,7 +48,7 @@ It opens with what needs you in any project, then your projects and who is at wo
 - It's off until you turn it on, and off again when the last phone is removed.
 - A phone can look, and change nothing.
 - A code works once, for five minutes, and ten wrong ones end it. Each phone has its own key. Remove a phone in the app and it's out.
-- On Wi-Fi it's only open where you connected a phone before, so not in a café by accident.
+- On Wi-Fi it's only open where you connected a phone before, so not in a café by accident. The app looks every ten seconds which network you are on.
 - Your Mac has to be awake, with the app open.
 - **Over Wi-Fi it isn't encrypted.** Someone on the same network with the right tools could read along, and use what they read to look too. Use a Wi-Fi you trust, or Tailscale, which encrypts it.
 - Any program that runs as you on your Mac can read what the app reads, as without it.

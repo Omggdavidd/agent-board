@@ -85,7 +85,7 @@ describe('the app', () => {
       assert.match(await (await fetch(url)).text(), /<body data-app class="everything">/);
       const one = await (await fetch(`${url}/board.json`)).json();
       assert.equal(one.projects.length, 1);
-      assert.match(await (await fetch(`${url}/p/${one.projects[0].key}/`)).text(), /<body data-app>/);
+      assert.match(await (await fetch(`${url}/p/${one.projects[0].key}/`)).text(), /<body data-app[ >]/);
       child.stdin.write('phone\n');
       assert.equal((await wait((said) => said.phone)).phone.on, false);
       for (const address of ['/phone', '/phone/on', '/?phone on', '/join']) assert.ok((await fetch(url + address, { method: 'POST' })).status >= 400);

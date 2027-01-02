@@ -79,15 +79,17 @@ const tab = ([key, label]) => {
 const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key) }, mini(one.app, one.mood, 24, one.key), el('span', {}, el('b', {}, one.app ?? one.person), el(`span${one.mood === 'ask' ? '.ask' : ''}`, {}, one.mine ? one.says : `${one.person}: ${one.says}`)));
 const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
 function frame() {
-  const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
+  const key = JSON.stringify([S.page, S.needs.length, ready().length, called(), S.team.map((one) => [one.key, one.mood, one.says])]);
   redraw($('#side'), key, [project(), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, document.body.dataset.phone ? 'Runs on your computer. Only the phones you connected can look too.' : 'Runs on your computer. Nobody can open it from elsewhere.'))]);
   redraw($('#tabs'), key, PAGES.map(tab));
-  document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? (S.page === 'guide' ? 'How it works' : 'Start work')}, ${S.data.repo}`;
+  document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? (S.page === 'guide' ? 'How it works' : 'Start work')}, ${called()}`;
 }
 const GONE = document.body.dataset.phone === 'here' ? 'Your Mac does not answer. Is it awake, and the app open?' : 'app' in document.body.dataset ? 'It has stopped. Quit the app and open it again.' : 'This page has stopped. Start it again in your terminal.';
+/** As it's called on the page with all of them, where two of one name are told apart. */
+const called = () => document.body.dataset.name ?? S.data.settings?.name ?? S.data.repo;
 /** The project's name, and under the app the way back to all of them. */
 const MANY = location.pathname.startsWith('/p/');
-const project = () => (MANY ? el('a.project.back', { href: '/' }, svg('svg', { viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: 'M12.5 4.5 7 10l5.5 5.5' })), el('span', {}, el('small', {}, 'All projects'), S.data.repo)) : el('div.project', {}, S.data.repo));
+const project = () => (MANY ? el('a.project.back', { href: '/' }, svg('svg', { viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: 'M12.5 4.5 7 10l5.5 5.5' })), el('span', {}, el('small', {}, 'All projects'), called())) : el('div.project', {}, called()));
 const helps = () => el('button.help', { type: 'button', on: () => go('guide'), 'aria-current': S.page === 'guide' && 'page' }, 'How it works');
 const topbar = () => el('div.topbar', {}, project(), helps(), el('button.start', { type: 'button', on: () => go('start') }, 'Start work'));
 function go(page) { location.hash = page; }
@@ -518,7 +520,12 @@ const VIEWS = { today, work, agents, wall, stats, start, guide };
 
 // --- Keeping up ---
 
-async function ask(url) { const got = await fetch(url); if (!got.ok) throw new Error(String(got.status)); return got.json(); }
+async function ask(url) {
+  const got = await fetch(url);
+  if (got.status === 401) location.reload(); // this phone was taken off the list: then it's asked for a code
+  if (!got.ok) throw Object.assign(new Error(String(got.status)), { said: got.status === 503 ? await got.text() : null });
+  return got.json();
+}
 let drawn = '';
 /** Only what changed is drawn again, and never under someone who is reading a dialog or typing. */
 function update(moves) {
@@ -532,28 +539,40 @@ function update(moves) {
 }
 async function turn() {
   if (!document.hidden) {
-    try { update(know(await ask('home.json'))); if (older.board) { older.board = false; saysOld(); } } catch { const at = $('[data-working]'); if (at) at.textContent = GONE; }
+    try { const data = await ask('home.json'); gone = null; update(know(data)); } catch (error) { gone = error.said ?? GONE; const at = $('[data-working]'); if (at) at.textContent = gone; }
+    note();
   }
   setTimeout(turn, 4_000);
 }
 async function hub() {
   let soon = 30_000;
   if (!document.hidden || !S.hub) {
-    try { const got = await ask('github.json'); if (got.reading) soon = 1_500; else if (older.hub) { older.hub = false; saysOld(); } S.hub = { ...got, at: `${got.news?.at ?? ''}${got.issues?.at ?? ''}` }; } catch { soon = 15_000; }
+    try { const got = await ask('github.json'); if (got.reading) soon = 1_500; S.hub = { ...got, at: `${got.news?.at ?? ''}${got.issues?.at ?? ''}` }; } catch { soon = 15_000; }
     if (S.data) update(know(S.data));
+    note();
   }
   setTimeout(hub, soon);
 }
-addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); leave?.(); if (S.data) { draw({ top: true }); } });
+addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); leave?.(); if (S.data) { draw({ top: true }); } note(); });
 addEventListener('resize', wires);
 document.addEventListener('visibilitychange', () => { document.body.classList.toggle('away', document.hidden); if (document.hidden) minis.stop(); if (!document.hidden && S.data) ask('home.json').then((data) => update(know(data)), () => {}); });
 $('#box').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
 S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
-/** While the saved screen shows, it says so: nothing old may pass for new. */
-const old = $('#old');
-const older = { board: false, hub: false };
-const saysOld = () => { old.hidden = !(older.board || older.hub); };
-try { const first = await ask('first.json'); S.hub = first.hub ? { ...first.hub, at: 'saved' } : null; know(first); if (first.saved) { older.board = true; older.hub = !!first.hub; old.textContent = `Saved ${isToday(first.saved, Date.now()) ? 'at' : 'on'} ${when(first.saved)}. Getting the latest…`; setTimeout(saysOld, 800); } update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, `The board could not be read. ${GONE}`)); }
+/** Nothing old may pass for new: this says what is from before, on every page, for as long as it is. */
+let gone = null;
+const began = performance.now();
+function note() {
+  const at = $('#old');
+  const parts = [S.hub?.issues, S.hub?.news].filter((one) => one?.saved);
+  const failed = parts.find((one) => one.failed);
+  const since = Math.min(...[S.data?.saved, ...parts.map((one) => one.saved)].filter(Boolean));
+  const words = gone ?? (S.data?.saved || parts.some((one) => !one.failed) ? `Saved ${isToday(since, Date.now()) ? 'at' : 'on'} ${when(since)}. Getting the latest…` : failed ? `${failed.failed} What you see from there is from ${when(failed.saved)}.` : S.data?.problem && S.page !== 'today' ? `${S.data.problem} This is the last copy.` : '');
+  const text = !gone && performance.now() - began < 800 ? '' : words; // not for what is over at once
+  if (at.textContent !== text) at.textContent = text;
+  at.hidden = !text;
+}
+setTimeout(note, 800);
+try { const first = await ask('first.json'); S.hub = first.hub?.issues || first.hub?.news ? { ...first.hub, at: 'saved' } : null; know(first); update([]); } catch (error) { $('#main').replaceChildren(el('p', { role: 'status' }, error.said ?? `The board could not be read. ${GONE}`)); }
 turn();
 hub();
 askRoom();

@@ -164,7 +164,7 @@ export async function phones({ answer, changed = () => {}, file = fileOf(), port
       if (request.url === '/join') return send(200, 'text/html', JOIN);
       if (!phoneOf(request)) return /text\/html/.test(request.headers.accept ?? '') ? send(401, 'text/html', JOIN) : send(401, 'text/plain', 'This phone is not connected.');
       const [status_, type, text] = (await answer(request.url)) ?? [404, 'text/plain', 'Not here.'];
-      return send(status_, type, type === 'text/html' ? String(text).replace(/<body[^>]*?(?= class|>)/, '<body data-phone="here"') : text);
+      return send(status_, type, type === 'text/html' ? String(text).replace(/<body(?: data-app)?(?: data-phone="on")?/, '<body data-phone="here"') : text);
     } catch {
       return send(500, 'text/plain', 'Something went wrong here.');
     }

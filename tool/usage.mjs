@@ -1,6 +1,7 @@
 // What your agents did on this computer: tokens, what they would cost at API prices, and hours, day by day. It's counted
 // from the logs that Claude Code and Codex keep here themselves. Only numbers, times, model names and the folder a chat
 // ran in are taken from them, never a word of a chat. The count stays on this computer, in a file only you can read.
+import { randomBytes } from 'node:crypto';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -322,8 +323,9 @@ export function counting({ file = keptIn(), every = 60_000, logs = logsHere, thr
   };
   const save = () => {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(`${file}.${process.pid}`, JSON.stringify({ version: VERSION, logs: [...known] }), { mode: 0o600 });
-    renameSync(`${file}.${process.pid}`, file);
+    const temp = `${file}.${process.pid}-${randomBytes(4).toString('hex')}`; // more than one thread of a page can count
+    writeFileSync(temp, JSON.stringify({ version: VERSION, logs: [...known] }), { mode: 0o600 });
+    renameSync(temp, file);
     chmodSync(file, 0o600);
   };
   async function count() {

@@ -63,14 +63,14 @@ export function teamOf(tasks, { person, apps = [], chats = {}, now = Date.now() 
     one.live = live.length;
     for (const t of live) if (!one.sessions.some((s) => s.label === labelOf(t.who))) one.sessions.push({ label: labelOf(t.who), mood: t.is });
     one.mood = !first ? (one.chats || one.helpers ? 'chat' : one.tasks.some((t) => t.quiet) ? 'quiet' : 'free') : first.is;
-    one.says = !first ? (one.chats || one.helpers ? 'In a chat, not on the board' : one.tasks.some((t) => t.quiet) ? 'Went quiet' : one.mine ? 'Free' : 'Nothing in the works') : first.is === 'ask' ? 'Asks you something' : one.sessions.length > 1 ? sessionsSay(one.sessions) : live.length > 1 ? `${live.length} tasks at once` : first.is === 'check' ? (first.by && keyOf(first.by) !== one.key ? `Checking ${first.by.app ?? first.by.person}'s work` : 'Checking') : first.is === 'fix' ? 'Fixing what came back' : 'Building';
+    one.says = !first ? (one.chats || one.helpers ? 'In a chat, not on the board' : one.tasks.some((t) => t.quiet) ? 'Went quiet' : one.mine ? 'Free' : 'Nothing in the works') : first.is === 'ask' ? (one.mine ? 'Asks you something' : 'Waits for an answer') : one.sessions.length > 1 ? sessionsSay(one.sessions, one.mine) : live.length > 1 ? `${live.length} tasks at once` : first.is === 'check' ? (first.by && keyOf(first.by) !== one.key ? `Checking ${first.by.app ?? first.by.person}'s work` : 'Checking') : first.is === 'fix' ? 'Fixing what came back' : 'Building';
   }
   const rank = (one) => (one.mood === 'ask' ? 0 : !['free', 'quiet'].includes(one.mood) ? 1 : one.tasks.length ? 2 : 3);
   return [...all.values()].sort((a, b) => b.mine - a.mine || rank(a) - rank(b) || placeOf(a) - placeOf(b));
 }
 const DOES = [['ask', 'asking you'], ['build', 'building'], ['fix', 'fixing'], ['check', 'checking']];
 /** What the sessions of one app do, in words: "4 sessions building", or "3 building, 1 checking". */
-const sessionsSay = (list) => (list.every((s) => s.mood === list[0].mood) ? `${list.length} sessions ${Object.fromEntries(DOES)[list[0].mood]}` : `${DOES.map(([mood, word]) => [list.filter((s) => s.mood === mood).length, word]).filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(', ')}`);
+const sessionsSay = (list, mine) => (list.every((s) => s.mood === list[0].mood) ? `${list.length} sessions ${Object.fromEntries(DOES)[list[0].mood]}` : `${DOES.map(([mood, word]) => [mood, mood === 'ask' && !mine ? 'waiting for an answer' : word]).map(([mood, word]) => [list.filter((s) => s.mood === mood).length, word]).filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(', ')}`);
 /** Sent back a short while ago, and nobody works on it yet. */
 export const isBack = (t, now) => t.is === 'next' && t.back && !!t.by && now - t.at < 30 * MINUTE;
 /** From this many on, the sessions of one app are one character with a number beside it. */

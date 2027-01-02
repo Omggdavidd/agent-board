@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -110,13 +110,55 @@ describe('all projects on one page', { concurrency: !WINDOWS }, () => {
     try {
       const [blog, one] = page.all.projects;
       assert.deepEqual([blog.needs, blog.team], [[], []]);
-      assert.deepEqual(one.team.map(({ app, mood, live }) => [app, mood, live]), [['Codex', 'ask', 1]]);
+      assert.deepEqual(one.team.map(({ app, mood, mine }) => [app, mood, mine]), [['Codex', 'ask', true]]);
+      assert.deepEqual([one.busy, one.hub], [0, null], 'who waits for an answer is not at work, and this one is not on GitHub');
       assert.deepEqual(one.needs.map(({ kind, title }) => [kind, title]), [['ask', 'Codex asks: Which limit?']]);
       const own = await get(`${page.url}/p/shop/home.json`);
       assert.deepEqual(needsOf(tasksOf(own), own.person).map(({ title }) => title), one.needs.map(({ title }) => title));
       assert.match(await (await fetch(page.url)).text(), /all-browser\.mjs/);
       for (const at of ['/all-browser.mjs', '/home.css', '/home-view.mjs', '/simple', '/p/shop/simple', '/p/shop/first.json']) assert.equal((await fetch(page.url + at)).status, 200, at);
       for (const at of ['/home.json', '/p/nothing/home.json', '/p/shop/usage.mjs', '/app.mjs', '/phone.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
+    } finally {
+      page.close();
+    }
+  });
+
+  it('asks GitHub what waits in each, keeps what it said before, and says when it could not be asked', { skip: WINDOWS && 'its pretend GitHub is a shell script' }, async () => {
+    const home = folder();
+    const bin = folder();
+    writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\necho "error connecting to api.github.com" >&2\nexit 1\n', { mode: 0o755 });
+    const shop = await project(path.join(home, 'shop'));
+    git(shop, 'config', `url.${shop}.git.insteadOf`, 'https://github.com/sam/shop.git');
+    git(shop, 'remote', 'set-url', 'origin', 'https://github.com/sam/shop.git');
+    const before = Date.now() - 86_400_000;
+    const kept = path.join(shop, '.git/agent-board/waiting');
+    mkdirSync(path.dirname(kept), { recursive: true });
+    writeFileSync(kept, JSON.stringify({ asked: before, failed: null, news: { at: before, waiting: [{ kind: 'review', number: 41, text: 'Kim waits for your review of change 41.', why: '', at: before }] } }));
+    const was = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${was}`;
+    const page = await open(home);
+    try {
+      let one = page.all.projects[0];
+      assert.deepEqual([one.needs.length, one.hub], [1, { at: before, failed: null }], 'from before, and it says from when');
+      for (let i = 0; i < 60 && !one.hub.failed; i += 1) { await new Promise((done) => setTimeout(done, 200)); [one] = (await get(`${page.url}/board.json`)).projects; }
+      assert.match(one.hub.failed, /^GitHub can't be reached/);
+      assert.deepEqual([one.hub.at, one.needs[0].title], [before, 'Kim waits for your review of change 41.']);
+    } finally {
+      process.env.PATH = was;
+      page.close();
+    }
+  });
+
+  it('keeps every open project going, also more than it would keep ready, and says it when a folder is gone', async () => {
+    const home = folder();
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    await Promise.all(names.map((name) => project(path.join(home, name))));
+    const page = await open(home);
+    try {
+      for (let round = 0; round < 3; round += 1) assert.deepEqual(await Promise.all(names.map(async (name) => (await fetch(`${page.url}/p/${name}/home.json`)).status)), names.map(() => 200));
+      renameSync(path.join(home, 'a'), path.join(folder(), 'a'));
+      const gone = await fetch(`${page.url}/p/a/home.json`);
+      assert.deepEqual([gone.status, (await gone.text()).slice(0, 29)], [503, "This project's folder is gone"]);
     } finally {
       page.close();
     }

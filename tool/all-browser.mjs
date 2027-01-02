@@ -19,6 +19,8 @@ const QUIET = 3 * 86_400_000; // nothing happened for so long: it stands with th
 const app = window.webkit?.messageHandlers?.board;
 const ends = { here: 'Your Mac does not answer. Is it awake, and the app open?', app: 'It has stopped. Quit the app and open it again.', page: 'This page has stopped. Start it again in your terminal.' }[document.body.dataset.phone === 'here' ? 'here' : 'app' in document.body.dataset ? 'app' : 'page'];
 const FEW = 4;
+const STALE = 12 * 60_000; // what GitHub said longer ago is asked again, and until then the page says so
+const when = (at) => { const then = new Date(at); return then.toDateString() === new Date().toDateString() ? then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : Date.now() - at < 6 * 86_400_000 ? then.toLocaleDateString('en-GB', { weekday: 'long' }) : then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }); };
 let all = false;
 let every = false; // all that needs you, or the first few
 let drawn = '';
@@ -28,7 +30,9 @@ const stir = (one, now) => one.needs?.length || one.team?.length || now - at(one
 
 function row(one, now) {
   const team = one.team ?? [];
-  const says = one.waiting ? 'Reading…' : one.problem ? short(one.problem, 120) : team.length ? team.slice(0, 3).map((a) => `${a.app ?? a.person}: ${a.says}`).join(' · ') : one.last ? `Nobody at work. Last change ${ago(now - at(one))}.` : 'Nothing on the board yet.';
+  const says = one.waiting ? 'Reading…' : one.problem && !one.counts ? short(one.problem.replace(/:? *\b(?:fatal|error):.*$/s, '.'), 120)
+    : one.problem ? "Can't be reached just now. This is the last copy." : one.late ? 'No answer yet. This is the last copy.'
+    : team.length ? team.slice(0, 3).map((a) => `${a.mine || !a.app ? '' : `${a.person}'s `}${a.app ?? a.person}: ${a.says}`).join(' · ') : one.last ? `Nobody at work on the board. Last change ${ago(now - at(one))}.` : 'Nothing on the board yet.';
   const needs = one.needs?.length ?? 0;
   return el('a.place', { href: `p/${one.key}/`, 'data-key': one.key },
     el('span.what', {}, el('b', {}, one.name), el('small', { class: one.problem ? 'flag' : null }, says)),
@@ -40,23 +44,29 @@ function draw(data) {
   const { now } = data;
   const order = [...data.projects].sort((a, b) => !!b.needs?.length - !!a.needs?.length || !!b.team?.length - !!a.team?.length || at(b) - at(a) || a.name.localeCompare(b.name));
   const needs = order.flatMap((one) => (one.needs ?? []).map((need) => ({ ...need, one })));
-  const busy = order.reduce((n, one) => n + (one.team ?? []).reduce((m, a) => m + a.live, 0), 0);
-  const places = order.filter((one) => one.team?.length).length;
+  const known = order.filter((one) => one.counts && !one.problem && !one.late); // who was at work in an old copy may be long gone
+  const busy = known.reduce((n, one) => n + (one.busy ?? 0), 0);
+  const places = known.filter((one) => one.busy).length;
+  const hubs = order.map((one) => one.hub).filter(Boolean);
+  const failed = hubs.filter((hub) => hub.failed);
+  const asking = hubs.some((hub) => !hub.failed && !(now - hub.at < STALE));
+  const since = Math.min(...failed.map((hub) => hub.at).filter(Boolean));
+  const github = failed.length ? `GitHub could not be asked${failed.length < hubs.length ? ` about ${count(failed.length, 'project')}` : ''}${Number.isFinite(since) ? `, so what waits there is from ${when(since)}` : ', so what waits there is missing'}.` : '';
   const live = order.filter((one) => stir(one, now));
   const rest = order.filter((one) => !stir(one, now));
-  const shape = JSON.stringify([all, every, needs.map((n) => [n.title, n.one.key]), order.map((one) => [one.key, one.name, one.problem, one.waiting, one.today, one.team, one.needs?.length, ago(now - at(one))]), data.more]);
+  const shape = JSON.stringify([all, every, needs.map((n) => [n.title, n.one.key]), order.map((one) => [one.key, one.name, one.problem, one.waiting, one.today, one.team, one.needs?.length, ago(now - at(one))]), data.more, asking, github]);
   document.title = `${needs.length ? `(${needs.length}) ` : ''}All projects`;
   if (shape === drawn) return;
   drawn = shape;
   const had = document.activeElement?.closest?.('[data-key]')?.dataset.key;
   const reading = order.some((one) => one.waiting);
   $('#main').replaceChildren(
-    el('header.first', {}, el('div', {}, el('h1', {}, needs.length ? `${count(needs.length, 'thing')} ${needs.length === 1 ? 'needs' : 'need'} you` : reading ? 'Looking at your projects…' : 'Nothing needs you'),
-      el('p.sub', {}, busy ? `${count(busy, 'agent')} at work in ${count(places, 'project')}.` : order.length ? 'No agent is at work right now.' : '')), app ? el('button.btn', { type: 'button', 'data-key': 'phone', on: openPhone }, 'Phone') : null),
+    el('header.first', {}, el('div', {}, el('h1', {}, needs.length ? `${count(needs.length, 'thing')} ${needs.length === 1 ? 'needs' : 'need'} you` : reading || asking ? 'Looking at your projects…' : 'Nothing needs you'),
+      el('p.sub', {}, busy ? `${count(busy, 'agent')} at work in ${count(places, 'project')}.` : order.length ? 'No agent is at work on a board right now.' : '', asking ? ' Asking GitHub what waits for you…' : '', github ? ` ${github}` : '')), app ? el('button.btn', { type: 'button', 'data-key': 'phone', on: openPhone }, 'Phone') : null),
     needs.length ? el('section.sec', { 'aria-label': 'What needs you' }, el('div.needs', {}, needs.slice(0, every || needs.length === FEW + 1 ? 99 : FEW).map((need) => el('a.need.go', { href: `p/${need.one.key}/`, 'data-key': `need-${need.one.key}-${need.id}` }, el('span', {}, el('b', {}, short(need.title)), el('p', {}, need.one.name)), el('span.btn', {}, 'Open')))), needs.length > FEW + 1 ? el('button.link', { type: 'button', 'data-key': 'every', 'aria-expanded': String(every), on: () => { every = !every; draw(data); } }, every ? 'Show fewer' : `Show ${needs.length - FEW} more`) : null) : '',
     order.length ? el('section.sec', {}, el('h2', {}, 'Your projects'), el('div.rows', {}, [...live, ...(all || !live.length ? rest : [])].map((one) => row(one, now))),
       rest.length && live.length ? el('button.link', { type: 'button', 'data-key': 'all', 'aria-expanded': String(all), on: () => { all = !all; draw(data); } }, all ? 'Show fewer' : `Show ${count(rest.length, 'quiet one')}`) : null,
-      data.more ? el('p.mute', {}, `${data.more} more aren't shown. Start it with --in and a folder to see those.`) : null)
+      data.more ? el('p.mute', {}, `${data.more} more ${data.more === 1 ? "isn't" : "aren't"} shown. Start it with --in and a folder to see those.`) : null)
       : el('p.mute', {}, 'No project with a board was found on this computer. In a project: node .agent-board/board.mjs init'));
   if (had) [...document.querySelectorAll('[data-key]')].find((one) => one.dataset.key === had)?.focus({ preventScroll: true });
 }
@@ -100,7 +110,7 @@ if (app) {
   say();
 }
 
-async function ask(url) { const got = await fetch(url); if (!got.ok) throw new Error(String(got.status)); return got.json(); }
+async function ask(url) { const got = await fetch(url); if (got.status === 401) location.reload(); if (!got.ok) throw new Error(String(got.status)); return got.json(); }
 async function turn() {
   if (!document.hidden) {
     try { draw(await ask('board.json')); $('#old').hidden = true; } catch { $('#old').hidden = false; $('#old').textContent = ends; }

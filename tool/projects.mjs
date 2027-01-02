@@ -28,8 +28,12 @@ const LATE = 90_000; // older than this is no longer news
 const FIRST = 1_500; // how long the first answer waits for what this computer has
 const NEW = 3_000; // how long every other one waits for news; what comes later is in the next
 const NEWS = 60;
+const SMALL = { maxYoungGenerationSizeMb: 8 }; // what a thread throws away is cleared sooner: with many of them it adds up
+const REST = 60_000; // a reader that had nothing to do for so long ends. The next look starts it again
 const HOMES = 4; // projects whose own page stays ready
 const IDLE = 5 * 60_000; // one that nobody looked at for so long stops
+const OPEN = 15_000; // one that was asked something this recently is on someone's screen: its page asks every 4 seconds
+const GITHUB = 5 * 60_000; // how old what GitHub said of a project may be, while someone looks at all of them
 // Folders macOS asks the person about before a program may look inside. Nobody asked for that question.
 export const PRIVATE = process.platform === 'darwin' ? ['Library', 'Applications', 'Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'] : [];
 
@@ -156,7 +160,8 @@ function list(folders, known, met) {
     } else one.here = true;
     if (one.here) check(one);
   }
-  for (const root of others()) {
+  // By folder and not by what was read last: two of one name keep their own address after a restart.
+  for (const root of others().sort()) {
     const { name, same: at } = meetOnce(root);
     if (known.some((one) => one.here && one.same === at)) continue; // two clones show the same board
     const plain = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project';
@@ -176,6 +181,7 @@ function readers() {
   const lanes = Array.from({ length: AT_ONCE }, () => ({ worker: null, job: null }));
   let last = 0;
   let again;
+  const rest = setInterval(() => { for (const lane of lanes) if (lane.worker && !lane.job && Date.now() - lane.since > REST) { const { worker } = lane; lane.worker = null; lane.roots = null; void worker.terminate(); } }, REST).unref();
   const end = (lane, answer) => {
     clearTimeout(lane.limit);
     lane.job?.done(answer);
@@ -183,7 +189,7 @@ function readers() {
     next();
   };
   const start = (lane) => {
-    const worker = new Worker(new URL('./reader.mjs', import.meta.url));
+    const worker = new Worker(new URL('./reader.mjs', import.meta.url), { resourceLimits: SMALL });
     worker.unref();
     worker.on('message', ({ id, ...answer }) => lane.job?.id === id && end(lane, answer));
     // One board that breaks its reader must not keep the others waiting for good.
@@ -228,6 +234,7 @@ function readers() {
       }),
     close: () => {
       clearTimeout(again);
+      clearInterval(rest);
       for (const lane of lanes) {
         clearTimeout(lane.limit);
         void lane.worker?.terminate();
@@ -258,7 +265,7 @@ function together({ all, more }, first) {
     const base = { key: one.key, name: name.get(one), problem };
     if (!brief) return { ...base, waiting: !problem };
     const late = !first && !problem && Date.now() - (one.good ?? 0) > LATE;
-    return { ...base, color: brief.color, counts: brief.counts, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
+    return { ...base, color: brief.color, counts: brief.counts, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, busy: brief.busy, hub: brief.hub, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
   };
   return {
     now: Date.now(),
@@ -277,15 +284,27 @@ function homes() {
   const open = new Map();
   let last = 0;
   const shut = (root) => { const one = open.get(root); open.delete(root); void one?.worker.terminate(); for (const done of one?.jobs.values() ?? []) done(null); };
-  const tidy = setInterval(() => { for (const [root, one] of open) if (Date.now() - one.at > IDLE) shut(root); }, 60_000).unref();
+  /** Lets go of what nobody looks at, the longest ago first, until there is room. What is on a screen stays. */
+  const room = (most) => { for (const [root, one] of [...open].sort(([, a], [, b]) => a.at - b.at)) if (Date.now() - one.at > IDLE || (open.size > most && Date.now() - one.at > OPEN)) shut(root); };
+  let counter = null;
+  const tidy = setInterval(() => { room(HOMES); if (!open.size) { void counter?.terminate(); counter = null; } }, 60_000).unref();
+  const count = () => {
+    if (counter) return;
+    const worker = new Worker(new URL('./home-count.mjs', import.meta.url), { resourceLimits: SMALL });
+    worker.unref();
+    worker.on('error', () => { if (counter === worker) counter = null; });
+    counter = worker;
+  };
   return {
     ask(root, url) {
+      if (!existsSync(root)) { shut(root); return Promise.resolve([503, 'text/plain', "This project's folder is gone. Was it moved? If so, it's under All projects again in a moment."]); }
       const now = stamp(root);
       if (open.has(root) && open.get(root).stamp !== now) shut(root); // it was moved, or its remote changed
       let one = open.get(root);
       if (!one) {
-        for (const [old] of [...open].sort(([, a], [, b]) => a.at - b.at).slice(0, Math.max(0, open.size - HOMES + 1))) shut(old);
-        const worker = new Worker(new URL('./home-reader.mjs', import.meta.url), { workerData: { root } });
+        room(HOMES - 1);
+        count();
+        const worker = new Worker(new URL('./home-reader.mjs', import.meta.url), { workerData: { root }, resourceLimits: SMALL });
         worker.unref();
         one = { worker, stamp: now, jobs: new Map() };
         open.set(root, one);
@@ -298,9 +317,29 @@ function homes() {
         const limit = setTimeout(() => { one.jobs.delete(id); done(null); }, HANGS).unref();
         one.jobs.set(id, (got) => { clearTimeout(limit); done(got); });
         one.worker.postMessage({ id, url });
-      }).then((got) => got ?? [503, 'text/plain', "This project can't be read right now."]).then(([status, type, body]) => [status, type, typeof body === 'string' ? body : Buffer.from(body)]);
+      }).then((got) => got ?? [503, 'text/plain', "This project can't be read right now. It's tried again by itself."]).then(([status, type, body]) => [status, type, typeof body === 'string' ? body : Buffer.from(body)]);
     },
-    close() { clearInterval(tidy); for (const root of [...open.keys()]) shut(root); },
+    close() { clearInterval(tidy); void counter?.terminate(); for (const root of [...open.keys()]) shut(root); },
+  };
+}
+
+/** What waits on GitHub, asked project by project in a thread of its own. `told` hears which one has an answer. */
+function news(told) {
+  let worker = null;
+  const asked = new Map();
+  return {
+    ask(root) {
+      if (Date.now() - (asked.get(root) ?? 0) < GITHUB) return;
+      asked.set(root, Date.now());
+      if (!worker) {
+        worker = new Worker(new URL('./home-news.mjs', import.meta.url), { resourceLimits: SMALL });
+        worker.unref();
+        worker.on('message', told);
+        worker.on('error', () => { worker = null; });
+      }
+      worker.postMessage({ root, every: GITHUB });
+    },
+    close: () => void worker?.terminate(),
   };
 }
 
@@ -319,6 +358,7 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
   let asked = 0;
   const { ask, close } = readers();
   const own = homes();
+  const hub = news((root) => { const one = known.find((other) => other.root === root); if (one) one.at.brief = 0; }); // what it said is read with the board
   const read = async (one, what) => {
     const turn = (asked += 1);
     const got = await ask(one.root, what, one.fails > 0);
@@ -360,6 +400,7 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
         found = list(folders, known, met);
         looked = Date.now();
       }
+      for (const one of found.all) if (one.brief?.hub) hub.ask(one.root);
       await within(NEW, found.all.map((one) => fresh(one, 'brief', Math.min(EVERY * 2 ** Math.max(0, one.fails - 1), LONGEST))));
       return json(together(found));
     }
@@ -370,7 +411,7 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
     const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|simple|(?:first|home|github|limits|last|board)\.json|me(?:\?\d+)?|shots\/[\w./-]+)$/.exec(address) ?? [];
     const one = key && known.find((project) => project.key === key);
     if (!one) return asset(address) ? [200, ...asset(address)] : null;
-    if (!file) return [200, 'text/html', dress(HTML)];
+    if (!file) return [200, 'text/html', dress(HTML).replace(/<body[^>]*/, (tag) => `${tag} data-name="${(names(found.all).get(one) ?? one.name).replace(/[&<>"]/g, (sign) => `&#${sign.charCodeAt()};`)}"`)];
     if (file === 'simple') return [200, ...asset('/')];
     if (OWN_FILES.has(file.split('?')[0])) return own.ask(one.root, `/${file}`);
     if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
@@ -379,5 +420,5 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
     return json({ ...(one.page ?? { repo: one.name, now: Date.now(), groups: null, accounts: [], findings: [], events: [] }), problem, back: true });
   };
   const { url, port: got, close: end } = await listen(answer, port);
-  return { url, port: got, answer, count: found.all.length + found.more, cut: found.cut, close: () => (close(), own.close(), end()) };
+  return { url, port: got, answer, count: found.all.length + found.more, cut: found.cut, close: () => (close(), own.close(), hub.close(), end()) };
 }

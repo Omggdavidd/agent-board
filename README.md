@@ -127,7 +127,7 @@ Every finished task keeps its proof: who did it, who checked it, and what each o
 
 On a Mac, `node .agent-board/board.mjs app` puts them in [an app you click](docs/details.md#the-app-and-your-phone), and your phone can look at it too, straight from your Mac. Elsewhere, `page --all` opens the same page in your browser, on your computer only. Want a page at an address of your own? [Host it](docs/hosting.md) with one file, behind a password.
 
-![Four projects on one page, with everything that needs someone in any of them](docs/projects.png)
+![Four projects on one page: what needs you, and which agents are at work in each](docs/projects.png)
 
 </details>
 
