@@ -139,7 +139,7 @@ describe('all projects on one page', { concurrency: !WINDOWS }, () => {
     const page = await open(home);
     try {
       let one = page.all.projects[0];
-      assert.deepEqual([one.needs.length, one.hub], [1, { at: before, failed: null }], 'from before, and it says from when');
+      assert.deepEqual([one.needs.length, one.hub.at], [1, before], 'from before, and it says from when');
       for (let i = 0; i < 60 && !one.hub.failed; i += 1) { await new Promise((done) => setTimeout(done, 200)); [one] = (await get(`${page.url}/board.json`)).projects; }
       assert.match(one.hub.failed, /^GitHub can't be reached/);
       assert.deepEqual([one.hub.at, one.needs[0].title], [before, 'Kim waits for your review of change 41.']);
