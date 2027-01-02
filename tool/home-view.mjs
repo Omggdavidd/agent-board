@@ -104,7 +104,7 @@ export function needsOf(tasks, person, waiting = [], now = Date.now(), decide = 
   const asks = tasks.filter((t) => t.is === 'ask' && same(t.who.person, person)).map((t) => ({ kind: 'ask', id: t.id, title: `${t.who.app ?? 'Someone'} asks: ${t.says}`, why: `It stopped on ${t.n ?? t.id}, ${t.title}.`, t }));
   const left = tasks.filter((t) => t.is === 'wait' && now - t.at > 30 * MINUTE);
   const checks = left.length ? [{ kind: 'check', id: 'check', title: left.length === 1 ? 'One task is finished, but nobody checked it.' : `${left.length} tasks are finished, but nobody checked them.`, why: 'An agent other than the one that built it has to run the proof.', list: left }] : [];
-  const hub = sortWaiting(waiting, now).now.map((w) => ({ ...w, title: w.text, id: `${w.kind}-${w.number ?? ''}` }));
+  const hub = sortWaiting(waiting, now).now.map((w) => ({ ...w, name: w.title, title: w.text, id: `${w.kind}-${w.number ?? ''}` }));
   // A few reviews are a few things to do. A pile of them is one: what's in it can wait for when this person sits down to read.
   const reviews = hub.filter((w) => w.kind === 'review');
   const pile = reviews.length > 2 ? [{ kind: 'reviews', id: 'reviews', title: `${reviews.length} finished changes wait for you to read them.`, why: `The newest: ${reviews[0].text}` }] : reviews;

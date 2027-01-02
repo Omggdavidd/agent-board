@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -116,8 +116,34 @@ describe('all projects on one page', { concurrency: !WINDOWS }, () => {
       const own = await get(`${page.url}/p/shop/home.json`);
       assert.deepEqual(needsOf(tasksOf(own), own.person).map(({ title }) => title), one.needs.map(({ title }) => title));
       assert.match(await (await fetch(page.url)).text(), /all-browser\.mjs/);
-      for (const at of ['/all-browser.mjs', '/home.css', '/home-view.mjs', '/simple', '/p/shop/simple', '/p/shop/first.json']) assert.equal((await fetch(page.url + at)).status, 200, at);
+      for (const at of ['/all-browser.mjs', '/all-opening.mjs', '/opening.mjs', '/home-scene.mjs', '/all.css', '/home.css', '/home-view.mjs', '/simple', '/p/shop/simple', '/p/shop/first.json']) assert.equal((await fetch(page.url + at)).status, 200, at);
       for (const at of ['/home.json', '/p/nothing/home.json', '/p/shop/usage.mjs', '/app.mjs', '/phone.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
+    } finally {
+      page.close();
+    }
+  });
+
+  it('says what each project is, and hands out its README and the pictures in it', async () => {
+    const home = folder();
+    const shop = await project(path.join(home, 'shop'));
+    const empty = await project(path.join(home, 'blog'));
+    for (const name of readdirSync(empty)) if (/^readme/i.test(name)) rmSync(path.join(empty, name));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    writeFileSync(path.join(shop, 'front.png'), png);
+    writeFileSync(path.join(shop, 'README.md'), '# Shop\n\nOrder from your phone and pick it up later.\n\n![The front page](front.png)\n');
+    const page = await open(home);
+    try {
+      const [blog, one] = page.all.projects;
+      assert.equal(one.about, 'Order from your phone and pick it up later.');
+      assert.equal(blog.about, null);
+      const { pieces } = await get(`${page.url}/p/shop/readme.json`);
+      assert.deepEqual(pieces.map((piece) => Object.keys(piece)[0]), ['h', 'p', 'picture']);
+      assert.equal(JSON.stringify(pieces).includes(home), false, 'where it is on this computer is nobody else\'s business');
+      assert.deepEqual(await get(`${page.url}/p/blog/readme.json`), null, 'it has none');
+      const art = await fetch(`${page.url}/p/shop/art/0`);
+      assert.equal(art.headers.get('content-type').split(';')[0], 'image/png');
+      assert.deepEqual(Buffer.from(await art.arrayBuffer()), png);
+      for (const at of ['/p/shop/art/1', '/p/blog/art/0', '/p/shop/art/front.png', '/p/shop/art/', '/p/shop/README.md', '/readme.json']) assert.equal((await fetch(page.url + at)).status, 404, at);
     } finally {
       page.close();
     }

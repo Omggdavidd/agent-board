@@ -41,7 +41,11 @@ node .agent-board/board.mjs app
 
 It lands in the Applications folder of your own account. The app is built on your Mac from [code you can read](../tool/app-window.mjs), with Apple's free command line tools, so nothing is downloaded. It holds its own copy of the board's program: after an update, run the same line again. `app --remove` takes it out. Close its window and everything it started stops, unless a phone is connected.
 
-It opens with what needs you in any project, then your projects and who is at work in each. Open one and you get its [own page](#your-own-page). What you saw last is there at once, with the time it's from, while the newest comes in behind it. That last screen is kept in the project's `.git` folder, on this computer only.
+It starts with your agents walking in and becoming one. That plays while the page loads, and any key or a click skips it.
+
+Then you see your projects as covers, in rows: what waits for you, where agents are at work now, what changed lately, and what is quiet. Each project keeps its own cover. It's day there while an agent works, and night when nobody does. Pick one, and beside it you read what it is: how it stands, what waits for you there, and its README set as plain text, with the pictures that are in the project itself. Nothing in a README runs or loads from another site. Pick it again, or press Enter, and you get its [own page](#your-own-page). The arrow keys move between them. On a phone the same comes up from below when you tap a cover.
+
+What you saw last is there at once, with the time it's from, while the newest comes in behind it. That last screen is kept in the project's `.git` folder, on this computer only.
 
 **On your phone.** In the app, click Phone and scan the code. Your phone then talks straight to your Mac, over your Wi-Fi or [Tailscale](https://tailscale.com). No server of ours is in between. To keep it, add the page to your home screen. An iPhone asks for a code once more there, as it keeps that apart from Safari.
 

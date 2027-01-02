@@ -5,7 +5,9 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FACE, WINDOW } from './app-window.mjs';
+import { WINDOW } from './app-window.mjs';
+import { MARK } from './home-minis.mjs';
+import { OPENING_CSS } from './opening.mjs';
 import { Refused } from './rules.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -29,6 +31,19 @@ ${Object.entries(values).map(([key, value]) => `<key>${key}</key>${typeof value 
 const isThere = (at) => { try { return !!lstatSync(at); } catch { return false; } }; // also a link that leads nowhere
 const isOurs = (app) => { try { return readFileSync(path.join(app, 'Contents', 'Info.plist'), 'utf8').includes(`<string>${ID}</string>`); } catch { return false; } };
 
+/** The opening as one page that needs nothing else: the window shows it before anything of ours runs. */
+export function openingPage() {
+  const plain = (name) => readFileSync(path.join(HERE, name), 'utf8').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+  const colors = /--claude:[^;]+;--codex:[^;]+;--grok:[^;]+;--anti:[^;]+;/.exec(readFileSync(path.join(HERE, 'home.mjs'), 'utf8'))[0];
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><title>Agent Board</title>
+<style>:root{${colors}color-scheme:dark}html,body{margin:0;height:100%;background:#151412;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,sans-serif;-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none}${OPENING_CSS}</style></head><body><div id="opening"></div><script type="module">
+const { SPRITES, MARK, TEAM, color } = (() => { ${plain('home-minis.mjs')}
+return { SPRITES, MARK, TEAM, color }; })();
+${plain('opening.mjs')}
+play(document.querySelector('#opening'), { leave: async (fast) => { window.webkit?.messageHandlers?.opening?.postMessage(fast ? 'fast' : 'done'); } });
+</script></body></html>`;
+}
+
 /** Builds it, and only then puts it where the old one was. Says where it is. */
 export function installApp({ folder = path.join(homedir(), 'Applications'), source = WINDOW, env = process.env } = {}) {
   if (process.platform !== 'darwin') throw new Refused('The app is for a Mac. Everywhere else, this opens the same page in your browser: page --all');
@@ -51,9 +66,10 @@ export function installApp({ folder = path.join(homedir(), 'Applications'), sour
     const icons = path.join(work, 'board.iconset');
     for (const one of [inside('MacOS'), inside('Resources', 'tool'), icons]) mkdirSync(one, { recursive: true });
     for (const name of readdirSync(HERE)) if (/\.mjs$|^LICENSE$/.test(name) && statSync(path.join(HERE, name)).isFile()) copyFileSync(path.join(HERE, name), inside('Resources', 'tool', name));
+    writeFileSync(inside('Resources', 'opening.html'), openingPage());
     writeFileSync(path.join(work, 'window.m'), source);
     run('/usr/bin/clang', ['-fobjc-arc', '-O2', '-mmacosx-version-min=12.0', '-framework', 'Cocoa', '-framework', 'WebKit', '-framework', 'CoreImage', '-o', inside('MacOS', 'Agent Board'), path.join(work, 'window.m')]);
-    run(inside('MacOS', 'Agent Board'), ['--icon', icons, FACE.join(',')]);
+    run(inside('MacOS', 'Agent Board'), ['--icon', icons, MARK.join(',')]);
     run('/usr/bin/iconutil', ['-c', 'icns', '-o', inside('Resources', 'board.icns'), icons]);
     writeFileSync(inside('Info.plist'), plist({
       CFBundleIdentifier: ID, CFBundleName: 'Agent Board', CFBundleDisplayName: 'Agent Board', CFBundleExecutable: 'Agent Board', CFBundleIconFile: 'board', CFBundlePackageType: 'APPL', CFBundleShortVersionString: '1.0', CFBundleVersion: String(Math.floor(Date.now() / 1000)),

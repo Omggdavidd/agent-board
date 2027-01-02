@@ -220,7 +220,7 @@ Every repository has a board of its own. To see them together:
 node .agent-board/board.mjs page --all
 ```
 
-![Four projects on one page: what needs you, and which agents are at work in each](projects.png)
+![Your projects as covers in rows: what waits for you, where agents are at work, and what the one you picked is](projects.png)
 
 On a Mac, `node .agent-board/board.mjs app` makes it [an app you can click](details.md#the-app-and-your-phone), and there you can connect your phone.
 

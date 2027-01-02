@@ -7,7 +7,7 @@ const make = (name, set = {}, ...parts) => { const one = document.createElementN
 const box = (name, ...parts) => { const one = document.createElement('span'); one.className = name; one.append(...parts); return one; };
 
 // 16 by 10: # body, o eye, w light, d dark, e eyes that are light, a and b legs that take turns.
-const SPRITES = {
+export const SPRITES = {
   Claude: ['..############..', '..############..', '..##o######o##..', '..##o######o##..', '################', '################', '..############..', '..############..', '...a.b....a.b...', '...a.b....a.b...'],
   Codex: ['...##########...', '..############..', '..#dddddddddd#..', '###dedddddddd###', '###ddeddddddd###', '..#deddeeeddd#..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
   Grok: ['.............ww.', '....#######ww...', '...#######ww##..', '..###o##oww###..', '..###o##o#####..', '..####ww######..', '...#ww#######...', '..ww.######.....', 'ww..a.b..a.b....', '....a.b..a.b....'],
@@ -15,6 +15,9 @@ const SPRITES = {
   Copilot: ['...##########...', '..############..', '.##wwww##wwww##.', '.##woow##woow##.', '.##wwww##wwww##.', '..############..', '..##dddddddd##..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
   other: ['.......ww.......', '.......##.......', '...##########...', '..############..', '..##oo####oo##..', '..##oo####oo##..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
 };
+/** The board's own character: one made of the four of them. 1 Codex, 2 Claude, 3 Grok, 4 Antigravity. */
+export const MARK = ['.......ww.......', '.......23.......', '...1122233344...', '..111222333444..', '..111222333444..', '..11oe2233oe44..', '..11oo2233oo44..', '..111222333444..', '...1122233344...', '....12....34....'];
+export const TEAM = ['Codex', 'Claude', 'Grok', 'Antigravity'];
 // What one holds, in the same squares: m metal, s handle, g glass.
 const TOOLS = {
   build: ['.mmmmm', 'mmmmmm', '.mmmmm', '...s..', '...s..', '...s..', '...s..'],

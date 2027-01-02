@@ -1,6 +1,8 @@
-// What the browser runs for the first page: what needs you in any project, and who is at work where. Everything from a
-// board was written by someone else, so it only ever becomes text here.
+// What the browser runs for the first page: a cover for each project, in rows by what it waits for, and beside them the
+// one you picked: what it is, what waits there, and its README. Everything from a board or a README was written by
+// someone else, so it only ever becomes text here.
 import { mini } from './home-minis.mjs';
+import { lands, scene } from './home-scene.mjs';
 
 const $ = (selector) => document.querySelector(selector);
 const el = (tag, set = {}, ...parts) => {
@@ -18,57 +20,249 @@ const QUIET = 3 * 86_400_000; // nothing happened for so long: it stands with th
 // Only the Mac app has this line to its own helper. In a browser, and on a phone, it isn't there.
 const app = window.webkit?.messageHandlers?.board;
 const ends = { here: 'Your Mac does not answer. Is it awake, and the app open?', app: 'It has stopped. Quit the app and open it again.', page: 'This page has stopped. Start it again in your terminal.' }[document.body.dataset.phone === 'here' ? 'here' : 'app' in document.body.dataset ? 'app' : 'page'];
-const FEW = 4;
+const FEW = 4; // of what needs you, beside one project
+const HELD = 3_000; // while someone moves among the covers, none of them goes to another place
 const STALE = 12 * 60_000; // what GitHub said longer ago is asked again, and until then the page says so
 const when = (at) => { const then = new Date(at); return then.toDateString() === new Date().toDateString() ? then.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : Date.now() - at < 6 * 86_400_000 ? then.toLocaleDateString('en-GB', { weekday: 'long' }) : then.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }); };
-let all = false;
-let every = false; // all that needs you, or the first few
 let drawn = '';
 
 const at = (one) => one.last?.at ?? 0;
-const stir = (one, now) => one.needs?.length || one.team?.length || now - at(one) < QUIET || one.problem;
+const narrow = matchMedia('(max-width: 979px)');
+const known = (one) => one.counts && !one.problem && !one.late; // who was at work in an old copy may be long gone
+const lit = (one) => !!known(one) && !!one.team?.length;
 
-function row(one, now) {
+// --- The rows ---
+
+const ROWS = [
+  ['need', 'Waiting for you', (one) => one.needs?.length],
+  ['busy', 'At work now', (one) => lit(one)],
+  ['lately', 'Lately', (one, now) => one.waiting || one.problem || now - at(one) < QUIET],
+  ['quiet', 'Quiet', () => true],
+];
+const tiles = new Map(); // key → { one: its button, shape }
+const lines = new Map(); // row → { line, run, turns }
+let places = new Map(); // key → its row, as they stand
+let land = new Map(); // key → which land its cover shows
+let data = null;
+let picked = null;
+let touched = 0;
+let own = false; // someone chose one: until then it's the first, also when what waits comes in a moment later
+try { picked = sessionStorage.getItem('agent-board-picked'); own = !!picked; } catch { /* then the first one */ }
+
+const where = (a) => `${a.mine || !a.app ? '' : `${a.person}'s `}${a.app ?? a.person}`;
+const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+/** How it stands, in one sentence. The same one for its cover and beside it. */
+function stands(one, now, most = 3) {
   const team = one.team ?? [];
-  const says = one.waiting ? 'Reading…' : one.problem && !one.counts ? short(one.problem.replace(/:? *\b(?:fatal|error):.*$/s, '.'), 120)
-    : one.problem ? "Can't be reached just now. This is the last copy." : one.late ? 'No answer yet. This is the last copy.'
-    : team.length ? team.slice(0, 3).map((a) => `${a.mine || !a.app ? '' : `${a.person}'s `}${a.app ?? a.person}: ${a.says}`).join(' · ') : one.last ? `Nobody at work on the board. Last change ${ago(now - at(one))}.` : 'Nothing on the board yet.';
+  if (one.waiting) return 'Reading…';
+  if (one.problem && !one.counts) return short(one.problem.replace(/:? *\b(?:fatal|error):.*$/s, '.'), 120);
+  if (one.problem) return "Can't be reached just now. This is the last copy.";
+  if (one.late) return 'No answer yet. This is the last copy.';
+  if (team.length) {
+    // Who does the same is said once: "Claude and Codex: Building."
+    const by = new Map();
+    for (const a of team.slice(0, most)) by.set(a.says, [...(by.get(a.says) ?? []), where(a)]);
+    return `${[...by].map(([says, who]) => `${listed([...new Set(who)])}: ${says}`).join('. ')}.${team.length > most ? ` And ${team.length - most} more.` : ''}`;
+  }
+  return one.last ? `Nobody at work. Last change ${ago(now - at(one))}.` : 'Nothing on the board yet.';
+}
+const crew = (one, size, most) => (lit(one) ? el('span.who', { 'aria-hidden': 'true' }, one.team.slice(0, most).map((a) => mini(a.app, a.mood, size, one.key + a.key))) : null);
+
+function tile(one, now) {
+  const had = tiles.get(one.key) ?? { one: el('button.tile', { type: 'button', 'data-key': one.key, on: () => press(one.key) }) };
   const needs = one.needs?.length ?? 0;
-  return el('a.place', { href: `p/${one.key}/`, 'data-key': one.key },
-    el('span.what', {}, el('b', {}, one.name), el('small', { class: one.problem ? 'flag' : null }, says)),
-    team.length ? el('span.crewed', { 'aria-hidden': 'true' }, team.slice(0, 3).map((a) => mini(a.app, a.mood, 30, one.key + a.key))) : el('span'),
-    el('span.much', {}, needs ? el('span.n.hot', {}, `${needs} for you`) : one.today ? `${one.today} done today` : ''));
+  const shape = JSON.stringify([one.name, one.about, lit(one), land.get(one.key), needs, lit(one) ? one.team : 0, stands(one, now), one.problem]);
+  if (had.shape !== shape) {
+    had.shape = shape;
+    had.one.replaceChildren(
+      el(`span.cover${one.name.length > 16 ? '.long' : ''}${needs ? '.asks' : ''}`, {}, had.scene && had.lit === lit(one) && had.land === land.get(one.key) ? had.scene : (had.scene = scene(one.key, { lit: lit(one), land: land.get(one.key) })), el('span.name', {}, one.name), crew(one, 34, 4), needs ? el('span.for', {}, `${needs} for you`) : null),
+      el('span.about', {}, one.about ?? (one.counts ? 'No README yet.' : '')), el('span.says', { class: one.problem ? 'flag' : null }, stands(one, now).replace(/^Nobody at work\. (?=Last)/, '')));
+    Object.assign(had, { lit: lit(one), land: land.get(one.key) });
+  }
+  tiles.set(one.key, had);
+  return had.one;
 }
 
-function draw(data) {
+function row(id, title) {
+  if (lines.has(id)) return lines.get(id);
+  const run = el('div.run', { role: 'group', 'aria-label': title });
+  const go = (by) => run.scrollBy({ left: by * run.clientWidth * 0.8, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  const back = el('button', { type: 'button', tabindex: '-1', 'aria-label': `${title}: back`, on: () => go(-1) }, '‹');
+  const on = el('button', { type: 'button', tabindex: '-1', 'aria-label': `${title}: more`, on: () => go(1) }, '›');
+  const turns = el('div.turns', {}, back, on);
+  const ends = () => { const far = run.scrollWidth - run.clientWidth; turns.hidden = far < 4; back.disabled = run.scrollLeft < 4; on.disabled = run.scrollLeft > far - 4; };
+  run.addEventListener('scroll', ends, { passive: true });
+  new ResizeObserver(ends).observe(run);
+  const made = { line: el('section.line', { 'aria-label': title }, el('header', {}, el('h2', {}, title), turns), run), run, ends };
+  lines.set(id, made);
+  return made;
+}
+
+/** Puts each cover in its row. What is on the page already stays the same piece of it, so nothing jumps or loses its place. */
+function shelve(order, now) {
+  const held = Date.now() - touched < HELD && places.size;
+  const next = new Map();
+  for (const one of order) {
+    const was = places.get(one.key);
+    next.set(one.key, held && was ? was : ROWS.find(([, , fits]) => fits(one, now))[0]);
+  }
+  const sorted = held ? [...[...places.keys()].filter((key) => next.has(key)), ...[...next.keys()].filter((key) => !places.has(key))] : [...next.keys()];
+  places = new Map(sorted.map((key) => [key, next.get(key)]));
+  const by = new Map(order.map((one) => [one.key, one]));
+  for (const key of [...tiles.keys()]) if (!by.has(key)) tiles.delete(key);
+  return ROWS.flatMap(([id, title]) => {
+    const mine = sorted.filter((key) => places.get(key) === id).map((key) => tile(by.get(key), now));
+    if (!mine.length) { lines.get(id)?.run.replaceChildren(); return []; }
+    const { line, run, ends } = row(id, title);
+    if (mine.length !== run.children.length || mine.some((one, i) => run.children[i] !== one)) { const left = run.scrollLeft; run.replaceChildren(...mine); run.scrollLeft = left; }
+    requestAnimationFrame(ends);
+    return [line];
+  });
+}
+
+// --- One of them, beside the rows ---
+
+const readmes = new Map(); // key → { at, got }
+const parts = (said) => said.map((one) => { const inner = one.c ? el('code', {}, one.t) : one.b ? el('b', {}, one.t) : one.i ? el('i', {}, one.t) : one.t; return one.a ? el('a', { href: one.a, target: '_blank', rel: 'noreferrer' }, inner) : inner; });
+function piece(one, key) {
+  if (one.h) return el(one.level < 3 ? 'h3' : 'h4', {}, one.h);
+  if (one.p) return el('p', {}, parts(one.p));
+  if (one.quote) return el('blockquote', {}, parts(one.quote));
+  if (one.code) return el('pre', { tabindex: '0' }, el('code', {}, one.code));
+  if (one.list) return el(one.ordered ? 'ol' : 'ul', {}, one.list.map(({ deep, said }) => el('li', { class: deep ? 'deep' : null }, parts(said))));
+  if (one.table) return el('div.wide', { tabindex: '0', role: 'group', 'aria-label': 'Table' }, el('table', {}, one.table.head.some((cell) => cell.length) ? el('thead', {}, el('tr', {}, one.table.head.map((cell) => el('th', {}, parts(cell))))) : null, el('tbody', {}, one.table.rows.map((cells) => el('tr', {}, cells.map((cell) => el('td', {}, parts(cell))))))));
+  const picture = el('img', { src: `p/${key}/art/${one.picture}`, alt: one.alt, loading: 'lazy' });
+  picture.addEventListener('error', () => picture.remove());
+  return picture;
+}
+const bare = (text) => String(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** Its README, without what stands above it already: its own name and its first words. */
+function readme(one) {
+  const { got } = readmes.get(one.key) ?? {};
+  if (got === undefined) return el('p.mute', { role: 'status' }, 'Opening its README…');
+  if (!got?.pieces.length) return el('p.mute', {}, 'It has no README yet. Ask one of your agents: "Write a README: what this is, who it is for, and how to start it."');
+  const first = got.pieces.findIndex((p) => p.h && p.level === 1);
+  const says = bare(got.what);
+  const left = got.pieces.filter((p, i) => !(i === first && i < 4) && !((p.p ?? p.quote) && says && bare((p.p ?? p.quote).map((x) => x.t).join('')) === says));
+  return left.length ? el('article.readme', { 'aria-label': 'README' }, left.map((p) => piece(p, one.key))) : null;
+}
+const shown = { key: null, head: '', body: null };
+function beside(one, now, fresh = false) {
+  const place = narrow.matches ? $('#sheet') : $('#beside');
+  if (!one) { $('#beside').hidden = true; return; }
+  $('#beside').hidden = false;
+  if (narrow.matches && !place.open) return;
+  const needs = one.needs ?? [];
+  const head = JSON.stringify([place.id, one.key, one.name, one.about, lit(one), lit(one) ? one.team : 0, needs, stands(one, now, 6), one.problem]);
+  const got = readmes.get(one.key)?.got;
+  if (!fresh && shown.head === head && shown.body === got) return;
+  const same = shown.key === one.key && shown.place === place.id;
+  const top = same ? place.scrollTop : 0;
+  const hand = same ? [...place.querySelectorAll('a,button')].indexOf(document.activeElement) : -1;
+  const body = same && shown.body === got && place.querySelector('[data-body]') ? place.querySelector('[data-body]') : el('div', { 'data-body': '' }, readme(one));
+  Object.assign(shown, { key: one.key, head, body: got, place: place.id });
+  place.setAttribute('aria-label', one.name);
+  place.replaceChildren(...[narrow.matches ? el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => place.close() }, '×') : null,
+    el(`div.big${one.name.length > 18 ? '.long' : ''}`, {}, scene(one.key, { lit: lit(one), land: land.get(one.key), width: 104, height: 52 }), el('h2', {}, one.name), crew(one, 52, 5)),
+    el('div.leaf', {},
+      el('div', {}, one.about ? el('p.lead', {}, one.about) : null, el('p.now', { class: one.problem ? 'flag' : null }, stands(one, now, 6), one.today ? ` ${one.today} done today.` : '')),
+      el('a.btn.main', { href: `p/${one.key}/` }, 'Open project'),
+      needs.length ? el('div.waits', {}, el('h3', {}, 'Waiting for you'), needs.slice(0, needs.length === FEW + 1 ? FEW + 1 : FEW).map((need) => el('a', { href: `p/${one.key}/` }, el('span', {}, short(need.name || need.title), need.name ? el('small', {}, short(need.title)) : null))), needs.length > FEW + 1 ? el('p.mute', {}, `And ${needs.length - FEW} more, when you open it.`) : null) : null,
+      body)].filter(Boolean));
+  if (!same) { place.classList.remove('fresh'); void place.offsetWidth; if (place.id === 'beside') place.classList.add('fresh'); }
+  place.scrollTop = top;
+  if (hand >= 0) place.querySelectorAll('a,button')[hand]?.focus({ preventScroll: true });
+}
+async function fetchReadme(key) {
+  const had = readmes.get(key);
+  if (had && Date.now() - had.at < 60_000) return;
+  readmes.set(key, { ...had, at: Date.now() });
+  try { readmes.set(key, { at: Date.now(), got: await ask(`p/${key}/readme.json`) }); } catch { readmes.set(key, { at: 0, got: had?.got ?? null }); }
+  if (picked === key && data) beside(data.projects.find((one) => one.key === key), data.now);
+}
+let soon = null;
+function pick(key, { focus = false } = {}) {
+  const one = data?.projects.find((other) => other.key === key);
+  if (!one) return;
+  picked = key;
+  own = true;
+  try { sessionStorage.setItem('agent-board-picked', key); } catch { /* it starts at the first one next time */ }
+  mark();
+  if (focus) { const button = tiles.get(key)?.one; button?.focus({ preventScroll: true }); button?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  clearTimeout(soon);
+  soon = setTimeout(() => { beside(one, data.now); void fetchReadme(key); }, focus ? 90 : 0); // going past a few with the keys opens only the last
+}
+const mark = () => { for (const [key, { one }] of tiles) { one.setAttribute('aria-pressed', String(key === picked && !narrow.matches)); one.tabIndex = key === picked ? 0 : -1; } };
+/** The first press shows it beside the rows. The next one, or Enter, opens it. */
+function press(key) {
+  if (narrow.matches) { const sheet = $('#sheet'); if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; pick(key); return; }
+  if (key === picked) location.href = `p/${key}/`; else pick(key);
+}
+$('#sheet').addEventListener('click', (event) => { if (event.target === $('#sheet')) $('#sheet').close(); });
+narrow.addEventListener('change', () => { if ($('#sheet').open) $('#sheet').close(); mark(); if (data) beside(data.projects.find((one) => one.key === picked), data.now, true); });
+$('#main').addEventListener('keydown', (event) => {
+  const now = event.target.closest?.('.tile');
+  const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], Home: [-999, 0], End: [999, 0] }[event.key];
+  if (!now || !way || event.metaKey || event.ctrlKey || event.altKey) return;
+  event.preventDefault();
+  const runs = [...document.querySelectorAll('.run')];
+  const own = runs.findIndex((run) => run.contains(now));
+  const all = [...runs[own].children];
+  let to = all[Math.max(0, Math.min(all.length - 1, all.indexOf(now) + way[0]))];
+  if (way[1]) {
+    const next = runs[own + way[1]];
+    if (!next) return;
+    const middle = (one) => { const { left, width } = one.getBoundingClientRect(); return left + width / 2; };
+    to = [...next.children].sort((a, b) => Math.abs(middle(a) - middle(now)) - Math.abs(middle(b) - middle(now)))[0];
+  }
+  pick(to.dataset.key, { focus: true });
+});
+for (const what of ['pointermove', 'pointerdown', 'keydown', 'wheel']) $('#main').addEventListener(what, (event) => { if (event.target.closest?.('.run')) touched = Date.now(); }, { passive: true });
+
+function draw(got) {
+  data = got;
   const { now } = data;
-  const order = [...data.projects].sort((a, b) => !!b.needs?.length - !!a.needs?.length || !!b.team?.length - !!a.team?.length || at(b) - at(a) || a.name.localeCompare(b.name));
-  const needs = order.flatMap((one) => (one.needs ?? []).map((need) => ({ ...need, one })));
-  const known = order.filter((one) => one.counts && !one.problem && !one.late); // who was at work in an old copy may be long gone
-  const busy = known.reduce((n, one) => n + (one.busy ?? 0), 0);
-  const places = known.filter((one) => one.busy).length;
+  land = lands(data.projects.map((one) => one.key));
+  const order = [...data.projects].sort((a, b) => !!b.needs?.length - !!a.needs?.length || lit(b) - lit(a) || at(b) - at(a) || a.name.localeCompare(b.name));
+  const needs = order.reduce((n, one) => n + (one.needs?.length ?? 0), 0);
+  const asks = order.filter((one) => one.needs?.length).length;
+  const sure = order.filter(known);
+  const busy = sure.reduce((n, one) => n + (one.busy ?? 0), 0);
+  const spots = sure.filter((one) => one.busy).length;
   const hubs = order.map((one) => one.hub).filter(Boolean);
   const failed = hubs.filter((hub) => hub.failed);
   const asking = hubs.some((hub) => !hub.failed && !(now - hub.at < STALE));
   const since = Math.min(...failed.map((hub) => hub.at).filter(Boolean));
-  const github = failed.length ? `GitHub could not be asked${failed.length < hubs.length ? ` about ${count(failed.length, 'project')}` : ''}${Number.isFinite(since) ? `, so what waits there is from ${when(since)}` : ', so what waits there is missing'}.` : '';
-  const live = order.filter((one) => stir(one, now));
-  const rest = order.filter((one) => !stir(one, now));
-  const shape = JSON.stringify([all, every, needs.map((n) => [n.title, n.one.key]), order.map((one) => [one.key, one.name, one.problem, one.waiting, one.today, one.team, one.needs?.length, ago(now - at(one))]), data.more, asking, github]);
-  document.title = `${needs.length ? `(${needs.length}) ` : ''}All projects`;
-  if (shape === drawn) return;
-  drawn = shape;
-  const had = document.activeElement?.closest?.('[data-key]')?.dataset.key;
+  const github = failed.length ? `GitHub has not answered${failed.length < hubs.length ? ` for ${count(failed.length, 'project')}` : ''} yet${Number.isFinite(since) ? `, so what waits there is from ${when(since)}` : ', so what waits there is missing'}. It is asked again by itself.` : '';
   const reading = order.some((one) => one.waiting);
-  $('#main').replaceChildren(
-    el('header.first', {}, el('div', {}, el('h1', {}, needs.length ? `${count(needs.length, 'thing')} ${needs.length === 1 ? 'needs' : 'need'} you` : reading || asking ? 'Looking at your projects…' : 'Nothing needs you'),
-      el('p.sub', {}, busy ? `${count(busy, 'agent')} at work in ${count(places, 'project')}.` : order.length ? 'No agent is at work on a board right now.' : '', asking ? ' Asking GitHub what waits for you…' : '', github ? ` ${github}` : '')), app ? el('button.btn', { type: 'button', 'data-key': 'phone', on: openPhone }, 'Phone') : null),
-    needs.length ? el('section.sec', { 'aria-label': 'What needs you' }, el('div.needs', {}, needs.slice(0, every || needs.length === FEW + 1 ? 99 : FEW).map((need) => el('a.need.go', { href: `p/${need.one.key}/`, 'data-key': `need-${need.one.key}-${need.id}` }, el('span', {}, el('b', {}, short(need.title)), el('p', {}, need.one.name)), el('span.btn', {}, 'Open')))), needs.length > FEW + 1 ? el('button.link', { type: 'button', 'data-key': 'every', 'aria-expanded': String(every), on: () => { every = !every; draw(data); } }, every ? 'Show fewer' : `Show ${needs.length - FEW} more`) : null) : '',
-    order.length ? el('section.sec', {}, el('h2', {}, 'Your projects'), el('div.rows', {}, [...live, ...(all || !live.length ? rest : [])].map((one) => row(one, now))),
-      rest.length && live.length ? el('button.link', { type: 'button', 'data-key': 'all', 'aria-expanded': String(all), on: () => { all = !all; draw(data); } }, all ? 'Show fewer' : `Show ${count(rest.length, 'quiet one')}`) : null,
-      data.more ? el('p.mute', {}, `${data.more} more ${data.more === 1 ? "isn't" : "aren't"} shown. Start it with --in and a folder to see those.`) : null)
-      : el('p.mute', {}, 'No project with a board was found on this computer. In a project: node .agent-board/board.mjs init'));
-  if (had) [...document.querySelectorAll('[data-key]')].find((one) => one.dataset.key === had)?.focus({ preventScroll: true });
+  document.title = `${needs ? `(${needs}) ` : ''}All projects`;
+  const title = needs ? `${count(needs, 'thing')} ${needs === 1 ? 'needs' : 'need'} you${asks > 1 ? `, in ${asks} projects` : ''}` : reading || asking ? 'Looking at your projects…' : 'Nothing needs you';
+  const sub = `${busy ? `${count(busy, 'agent')} at work in ${count(spots, 'project')}.` : order.length ? 'No agent is at work on a board right now.' : ''}${asking ? ' Asking GitHub what waits for you…' : ''}${github ? ` ${github}` : ''}`;
+  const main = $('#main');
+  const shape = JSON.stringify([title, sub, data.more, !order.length]);
+  if (shape !== drawn) {
+    drawn = shape;
+    const had = document.activeElement?.dataset?.key === 'phone';
+    main.replaceChildren(el('header.first', {}, el('div', {}, el('h1', {}, title), el('p.sub', {}, sub)), app ? el('button.btn', { type: 'button', 'data-key': 'phone', on: openPhone }, 'Phone') : null), ...[...lines.values()].map(({ line }) => line).filter((line) => line.isConnected),
+      order.length ? '' : el('p.mute', {}, 'No project with a board was found on this computer. In a project: node .agent-board/board.mjs init'),
+      data.more ? el('p.mute', {}, `${data.more} more ${data.more === 1 ? "isn't" : "aren't"} shown. Start it with --in and a folder to see those.`) : '');
+    if (had) $('[data-key=phone]')?.focus();
+  }
+  const hand = document.activeElement?.closest?.('.tile');
+  const lefts = [...lines.values()].map(({ run }) => [run, run.scrollLeft]);
+  const rows = shelve(order, now);
+  const there = [...main.querySelectorAll(':scope > .line')];
+  if (rows.length !== there.length || rows.some((line, i) => there[i] !== line)) {
+    for (const line of there) if (!rows.includes(line)) line.remove();
+    let after = main.querySelector('.first');
+    for (const line of rows) { if (after.nextElementSibling !== line) after.after(line); after = line; }
+    for (const [run, left] of lefts) if (run.scrollLeft !== left) run.scrollLeft = left;
+  }
+  if (hand && document.activeElement !== hand && hand.isConnected) hand.focus({ preventScroll: true });
+  if (!order.some((one) => one.key === picked) || (!own && performance.now() < 20_000 && !$('#beside').scrollTop && !$('#beside').contains(document.activeElement))) picked = places.size ? [...places].sort((a, b) => ROWS.findIndex(([id]) => id === a[1]) - ROWS.findIndex(([id]) => id === b[1]))[0][0] : null;
+  mark();
+  beside(order.find((one) => one.key === picked), now);
+  if (picked && !narrow.matches) void fetchReadme(picked);
 }
 
 // --- Your phone ---

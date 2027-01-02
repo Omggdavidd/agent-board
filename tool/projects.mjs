@@ -12,6 +12,8 @@ import { asset, listen, repoName } from './page.mjs';
 import { pictureAt } from './pictures.mjs';
 import { FOLDER, REFS, readBoard } from './setup.mjs';
 import { HTML, homeAsset } from './home.mjs';
+import { ALL_CSS } from './all-style.mjs';
+import { OPENING_CSS } from './opening.mjs';
 
 const DEEP = 4; // folders inside the one that was named, such as Projects/work/shop
 const FOLDERS = 20_000; // looked in at most: a moment's work, and far more than anyone keeps projects in
@@ -265,7 +267,7 @@ function together({ all, more }, first) {
     const base = { key: one.key, name: name.get(one), problem };
     if (!brief) return { ...base, waiting: !problem };
     const late = !first && !problem && Date.now() - (one.good ?? 0) > LATE;
-    return { ...base, color: brief.color, counts: brief.counts, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, busy: brief.busy, hub: brief.hub, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
+    return { ...base, color: brief.color, counts: brief.counts, about: brief.about ?? null, last: brief.events[0] ?? null, needs: brief.needs, team: brief.team, busy: brief.busy, hub: brief.hub, today: brief.today, ...(late ? { late } : {}), ...(brief.tokens ? { tokens: spent(brief.tokens) } : {}) };
   };
   return {
     now: Date.now(),
@@ -344,9 +346,10 @@ function news(told) {
 }
 
 const ALL = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>All projects</title><link rel="stylesheet" href="/home.css"></head>
-<body class="everything"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><dialog id="box" aria-label="Your phone"></dialog><p id="old" role="status" hidden></p>
-<script type="module" src="/all-browser.mjs"></script></body></html>`;
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>All projects</title><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/all.css"></head>
+<body class="everything"><div id="opening"></div><div class="shelf"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><aside id="beside" aria-label="The project" hidden></aside></div><dialog id="sheet" aria-label="The project"></dialog><dialog id="box" aria-label="Your phone"></dialog><p id="old" role="status" hidden></p>
+<script type="module" src="/all-opening.mjs"></script><script type="module" src="/all-browser.mjs"></script></body></html>`;
+const ALL_FILES = new Set(['/all-browser.mjs', '/all-opening.mjs', '/opening.mjs', '/home-scene.mjs']);
 const OWN_FILES = new Set(['first.json', 'home.json', 'github.json', 'limits.json', 'me']);
 
 /** The page. `count` is how many projects it found so far; one added while it's open comes in by itself. */
@@ -406,14 +409,17 @@ export async function serveAll(folders, port, { dress = (html) => html } = {}) {
     }
     if (address === '/') return [200, 'text/html', dress(ALL)];
     if (address === '/simple') return [200, ...asset('/')]; // the plain one, as the board's page on GitHub's side looks
-    if (address === '/all-browser.mjs') return [200, 'text/javascript', readFileSync(new URL('./all-browser.mjs', import.meta.url), 'utf8')];
+    if (ALL_FILES.has(address)) return [200, 'text/javascript', readFileSync(new URL(`.${address}`, import.meta.url), 'utf8')];
+    if (address === '/all.css') return [200, 'text/css', OPENING_CSS + ALL_CSS];
     if (homeAsset(address)) return [200, ...homeAsset(address)];
-    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|simple|(?:first|home|github|limits|last|board)\.json|me(?:\?\d+)?|shots\/[\w./-]+)$/.exec(address) ?? [];
+    const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|simple|(?:first|home|github|limits|last|board|readme)\.json|art\/\d{1,2}|me(?:\?\d+)?|shots\/[\w./-]+)$/.exec(address) ?? [];
     const one = key && known.find((project) => project.key === key);
     if (!one) return asset(address) ? [200, ...asset(address)] : null;
     if (!file) return [200, 'text/html', dress(HTML).replace(/<body[^>]*/, (tag) => `${tag} data-name="${(names(found.all).get(one) ?? one.name).replace(/[&<>"]/g, (sign) => `&#${sign.charCodeAt()};`)}"`)];
     if (file === 'simple') return [200, ...asset('/')];
     if (OWN_FILES.has(file.split('?')[0])) return own.ask(one.root, `/${file}`);
+    if (file === 'readme.json') return json((await ask(one.root, 'readme')).readme ?? null);
+    if (file.startsWith('art/')) { const { art } = await ask(one.root, `art ${file.slice(4)}`); return art ? [200, art[0], Buffer.from(art[1])] : null; }
     if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
     const inTime = await within(NEW, [file === 'board.json' ? fresh(one, 'board', OWN) : fresh(one, 'last', 0)]);
     const problem = file === 'last.json' ? null : (one.problem ?? (inTime ? null : 'No answer yet from where this board is kept.'));

@@ -17,6 +17,8 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 @property BOOL phoneOn;
 @property BOOL shut; // the window was closed, and only the phone keeps it going
 @property int tries;
+@property WKWebView *opening; // plays over the page while that loads
+@property BOOL played, seen;
 @end
 
 @implementation Board
@@ -31,7 +33,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
   NSApp.mainMenu = [NSMenu new];
-  [self menu:@"Agent Board" with:@[[self item:@"About Agent Board" does:@selector(orderFrontStandardAboutPanel:) key:@""], NSMenuItem.separatorItem, [self item:@"Hide Agent Board" does:@selector(hide:) key:@"h"], NSMenuItem.separatorItem, [self item:@"Quit Agent Board" does:@selector(terminate:) key:@"q"]]];
+  [self menu:@"Agent Board" with:@[[self item:@"About Agent Board" does:@selector(about:) key:@""], NSMenuItem.separatorItem, [self item:@"Hide Agent Board" does:@selector(hide:) key:@"h"], NSMenuItem.separatorItem, [self item:@"Quit Agent Board" does:@selector(terminate:) key:@"q"]]];
   [self menu:@"Edit" with:@[[self item:@"Undo" does:@selector(undo:) key:@"z"], [self item:@"Cut" does:@selector(cut:) key:@"x"], [self item:@"Copy" does:@selector(copy:) key:@"c"], [self item:@"Paste" does:@selector(paste:) key:@"v"], [self item:@"Select All" does:@selector(selectAll:) key:@"a"]]];
   [self menu:@"View" with:@[[self item:@"All Projects" does:@selector(home:) key:@"1"], [self item:@"Back" does:@selector(back:) key:@"["], [self item:@"Reload" does:@selector(again:) key:@"r"], NSMenuItem.separatorItem, [self item:@"Connect a Phone…" does:@selector(connect:) key:@""]]];
   [self menu:@"Window" with:@[[self item:@"Minimize" does:@selector(performMiniaturize:) key:@"m"], [self item:@"Close" does:@selector(performClose:) key:@"w"]]];
@@ -53,12 +55,53 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
   self.window.releasedWhenClosed = NO;
   self.window.delegate = self;
   self.window.minSize = NSMakeSize(390, 520);
-  self.window.contentView = self.web;
+  NSView *all = [[NSView alloc] initWithFrame:self.web.frame];
+  self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [all addSubview:self.web];
+  self.window.contentView = all;
   [self.window center];
   self.window.frameAutosaveName = @"board";
   [self.window makeKeyAndOrderFront:nil];
+  [self open];
   [NSApp activateIgnoringOtherApps:YES];
   [self start];
+}
+
+// --- The opening ---
+
+- (void)open {
+  NSString *page = [NSString stringWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"opening" ofType:@"html"] encoding:NSUTF8StringEncoding error:nil];
+  self.played = !page;
+  if (!page) return;
+  WKWebViewConfiguration *set = [WKWebViewConfiguration new];
+  set.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+  [set.userContentController addScriptMessageHandler:self name:@"opening"];
+  self.opening = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:set];
+  self.opening.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  self.opening.underPageBackgroundColor = paper();
+  self.opening.navigationDelegate = self;
+  self.opening.wantsLayer = YES;
+  [self.window.contentView addSubview:self.opening];
+  [self.opening loadHTMLString:page baseURL:nil];
+  [self.window makeFirstResponder:self.opening];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self.played = self.seen = YES; [self leave:.15]; }); // whatever goes wrong, the page is there
+}
+// Once it has played and there is something behind it to see.
+- (void)leave:(NSTimeInterval)time {
+  WKWebView *opening = self.opening;
+  if (!opening || !self.played || !self.seen) return;
+  self.opening = nil;
+  [self.window makeFirstResponder:self.web];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext *how) { how.duration = time; opening.animator.alphaValue = 0; } completionHandler:^{
+    [opening.configuration.userContentController removeScriptMessageHandlerForName:@"opening"];
+    [opening removeFromSuperview];
+  }];
+}
+- (void)about:(id)from {
+  NSMutableParagraphStyle *middle = [NSMutableParagraphStyle new];
+  middle.alignment = NSTextAlignmentCenter;
+  NSAttributedString *maker = [[NSAttributedString alloc] initWithString:@"Design by David Amaefula\n@omggdavidd" attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: middle }];
+  [NSApp orderFrontStandardAboutPanelWithOptions:@{ NSAboutPanelOptionCredits: maker }];
 }
 
 // --- What it runs ---
@@ -163,6 +206,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 
 // Only our own page can ask for something, and only for these.
 - (void)userContentController:(WKUserContentController *)all didReceiveScriptMessage:(WKScriptMessage *)message {
+  if ([message.name isEqualToString:@"opening"]) { if (message.webView != self.opening) return; self.played = YES; return [self leave:[message.body isEqual:@"fast"] ? .15 : .3]; }
   WKSecurityOrigin *from = message.frameInfo.securityOrigin;
   if (!message.frameInfo.isMainFrame || ![self ours:from.host port:from.port] || ![message.body isKindOfClass:NSString.class]) return;
   NSString *said = message.body;
@@ -173,6 +217,7 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 // --- Going places ---
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+  if (web == self.opening) return decide([action.request.URL.scheme isEqualToString:@"about"] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
   NSURL *to = action.request.URL;
   if ([self ours:to.host port:to.port.integerValue] || [to.scheme isEqualToString:@"about"]) return decide(WKNavigationActionPolicyAllow);
   [self outside:to for:action];
@@ -185,9 +230,10 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 - (void)outside:(NSURL *)to for:(WKNavigationAction *)action {
   if (action.navigationType == WKNavigationTypeLinkActivated && [@[@"https", @"http"] containsObject:to.scheme]) [NSWorkspace.sharedWorkspace openURL:to];
 }
-- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation { self.web.alphaValue = 1; }
-- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { self.web.alphaValue = 1; }
-- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [self home:nil]; }
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation { [self shown:web]; }
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self shown:web]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { if (web == self.web) return [self home:nil]; self.played = YES; [self leave:.15]; }
+- (void)shown:(WKWebView *)web { if (web != self.web) return; self.web.alphaValue = 1; self.seen = YES; [self leave:.3]; }
 
 - (void)home:(id)from { if (self.page) [self.web loadRequest:[NSURLRequest requestWithURL:self.page]]; }
 - (void)back:(id)from { [self.web goBack]; }
@@ -213,7 +259,8 @@ static NSColor *paper(void) { return [NSColor colorWithSRGBRed:0x15/255.0 green:
 
 // The app's picture, drawn from the same squares as the characters on the page.
 static void icon(NSString *folder, NSArray<NSString *> *rows) {
-  NSDictionary *colors = @{ @"#": [NSColor colorWithSRGBRed:0.93 green:0.92 blue:0.90 alpha:1], @"a": [NSColor colorWithSRGBRed:0.93 green:0.92 blue:0.90 alpha:1], @"b": [NSColor colorWithSRGBRed:0.93 green:0.92 blue:0.90 alpha:1], @"o": paper(), @"w": [NSColor colorWithSRGBRed:0.91 green:0.69 blue:0.29 alpha:1] };
+  NSColor *(^of)(int) = ^(int hex) { return [NSColor colorWithSRGBRed:(hex >> 16 & 255) / 255.0 green:(hex >> 8 & 255) / 255.0 blue:(hex & 255) / 255.0 alpha:1]; };
+  NSDictionary *colors = @{ @"1": of(0xe4e1db), @"2": of(0xd97757), @"3": of(0x93a7bd), @"4": of(0xb79cf5), @"o": paper(), @"e": of(0xf5f2ec), @"w": of(0xe8b04b) };
   for (NSNumber *half in @[@16, @32, @128, @256, @512]) for (int by = 1; by <= 2; by++) {
     int side = half.intValue * by;
     NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:side pixelsHigh:side bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
@@ -250,5 +297,3 @@ int main(int count, const char *words[]) {
   return 0;
 }
 `;
-/** Our own character for it, not one of a company's: it belongs to all of them. */
-export const FACE = ['.......ww.......', '.......##.......', '...##########...', '..############..', '..##oo####oo##..', '..##oo####oo##..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'];

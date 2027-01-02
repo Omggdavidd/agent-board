@@ -7,11 +7,15 @@ import { forPage, reading } from './page.mjs';
 import { place } from './github.mjs';
 import { needsOf, tasksOf, teamOf } from './home-view.mjs';
 import { newsOf } from './home.mjs';
+import { bare } from './news.mjs';
 import { boardIn, stamp } from './projects.mjs';
+import { pictureOf, readmeOf } from './readme.mjs';
 
 const NEWS = 20; // more than the page shows of one project
 const MOST = 100; // tasks of one kind, as on a project's own page
 const boards = new Map();
+const readmes = new Map();
+const readme = (root) => { const now = readmeOf(root, readmes.get(root)); readmes.set(root, now); return now; };
 
 /** A project's times by this computer's clock: its board goes by the clock of the place it's kept. */
 function here(value, ahead) {
@@ -27,7 +31,7 @@ function going(page, log) {
   const today = new Date(page.now).toDateString();
   const news = newsOf(log);
   return {
-    needs: needsOf(tasks, person, news.waiting, page.now, page.decide).map(({ id, kind, title }) => ({ id, kind, title: String(title).slice(0, 300) })),
+    needs: needsOf(tasks, person, news.waiting, page.now, page.decide).map(({ id, kind, title, name }) => ({ id, kind, title: String(title).slice(0, 300), ...(name && kind !== 'review' ? { name: bare(name).slice(0, 200).replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()) } : {}) })),
     team: team.slice(0, 6).map(({ key, app, person: whose, mine, mood, says }) => ({ key, app, person: whose, mine, mood, says })),
     busy: team.reduce((n, one) => n + one.sessions.filter((s) => s.mood !== 'ask').length, 0), // who only waits for an answer isn't at work
     hub: place(log) ? { at: news.at, failed: news.failed } : null,
@@ -62,12 +66,17 @@ function boardOf(root) {
 
 parentPort.on('message', ({ id, root, what }) => {
   let answer;
+  if (what === 'readme' || what.startsWith('art ')) {
+    // Apart from the board: what a project is can be read when its board can't.
+    try { const one = readme(root); answer = what === 'readme' ? { readme: one && { what: one.what, pieces: one.pieces } } : { art: pictureOf(root, one, Number(what.slice(4))) }; } catch { answer = {}; }
+    return parentPort.postMessage({ id, ...answer });
+  }
   try {
     const read = boardOf(root);
     const board = what === 'last' ? read.last() : read.load({ logins: what === 'board' });
     const page = forPage(board, read.log, null);
     const ahead = Math.round((read.log.now() - Date.now()) / 1000) * 1000;
-    answer = { problem: what === 'last' ? null : read.problem, brief: here(brief(page, board, read.log), ahead), ...(what === 'brief' ? {} : { page }) };
+    answer = { problem: what === 'last' ? null : read.problem, brief: { ...here(brief(page, board, read.log), ahead), about: readme(root)?.what ?? null }, ...(what === 'brief' ? {} : { page }) };
   } catch (error) {
     answer = { problem: error.message };
   }

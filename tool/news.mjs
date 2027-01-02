@@ -50,7 +50,7 @@ export function didWhat(title) {
   return second ? null : `${then} ${rest}`;
 }
 /** A title without the codes around it: the numbers at its end, and the "docs(adr): " at its start. */
-const bare = (title) => plain(title).replace(/\s*\((?:#\d+(?:,\s*)?)+\)$/, '').replace(/^[\w./-]+(?:\([^)]*\))?!?:\s+/, '').trim();
+export const bare = (title) => plain(title).replace(/\s*\((?:#\d+(?:,\s*)?)+\)$/, '').replace(/^[\w./-]+(?:\([^)]*\))?!?:\s+/, '').trim();
 const titled = (title) => quoted(bare(title) || 'no title');
 const stop = (text) => (/[.!?…]["']?$/.test(text) ? text : `${text}.`);
 
