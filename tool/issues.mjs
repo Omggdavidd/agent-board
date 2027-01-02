@@ -1,4 +1,5 @@
 // GitHub's records suggest what to read next; a closing reference is not proof of a fix.
+import { plainTitle } from './plain.mjs';
 import { spawnSync } from 'node:child_process';
 import { place, TEAM } from './github.mjs';
 import { clean } from './rules.mjs';
@@ -70,10 +71,10 @@ export function sortIssues({ issues = [], open = [], merged = [], me, now = Date
     let why;
     if (built.has(issue.number)) {
       group = 'built';
-      why = `Pull request ${built.get(issue.number)} says it fixes this. Look before you start.`;
+      why = `Finished work, number ${built.get(issue.number)}, says it fixes this. Look before you start.`;
     } else if (assigned || taken.has(issue.number)) {
       group = 'teammate';
-      why = assigned ? `Assigned to ${clean(assigned.login, 40)}.` : `Pull request ${taken.get(issue.number)} names this issue.`;
+      why = assigned ? `Assigned to ${clean(assigned.login, 40)}.` : `Someone's change, number ${taken.get(issue.number)}, is about this.`;
     } else if (!words.trim() || labels.some((label) => /decision|question|needsinfo|blocked|discussion|wontfix/.test(label))) {
       group = 'answer';
       why = !words.trim() ? 'It has no description; ask what needs to happen.' : 'Its labels say it needs an answer before work starts.';
@@ -88,7 +89,7 @@ export function sortIssues({ issues = [], open = [], merged = [], me, now = Date
       why = 'It says what done looks like.';
     }
     const created = time(issue.created_at);
-    groups[group].push({ number: issue.number, title: clean(issue.title, 200), url: issue.html_url ?? null, why,
+    groups[group].push({ number: issue.number, title: clean(plainTitle(issue.title), 200), url: issue.html_url ?? null, why,
       age: Number.isFinite(created) ? Math.max(0, Math.floor((time(now) - created) / DAY)) : null,
       by: clean(issue.user?.login, 60), outside, hidden: body.includes('<!--') || hiddenTag.test(body) || invisible.test(body) });
     // Labelled priority, then bugs, then creation time. No ranking value leaves this function.
@@ -107,7 +108,7 @@ export function readIssues(log, run = spawnSync) {
   const until = Date.now() + 15_000;
   try {
     const repo = place(log);
-    if (!repo) return { at, groups: null, problem: 'Set a GitHub remote for this repository to read its issues.' };
+    if (!repo) return { at, groups: null, problem: "This project isn't on GitHub yet, so there are no issues to read." };
     const ask = (address, pages = false) => {
       const timeout = until - Date.now();
       if (timeout <= 0) throw new Error('GitHub took too long; try reading the issues again.');
@@ -115,19 +116,19 @@ export function readIssues(log, run = spawnSync) {
         encoding: 'utf8', timeout, maxBuffer: 1 << 26, windowsHide: true,
         env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' },
       });
-      if (result.error?.code === 'ENOENT') throw new Error('Install the GitHub CLI (gh), then sign in with gh auth login.');
+      if (result.error?.code === 'ENOENT') throw new Error(`GitHub's own small app is missing. Ask one of your agents: "Install gh from cli.github.com and help me sign in."`);
       if (result.error) throw new Error('GitHub could not be reached; check your connection and try again.');
-      if (result.status !== 0) throw new Error('GitHub refused the request; run gh auth login and check access to this repository.');
+      if (result.status !== 0) throw new Error('GitHub said no. Ask one of your agents to check that you are signed in and may see this project.');
       try {
         const data = JSON.parse(result.stdout);
         if (pages && (!Array.isArray(data) || !data.every(Array.isArray))) throw new Error();
         return pages ? data.flat() : data;
       } catch {
-        throw new Error('GitHub returned an unreadable answer; update gh and try again.');
+        throw new Error("GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.");
       }
     };
     const me = ask('user');
-    if (typeof me?.login !== 'string' || !me.login) throw new Error('Sign in with gh auth login to identify your assigned issues.');
+    if (typeof me?.login !== 'string' || !me.login) throw new Error("GitHub doesn't know who you are. Ask one of your agents to help you sign in to gh.");
     const base = `repos/${repo.path}`;
     const issues = ask(`${base}/issues?state=open&per_page=100`, true);
     const open = ask(`${base}/pulls?state=open&per_page=100`, true);
@@ -135,7 +136,7 @@ export function readIssues(log, run = spawnSync) {
     let merged = [];
     for (let page = 1; ; page += 1) {
       const rows = ask(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
-      if (!Array.isArray(rows)) throw new Error('GitHub returned an unreadable answer; update gh and try again.');
+      if (!Array.isArray(rows)) throw new Error("GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.");
       merged.push(...rows.filter((pull) => pull.merged_at));
       merged.sort((a, b) => time(b.merged_at) - time(a.merged_at));
       merged = merged.slice(0, 200);
@@ -144,8 +145,8 @@ export function readIssues(log, run = spawnSync) {
     return { at, groups: sortIssues({ issues, open, merged, me: me.login, now: at }), problem: null };
   } catch (error) {
     // Only our own actionable messages escape; gh output can contain private details.
-    const problem = /^(?:GitHub |Install the GitHub CLI|Sign in with gh auth login)/.test(error.message ?? '')
-      ? error.message : 'GitHub could not be read; check your remote and gh sign-in, then try again.';
+    const problem = /^GitHub(?:'s own small app)? /.test(error.message ?? '')
+      ? error.message : 'GitHub could not be read. Ask one of your agents to check that this project is on GitHub and that you are signed in.';
     return { at, groups: null, problem };
   }
 }

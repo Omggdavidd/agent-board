@@ -1,5 +1,6 @@
 // What happened on GitHub, and what of it waits for the person who asks, in words anyone can read. It only reads, through
 // GitHub's own command, and says nothing that GitHub's answer doesn't show.
+import { plain as readable } from './plain.mjs';
 import { spawnSync } from 'node:child_process';
 import { place } from './github.mjs';
 import { clean } from './rules.mjs';
@@ -23,7 +24,7 @@ const A_THING = /^(?:for|of|in|is|are|was|were|and|or|from|by|at)$/i; // "Fix fo
 const JARGON = /\b(?:CI|CD|PRs?|HEAD|check suites?|workflows?)\b/i;
 const EMOJI = /(?![#*\d])\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu;
 
-const plain = (text, max = 200) => clean(clean(text, Infinity).replace(EMOJI, ''), max);
+const plain = (text, max = 200) => clean(clean(readable(text), Infinity).replace(EMOJI, ''), max);
 const quoted = (text) => `"${text.replaceAll('"', "'")}"`;
 
 function deed(word, next) {
@@ -101,21 +102,21 @@ function needs(one, me) {
     return {
       kind: 'review',
       text: stop(did ? `${nameOf(one.author)} ${did}` : `${nameOf(one.author)} asks you to look at ${titled(one.title)}`),
-      why: `${TESTS[one.tests] ?? 'No tests ran.'}${files}${one.conflict ? " It can't be merged yet: someone changed the same lines." : ''}`,
+      why: `${TESTS[one.tests] ?? 'No tests ran.'}${files}${one.conflict ? " It can't go in yet: someone changed the same lines." : ''}`,
       button: 'Review',
     };
   }
   // Asked to look again, a reviewer has the next move.
   const wants = reviews.filter((r) => r.state === 'CHANGES_REQUESTED' && !asked(r.author));
   const again = reviews.some((r) => r.state === 'CHANGES_REQUESTED' && asked(r.author));
-  if (one.tests === 'fail' && !one.draft) return { kind: 'fix', text: `The tests fail in ${n}.`, why: wants.length ? `${nameOf(wants[0].author)} also asked you to change something.` : "It's your own pull request.", button: 'See what failed', url: one.url && `${one.url}/checks` };
+  if (one.tests === 'fail' && !one.draft) return { kind: 'fix', text: `The tests fail in ${n}.`, why: wants.length ? `${nameOf(wants[0].author)} also asked you to change something.` : "It's your own change.", button: 'See what failed', url: one.url && `${one.url}/checks` };
   if (wants.length) {
     const names = list([...new Set(wants.map((r) => nameOf(r.author)))]);
     const since = wants.every((r) => ms(one.pushedAt) > ms(r.at));
     return { kind: 'answer', text: `${names} asked you to change something in ${n}.`, why: since ? 'It has changed since. If that was the answer, ask for another look.' : 'Nothing has changed in it since.', button: 'Read what they wrote' };
   }
   if (one.draft) return null;
-  if (one.conflict) return { kind: 'conflict', text: `${n} can't be merged: someone changed the same lines.`, why: 'Bring in the newest code and choose which lines stay.', button: 'See which files' };
+  if (one.conflict) return { kind: 'conflict', text: `${n} can't go in yet: someone changed the same lines.`, why: 'Bring in the newest code and choose which lines stay.', button: 'See which files' };
   // Merging is for this person only when nothing else is in the way: no review to come, no test that runs, no rule that says no.
   if (again || requested.length || one.auto || one.tests === 'running' || one.state === 'BLOCKED' || one.decision === 'REVIEW_REQUIRED' || one.decision === 'CHANGES_REQUESTED') return null;
   const why = one.state === 'BEHIND' ? 'It has to be brought up to date first.' : 'Nothing else is in the way.';
@@ -123,7 +124,7 @@ function needs(one, me) {
   const passed = one.tests === 'pass';
   if (one.decision === 'APPROVED' || reviews.some((r) => r.state === 'APPROVED')) return { kind: 'merge', text: `${n} is approved${passed ? ' and its tests pass' : ''}.`, why: passed ? why : `No tests ran. ${why}`, button };
   // Nobody was asked and nobody has to be: then it waits for its author alone. Only when GitHub itself says it can go in.
-  return one.state === 'CLEAN' ? { kind: 'merge', text: passed ? `The tests pass in ${n}, and it needs no review.` : `${n} can be merged, and it needs no review.`, why: passed ? 'Nobody else was asked to look at it.' : 'No tests ran, and nobody else was asked to look at it.', button } : null;
+  return one.state === 'CLEAN' ? { kind: 'merge', text: passed ? `The tests pass in ${n}, and it needs no review.` : `${n} can go in, and it needs no review.`, why: passed ? 'Nobody else was asked to look at it.' : 'No tests ran, and nobody else was asked to look at it.', button } : null;
 }
 
 /**
@@ -148,9 +149,9 @@ function brokenMain(broken, now) {
   if (!broken.length) return [];
   const [one] = [...broken].sort((a, b) => a.first - b.first);
   const { words, many } = called(one.name);
-  const since = one.start ? `since ${when(one.first, now)}${one.pull ? `, after pull request ${one.pull}` : ''}` : `since ${when(one.first, now)} or longer`;
+  const since = one.start ? `since ${when(one.first, now)}${one.pull ? `, after change ${one.pull}` : ''}` : `since ${when(one.first, now)} or longer`;
   const more = broken.length - 1;
-  return [{ kind: 'fix', number: one.start ? one.pull : null, title: plain(one.name), text: 'The main branch is broken.', why: `${capital(words)} ${many ? 'fail' : 'fails'} ${since}.${more ? ` ${more} more ${more === 1 ? 'run fails' : 'runs fail'} too.` : ''}`, button: 'See what failed', url: link(one.url) }];
+  return [{ kind: 'fix', number: one.start ? one.pull : null, title: plain(one.name), text: 'The main version of your project is broken.', why: `${capital(words)} ${many ? 'fail' : 'fails'} ${since}.${more ? ` ${more} more ${more === 1 ? 'run fails' : 'runs fail'} too.` : ''}`, button: 'See what failed', url: link(one.url) }];
 }
 
 /** When an open pull request last moved, so that one from weeks ago can stand apart from today's. */
@@ -193,7 +194,7 @@ function events({ me, merged, closed, comments, streaks, since, now }) {
       const who = mine ? `Your ${plain(one.agent, 40)}` : nameOf(one.author);
       items.push({ key: `in ${who}`, at, url: one.url, say: (n) => { const did = didWhat(one.title); return `${who} ${did ?? `finished ${titled(one.title)}`}${n > 1 ? `${did ? ', and finished' : ', and'} ${n - 1} more` : ''}`; } });
     } else if (one.by && !one.byBot && !same(one.by, me)) {
-      items.push({ key: `merged ${one.by}`, at, url: one.url, say: (n) => `${nameOf(one.by)} merged ${n > 1 ? `${n} of your pull requests` : `your pull request ${one.number}`}` });
+      items.push({ key: `merged ${one.by}`, at, url: one.url, say: (n) => `${nameOf(one.by)} accepted ${n > 1 ? `${n} of your changes` : `your change ${one.number}`}` });
     }
   }
   for (const one of closed) {
@@ -203,7 +204,7 @@ function events({ me, merged, closed, comments, streaks, since, now }) {
   }
   for (const one of comments) {
     if (one.bot || !one.author || same(one.author, me) || !after(one.at)) continue;
-    const where = `${one.pull ? 'pull request' : 'issue'} ${one.number}`;
+    const where = `${one.pull ? 'change' : 'issue'} ${one.number}`;
     const what = { APPROVED: 'approved', CHANGES_REQUESTED: 'asked for changes in' }[one.what];
     items.push({ key: `${what} ${one.author} ${one.number}`, at: ms(one.at), url: one.url, say: (n) => (what ? `${nameOf(one.author)} ${what} ${where}` : `${nameOf(one.author)} wrote ${n > 1 ? `${n} times ` : ''}in ${where}`) });
   }
@@ -337,7 +338,7 @@ function shaped(answer, me) {
 /** Why GitHub gave no answer, as a sentence that says what to do. */
 function refused({ error, stderr }, said, path) {
   const words = `${stderr ?? ''} ${said ?? ''}`;
-  if (error?.code === 'ENOENT') return "Install GitHub's own command, gh, from https://cli.github.com and sign in with: gh auth login";
+  if (error?.code === 'ENOENT') return "GitHub's own small app is missing. Ask one of your agents: \"Install gh from cli.github.com and help me sign in.\"";
   if (error?.code === 'ETIMEDOUT') return 'GitHub took too long to answer. Try again in a minute.';
   if (/rate limit/i.test(words)) return 'GitHub takes no more questions from you for now. Try again in an hour.';
   if (/auth login|bad credentials|HTTP 401/i.test(words)) return 'Sign in to GitHub with: gh auth login';
@@ -352,7 +353,7 @@ export function readNews(log, since, run = spawnSync) {
   // No numbers rather than zeros: nobody counted.
   const nothing = (problem) => ({ at: now, me: null, waiting: [], happened: [], numbers: { merged: [], closed: null, opened: null, mine: null }, problem });
   const at = place(log);
-  if (!at) return nothing("This repository isn't on GitHub, so there is nothing to read from there.");
+  if (!at) return nothing("This project isn't on GitHub, so there is nothing to read from there.");
   const [owner, name] = at.path.split('/');
   const month = now - (DAYS + 1) * DAY;
   const from = Number.isFinite(ms(since)) ? ms(since) : now - DAY;

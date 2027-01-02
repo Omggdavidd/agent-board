@@ -3,6 +3,7 @@
 // written as times: nothing here can count up after it was written.
 import { MOST, apps, asTask, deadBelow, links, map, nameOf, notesOf, people, tokens } from './known.mjs';
 import { wrong as reason } from './mistakes.mjs';
+import { plain as readable, plainTitle } from './plain.mjs';
 import { SKEW, answers, areaFor, buildsHere, checkReport, clean, proofOf, ran, seen, shown, shows, sortedAreas, takers } from './rules.mjs';
 import { change, groups, tokensText, took } from './text.mjs';
 
@@ -24,6 +25,8 @@ export const plain = (text, max = 300) =>
     .replaceAll('\\@', '<!-- -->@')
     .replaceAll('\\:\\/', '\\:<!-- -->\\/')
     .replace(/(www)(\\\.)/gi, '$1<!-- -->$2');
+/** The same for what someone wrote in sentences, without the marks that would only stand in the way here. */
+const said = (text, max) => plain(readable(text, { sites: true }), max);
 
 const at = (time) => {
   const date = new Date(time);
@@ -34,7 +37,7 @@ export function render(board, now, { activity = null } = {}) {
   const g = groups(board, now);
   const { staleMinutes } = board.config;
   const { name, about } = board.config;
-  const out = [`# ${name ? plain(name) : 'Agent board'}`, '', ...(about ? [plain(about), ''] : [])];
+  const out = [`# ${name ? plain(name) : 'Agent board'}`, '', ...(about ? [said(about), ''] : [])];
   let size = 0;
   const last = board.events.at(-1);
   out.push(`Who is on what, what they found, and whether someone else checked it. Updated ${at(now)}${last ? ` by ${plain(shown(last.who))}` : ''}; reload for the latest.`, '');
@@ -59,7 +62,7 @@ export function render(board, now, { activity = null } = {}) {
   };
   const who = (value) => plain(shown(value));
   const free = (t) => { const by = takers(board, t, (name) => plain(name)); return `${by[0].toUpperCase()}${by.slice(1)} can take it.`; };
-  section('Needs someone', g.trouble, SHOWN.trouble, (t) => (t.stale ? `${who(t.holder)} was last heard ${at(t.seen)}. ${free(t)}` : `${who(t.holder)} is stuck: ${plain(t.stuck.text)}`));
+  section('Needs someone', g.trouble, SHOWN.trouble, (t) => (t.stale ? `${who(t.holder)} was last heard ${at(t.seen)}. ${free(t)}` : `${who(t.holder)} is stuck: ${said(t.stuck.text)}`));
   section('Waiting for a check', g.check, SHOWN.check, (t) => {
     const checks = areaFor(board, t)?.checks ?? [];
     const next = t.checking.length ? `Being checked by ${t.checking.map((one) => who(one.who)).join(', ')}.` : checks.length ? `Usually checked by ${checks.map((n) => plain(seen(n))).join(', ')}.` : 'Someone else has to check it.';
@@ -70,7 +73,7 @@ export function render(board, now, { activity = null } = {}) {
     const free = t.seen > now + SKEW ? `Written with a wrong clock, so ${plain('--take')} takes it.` : `Free to take after ${at(t.seen + staleMinutes * MINUTE)} if there's no word by then.`;
     return `${who(t.holder)} since ${at(t.since)}. ${free}${outside ? ` Taken outside ${plain(outside)}.` : ''}`;
   });
-  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${answers(t.sentBack).map((one, at) => `${at ? `Also ${who(one.who)}: ` : ''}${plain(reason(one.why))}`).join('<br>')}` : t.waits.length ? `Comes after ${few(t.waits)}.` : free(t)));
+  section('Open', g.open, SHOWN.open, (t) => (t.sentBack ? `${plain(checkReport(t), 2500)}: ${answers(t.sentBack).map((one, at) => `${at ? `Also ${who(one.who)}: ` : ''}${said(reason(one.why))}`).join('<br>')}` : t.waits.length ? `Comes after ${few(t.waits)}.` : free(t)));
   section('Done', g.done, SHOWN.done, (t) => {
     const key = asTask(board, t.id);
     const wrong = deadBelow(board, key);
@@ -83,7 +86,7 @@ export function render(board, now, { activity = null } = {}) {
     for (const f of found.slice(0, SHOWN.findings)) {
       const from = [...(all.get(f.name)?.from ?? [])].map(nameOf);
       const wrong = f.state === 'dead' ? [] : deadBelow(board, f.name);
-      out.push(`- **${plain(f.name)}** (${f.kind ? `${plain(f.kind)}, ` : ''}${{ untested: 'not checked yet', checked: 'checked', dead: 'dead end' }[f.state]}, ${who(f.who)}): ${plain(f.text)}${from.length ? `<br>Rests on ${few(from)}.` : ''}${wrong.length ? ` **Careful:** ${careful(wrong, f.name)}` : ''}`);
+      out.push(`- **${plain(f.name)}** (${f.kind ? `${plain(f.kind)}, ` : ''}${{ untested: 'not checked yet', checked: 'checked', dead: 'dead end' }[f.state]}, ${who(f.who)}): ${said(f.text)}${from.length ? `<br>Rests on ${few(from)}.` : ''}${wrong.length ? ` **Careful:** ${careful(wrong, f.name)}` : ''}`);
     }
     if (found.length > SHOWN.findings) out.push(`- and ${found.length - SHOWN.findings} more`);
     out.push('');
@@ -92,7 +95,7 @@ export function render(board, now, { activity = null } = {}) {
     if (drawing && drawing.split(' --> ').length <= 500) out.push('<details><summary>What rests on what, as a drawing</summary>', '', '```mermaid', drawing, '```', '', '</details>', '');
   }
   team(board, out);
-  if (board.events.length) out.push('## What happened', '', ...board.events.slice(-SHOWN.events).reverse().map((event) => `- ${at(event.at)}: ${plain(change(event, { bare: true, board }))}`), '');
+  if (board.events.length) out.push('## What happened', '', ...board.events.slice(-SHOWN.events).reverse().map((event) => `- ${at(event.at)}: ${said(change(event, { bare: true, board }))}`), '');
   return `${out.join('\n').trimEnd()}\n`;
 }
 
@@ -145,20 +148,20 @@ function team(board, out) {
 function item(board, task, line, notes) {
   const more = [];
   const by = (entry) => `${plain(shown(entry.who))}, ${at(entry.at)}`;
-  const asked = [task.about && `**About it:** ${plain(task.about, 600)}`, task.doneWhen && `**Done when:** ${plain(task.doneWhen, 600)}`].filter(Boolean);
+  const asked = [task.about && `**About it:** ${said(task.about, 600)}`, task.doneWhen && `**Done when:** ${said(task.doneWhen, 600)}`].filter(Boolean);
   if (asked.length) more.push(asked.join('<br>'));
   for (const n of notes.slice(-SHOWN.notes)) {
-    const parts = [n.text && plain(n.text, 600), n.tried && `**Tried:** ${plain(n.tried, 600)}`, n.next && `**Next:** ${plain(n.next, 600)}`, n.need && `**Asked for:** ${plain(n.need, 600)}`].filter(Boolean);
+    const parts = [n.text && said(n.text, 600), n.tried && `**Tried:** ${said(n.tried, 600)}`, n.next && `**Next:** ${said(n.next, 600)}`, n.need && `**Asked for:** ${said(n.need, 600)}`].filter(Boolean);
     if (parts.length) more.push(`${by(n)}<br>${parts.join('<br>')}`);
   }
-  if (task.result) more.push(`Result by ${by(task.result)}<br>${plain(task.result.text, 600)}${task.result.proof && task.result.proof !== proofOf(task.result.ran) ? `<br>**Proof:** ${plain(task.result.proof, 600)}` : ''}${task.result.ran?.length && ran(task.result) ? `<br>**Ran:** ${plain(ran(task.result), 2500)}` : ''}${shows(task.result).map(([what, command]) => `<br>**${what}:** ${plain(command, 300)}`).join('')}${task.result.tried ? `<br>**Tried:** ${plain(task.result.tried, 600)}` : ''}${task.result.next ? `<br>**Next:** ${plain(task.result.next, 600)}` : ''}`);
+  if (task.result) more.push(`Result by ${by(task.result)}<br>${said(task.result.text, 600)}${task.result.proof && task.result.proof !== proofOf(task.result.ran) ? `<br>**Proof:** ${said(task.result.proof, 600)}` : ''}${task.result.ran?.length && ran(task.result) ? `<br>**Ran:** ${plain(ran(task.result), 2500)}` : ''}${shows(task.result).map(([what, command]) => `<br>**${what}:** ${plain(command, 300)}`).join('')}${task.result.tried ? `<br>**Tried:** ${plain(task.result.tried, 600)}` : ''}${task.result.next ? `<br>**Next:** ${plain(task.result.next, 600)}` : ''}`);
   const spent = tokensText(board, task, (who) => plain(shown(who)));
   if (spent) more.push(`**Tokens:** ${spent}`);
-  if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${plain(task.check.checked, 600)}`);
-  for (const one of answers(task.check).slice(1)) more.push(`Also checked by ${by(one)}<br>${plain(one.checked, 600)}${one.ran?.length ? `<br>**Ran:** ${plain(ran(one), 2500)}` : ''}`);
+  if (task.check) more.push(`${plain(checkReport(task), 2500)}<br>${said(task.check.checked, 600)}`);
+  for (const one of answers(task.check).slice(1)) more.push(`Also checked by ${by(one)}<br>${said(one.checked, 600)}${one.ran?.length ? `<br>**Ran:** ${plain(ran(one), 2500)}` : ''}`);
   // The line above has the reason alone. Why nothing was run stands here.
-  for (const one of task.state === 'open' ? answers(task.sentBack) : []) if (reason(one.why) !== one.why) more.push(`Sent back by ${by(one)}<br>${plain(one.why, 2000)}`);
-  const head = `- **${plain(task.id)}**${task.title ? ` ${plain(task.title, 140)}` : ''}<br>${line}`;
+  for (const one of task.state === 'open' ? answers(task.sentBack) : []) if (reason(one.why) !== one.why) more.push(`Sent back by ${by(one)}<br>${said(one.why, 2000)}`);
+  const head = `- **${task.title ? plain(plainTitle(task.title), 140) : plain(task.id)}**${task.title ? ` (${plain(task.id)})` : ''}<br>${line}`;
   if (!more.length) return [head];
   return [head, `  <details><summary>${asked.length ? 'What it asks for, notes and proof' : 'Notes and proof'}</summary>`, '', ...more.map((text) => `  ${text}\n`), '  </details>', ''];
 }

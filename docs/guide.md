@@ -30,11 +30,13 @@ Each character on the page is one agent. What it holds says what it's doing:
 | A hammer | It's building |
 | A magnifying glass | It's checking what another one built |
 | A wrench | It's fixing what was sent back |
-| **A question mark** | **It waits for you. This is the one to look for** |
+| **A question mark** | **It asks you something. Answer in its chat** |
 | A small zzz | It's free. Give it something |
 | No color | Not a word for a while. Look at its chat |
 
 ## One agent or a crew?
+
+A crew starts your agents for you, on a Mac or Linux. Put tasks on the board first, then type `node .agent-board/board.mjs crew` or `crew --fast` in a terminal, in your project.
 
 | | For | What to expect |
 | --- | --- | --- |
@@ -44,10 +46,11 @@ Each character on the page is one agent. What it holds says what it's doing:
 
 ## What to expect
 
-- **You still decide.** Before a whole list of tasks starts, you see it and say yes. You merge, unless you tell a crew that it may.
+- **You still decide.** Before a whole list of tasks starts, you see it and say yes. Finished work goes into your project when you say so, unless you let a crew do it.
 - **You don't have to watch.** Look when there's a number next to Today: that many things need you.
 - **A check catches a lot, not everything.** In our races 6 of 191 bugs weren't fixed in the end, and some of those had passed a check.
-- **It uses your own plans.** No account and no extra bill from us. Two agents on one task use more than one does. Stats shows how much is left.
+- **A check starts when you ask for it.** Say so in another chat: "Check what waits on the board, with a test of your own." A crew does it by itself.
+- **It uses your own plans.** No account and no extra bill from us. Two agents on one task use more than one does. Stats shows what is left for Claude Code, Codex and Grok.
 - **The page only looks.** It can't start an agent or change your code. So its buttons give you words to paste.
 
 ## 1. Add it

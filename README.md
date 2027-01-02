@@ -32,13 +32,13 @@ With agent-board they work together instead:
 
 | You get | Because |
 | --- | --- |
-| **Made-up answers get caught** | "All tests pass" is easy to say. Here the board runs the test and keeps the result, and then a different agent tries to break the work. |
-| **Long lists done sooner** | 20 real bugs in Vue took the fast crew 11 to 13 minutes. One Claude needed 27 to 28. [All the races, and what it costs](#is-that-faster-than-one-agent) |
-| **Research you can check** | Before a big project, your agents look at what others built and where it failed. Another app then opens every source again. |
-| **Nothing to explain twice** | Stop in Claude, go on in Codex. It knows what you decided, what was tried and what comes next. |
+| **Fewer made-up answers reach you** | "All tests pass" is easy to say. Here the board runs the test and keeps the result, and then a different agent tries to break the work. |
+| **Long lists done sooner** | The fast crew starts all your agents at once. 20 real bugs in Vue took it 11 to 17 minutes, in four runs. One Claude needed 27 to 28. [All the races, and what it costs](#is-that-faster-than-one-agent) |
+| **Research you can check** | Ask for it before a big project. Your agents look at what others built and where it failed. Another app then opens every source again. |
+| **Nothing to explain twice** | Stop in Claude, go on in Codex. It knows the decisions you approved, what was tried and what comes next. |
 | **No work done double** | An agent takes a task before it starts, so no other one begins on it too. |
 
-It's a small shared board on a branch of the git repository you already have. You talk to your agents as you always do, and they use it by themselves.
+It's a small shared board inside the project you already have. You talk to your agents as you always do, and they use it by themselves.
 
 ## How it works
 

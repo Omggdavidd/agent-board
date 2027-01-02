@@ -254,7 +254,7 @@ describe('a task that comes after another', () => {
     assert.match(show(read, read.tasks.get('web/list'), now), /about it[\s\S]*Newest first[\s\S]*Comes after: "web\/base" \(nobody is on it\)/);
     assert.match(show(read, read.tasks.get('web/base'), now), /done when[\s\S]*npm test passes/);
     assert.match(brief(read, sam, now), /1 more can start once/);
-    assert.match(render(read, now), /\*\*web\\\/list\*\* List<br>Comes after web\\\/base\./);
+    assert.match(render(read, now), /\*\*List\*\* \(web\\\/list\)<br>Comes after web\\\/base\./);
     const open = forPage(read, null, null, { repo: 'r', now, online: null }).groups.open;
     assert.deepEqual(open.map((t) => [t.id, t.waits]), [['web/base', []], ['web/list', ['web/base']]]);
   });

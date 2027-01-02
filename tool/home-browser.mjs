@@ -49,7 +49,7 @@ const dayAt = (d) => new Date(`${d}T12:00`);
 const time = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const when = (at) => (isToday(at, Date.now()) ? time(at) : Date.now() - at < 6 * 86_400_000 ? new Date(at).toLocaleDateString('en-GB', { weekday: 'short' }) : date(at));
 const long = (ms) => { const m = Math.max(1, Math.round(ms / 60_000)); return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h${m % 60 && m < 600 ? ` ${m % 60} min` : ''}` : `${Math.floor(m / 1440)} days`; };
-const short = (text, n = 60) => { const one = String(text ?? '').replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n).replace(/\s\S*$/, '')}…` : one; };
+const short = (text, n = 60) => { const one = String(text ?? '').replace(/^\s*• /, '').replace(/([.!?:;,]?)\s*\n\s*(• )?/g, (_, end, dot) => `${end || (dot ? ';' : '')} `).replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n).replace(/\s\S*$/, '')}…` : one; };
 const whoIs = (who) => (!who ? 'Nobody' : `${who.app ?? who.person}${who.app && !same(who.person, S.data.person) ? ` (${who.person})` : ''}`);
 
 // --- What is known, and where the reader is ---
@@ -100,7 +100,9 @@ function draw({ top = false } = {}) {
 
 const copy = (words, label = 'Copy') => el('button.btn.main', { type: 'button', on: async (event) => { const button = event.currentTarget; try { await navigator.clipboard.writeText(typeof words === 'function' ? words() : words); button.textContent = 'Copied'; } catch { button.textContent = 'Select it and copy'; } setTimeout(() => { button.textContent = label; }, 2_000); } }, label);
 const dialog = (...parts) => { const box = $('#box'); box.replaceChildren(el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => box.close() }, '×'), ...parts.flat().filter(Boolean)); if (!box.open) box.showModal(); };
-const hand = (title, words, after, app) => dialog(el('h2', {}, title), el('p.mute.gap', {}, app ? `Paste this in ${app}, in this project:` : 'Paste this in Claude Code, Codex or any of your agents, in this project:'), el('pre.words', { tabindex: 0 }, words), el('div.acts', {}, copy(words, 'Copy')), el('p.mute.gap', {}, after));
+/** Words to paste. The part that only the agent needs stands back a little, and is copied along. */
+const shownWords = (words) => words.split(/(node \.agent-board\/board\.mjs(?: [^\n.]*[^\n.\s])?)/).map((part, i) => (i % 2 ? el('span.cmd', {}, part) : part));
+const hand = (title, words, after, app) => dialog(el('h2', {}, title), el('p.mute.gap', {}, app ? `Paste this in ${app}, in this project:` : 'Paste this in Claude Code, Codex or any of your agents, in this project:'), el('pre.words', { tabindex: 0 }, shownWords(words)), el('div.acts', {}, copy(words, 'Copy')), el('p.mute.gap', {}, after));
 /** Normal or fast: what's chosen stays chosen until the page is opened again. */
 function crewSwitch(tasks, changed) {
   const now = crewFor(S.crew, tasks);
@@ -116,12 +118,14 @@ function crewSwitch(tasks, changed) {
 /** Words that end with a crew, with the choice of which one right above them. */
 function handCrew(title, words, after, tasks) {
   const text = () => `${words}\n${runWith(crewFor(S.crew, tasks))}`;
-  const box = el('pre.words', { tabindex: 0 }, text());
-  dialog(el('h2', {}, title), el('div.gap', {}, crewSwitch(tasks, () => { box.textContent = text(); })), el('p.mute.gap', {}, 'Paste this in Claude Code, Codex or any of your agents, in this project:'), box, el('div.acts', {}, copy(text, 'Copy')), el('p.mute.gap', {}, after));
+  const box = el('pre.words', { tabindex: 0 }, shownWords(text()));
+  dialog(el('h2', {}, title), el('div.gap', {}, crewSwitch(tasks, () => { box.replaceChildren(...shownWords(text())); })), el('p.mute.gap', {}, 'Paste this in Claude Code, Codex or any of your agents, in this project:'), box, el('div.acts', {}, copy(text, 'Copy')), el('p.mute.gap', {}, after));
 }
-const startIssues = (numbers) => handCrew(numbers.length === 1 ? `Start ${numbers[0]}` : `Start ${numbers.length} issues`, `Put GitHub ${numbers.length === 1 ? 'issue' : 'issues'} ${numbers.join(', ')} on the board: node .agent-board/board.mjs plan --issues ${numbers.join(',')}\nShow me the list first.`, 'It shows you the list first. Nothing starts before your yes, and then you can watch it here.', numbers.length);
+const startIssues = (numbers) => handCrew(numbers.length === 1 ? `Start ${numbers[0]}` : `Start ${numbers.length} issues`, `Put GitHub ${numbers.length === 1 ? 'issue' : 'issues'} ${numbers.join(', ')} on the board. Show me the list first.\nStart with: node .agent-board/board.mjs plan --issues ${numbers.join(',')}`, 'It shows you the list first. Nothing starts before your yes, and then you can watch it here.', numbers.length);
 const yourPicture = () => dialog(el('h2', {}, 'Your picture'), el('p.mute.gap', {}, 'Copy this to your terminal, in this project. Then type a space, drag a picture in, and press Enter:'), el('pre.words', { tabindex: 0 }, 'node .agent-board/board.mjs page --me'), el('div.acts', {}, copy('node .agent-board/board.mjs page --me ', 'Copy')), el('p.mute.gap', {}, 'It shows in all your projects, on this computer only. Your teammates don\'t get it. With "none" instead of a picture, your letter comes back.'));
-const startTask = (t, app) => hand(`Give ${t.n ?? t.id} to ${app ?? 'an agent'}`, `Do the task ${t.id} on the board: node .agent-board/board.mjs claim ${t.id}\nRead what it says first. When it's done, hand it in with a test, so another agent can check it.`, 'It shows up here as soon as it has claimed it.', app);
+/** Other tasks by what people call them: a number, or their title. */
+const calls = (ids, most = 2) => `${ids.slice(0, most).map((id) => { const t = S.tasks.find((one) => one.id === id); return t ? (t.n ?? `"${short(t.title, 30)}"`) : id.split('/').at(-1).replace(/[-_]+/g, ' '); }).join(', ')}${ids.length > most ? ` and ${ids.length - most} more` : ''}`;
+const startTask = (t, app) => hand(`Give ${t.n ?? `"${short(t.title, 40)}"`} to ${app ?? 'an agent'}`, `Do ${t.n ? `task ${t.n}` : 'this task'} from the board. Read what it says first. When it's done, hand it in with a test, so another agent can check it.\nStart with: node .agent-board/board.mjs claim ${t.id}`, 'The grey part is for your agent. The task shows up here as soon as it has started.', app);
 
 // --- Today ---
 
@@ -130,8 +134,8 @@ const stepOf = { build: 0, fix: 0, ask: 0, wait: 1, check: 1, done: 2 };
 function card(t) {
   const back = isBack(t, S.data.now);
   const at = back ? 0 : stepOf[t.is];
-  const said = { build: t.says ? short(t.says, 90) : 'Started', fix: 'Fixing what came back', check: t.by ? `${whoIs(t.by)} built it` : '', wait: 'Finished. Waits for a check.', ask: 'Waits for your answer', done: `${whoIs(t.by)} built it${t.all.check ? `, ${whoIs(t.checker)} checked it` : ''}`, next: t.waits ? `Comes after ${t.waits.slice(0, 2).join(', ')}` : back ? 'Came back. Nobody fixes it yet.' : '' }[t.is];
-  return [el('span.jt', {}, el('b.num', {}, t.n ?? short(t.id.split('/').at(-1), 14)), t.is === 'next' && !back ? null : el('span.track', { 'aria-hidden': 'true' }, TRACK.map(([, word], i) => el(`i${i === at ? '.now' : i < at ? '.was' : ''}`, {}, word))), S.view === 'steps' && t.who ? el('span.mk', {}, mini(t.who.app, t.quiet ? 'quiet' : ['ask', 'check', 'build', 'fix'].includes(t.is) ? t.is : 'still', 24, t.id)) : null), el('span.nm', {}, short(t.title)), t.is === 'next' && !t.waits && !back ? null : el(`span.st.${t.is}${back ? '.fix' : ''}`, {}, el('span.step', {}, t.quiet ? `No word for ${long(t.quiet)}` : said), t.is === 'fix' || back ? el('small', {}, short(back ? t.all.sentBack.why : t.says, 90)) : null)];
+  const said = { build: t.says ? short(t.says, 90) : 'Started', fix: 'Fixing what came back', check: t.by ? `${whoIs(t.by)} built it` : '', wait: 'Finished. Waits for a check.', ask: 'Waits for your answer', done: `${whoIs(t.by)} built it${t.all.check ? `, ${whoIs(t.checker)} checked it` : ''}`, next: t.waits ? `Comes after ${calls(t.waits)}` : back ? 'Came back. Nobody fixes it yet.' : '' }[t.is];
+  return [el('span.jt', {}, el('b.num', {}, t.n ?? ''), t.is === 'next' && !back ? null : el('span.track', { 'aria-hidden': 'true' }, TRACK.map(([, word], i) => el(`i${i === at ? '.now' : i < at ? '.was' : ''}`, {}, word))), S.view === 'steps' && t.who ? el('span.mk', {}, mini(t.who.app, t.quiet ? 'quiet' : ['ask', 'check', 'build', 'fix'].includes(t.is) ? t.is : 'still', 24, t.id)) : null), el('span.nm', {}, short(t.title)), t.is === 'next' && !t.waits && !back ? null : el(`span.st.${t.is}${back ? '.fix' : ''}`, {}, el('span.step', {}, t.quiet ? `No word for ${long(t.quiet)}` : said), t.is === 'fix' || back ? el('small', {}, short(back ? t.all.sentBack.why : t.says, 90)) : null)];
 }
 const jobs = new Map();
 const words = { next: 'ready', build: 'being built', fix: 'being fixed', check: 'being checked', wait: 'waits for a check', ask: 'waits for your answer', done: 'done' };
@@ -140,7 +144,7 @@ function job(t) {
   if (!one) { one = el('button', { type: 'button', on: () => proof(t.id) }); jobs.set(t.id, one); }
   const set = S.view === 'tree' && t.is === 'done';
   const key = JSON.stringify([set, S.view, t.is, t.says, t.title, t.by, t.checker, t.quiet && Math.round(t.quiet / 600_000), isBack(t, S.data.now)]);
-  if (one.dataset.key !== key) { one.dataset.key = key; one.replaceChildren(...(set ? [el('i', { css: { '--c': color(t.by?.app) } }), t.n ?? short(t.id.split('/').at(-1), 16), t.all.check ? el('i', { css: { '--c': color(t.checker?.app) } }) : null].filter(Boolean) : card(t).filter(Boolean))); }
+  if (one.dataset.key !== key) { one.dataset.key = key; one.replaceChildren(...(set ? [el('i', { css: { '--c': color(t.by?.app) } }), t.n ?? short(t.title, 16), t.all.check ? el('i', { css: { '--c': color(t.checker?.app) } }) : null].filter(Boolean) : card(t).filter(Boolean))); }
   one.className = `job ${isBack(t, S.data.now) ? 'back' : t.is}${set ? ' set' : ''}${t.quiet ? ' quiet' : ''}`;
   one.style.setProperty('--ac', color(t.who?.app));
   one.setAttribute('aria-label', `${t.n ?? ''} ${t.title}: ${isBack(t, S.data.now) ? 'came back, and nobody fixes it yet' : words[t.is]}${t.who ? `, ${whoIs(t.who)}` : ''}`);
@@ -154,7 +158,7 @@ function fill() {
   const used = new Set();
   const place = (at, list) => { if (!at) return; const nodes = list.map((t) => { used.add(t.id); return job(t); }); const now = [...at.children]; if (nodes.length !== now.length || nodes.some((one, i) => one !== now[i])) at.replaceChildren(...nodes); };
   if (S.view === 'tree') {
-    const offers = [...upNext().map((t) => ({ n: t.n ?? t.id, title: t.title, go: (app) => startTask(t, app) })), ...ready().filter((one) => !S.tasks.some((t) => t.n === String(one.number))).map((one) => ({ n: one.number, title: one.title, go: () => startIssues([one.number]) }))];
+    const offers = [...upNext().map((t) => ({ n: t.n ?? 'this', title: t.title, go: (app) => startTask(t, app) })), ...ready().filter((one) => !S.tasks.some((t) => t.n === String(one.number))).map((one) => ({ n: one.number, title: one.title, go: () => startIssues([one.number]) }))];
     for (const one of shownTeam()) {
       const branch = $(`[data-agent="${CSS.escape(one.key)}"]`);
       if (!branch) continue;
@@ -224,7 +228,7 @@ function you() {
   const act = !one ? el('button.btn.main', { type: 'button', on: () => go('start') }, 'Start work') : one.kind === 'ask' ? [el('button.btn.main', { type: 'button', on: () => answer(one) }, 'Answer'), el('button.btn', { type: 'button', on: () => proof(one.t.id) }, 'Read it all')] : one.kind === 'decide' ? el('button.btn.main', { type: 'button', on: () => dialog(el('h2', {}, 'Does it stand from now on?'), el('ul.gap', {}, S.data.decide.map((d) => el('li', {}, d.text))), el('p.mute.gap', {}, 'Type this in a terminal of your own, in this project. It asks you about each one:'), el('pre.words', { tabindex: 0 }, 'node .agent-board/board.mjs approve'), el('div.acts', {}, copy('node .agent-board/board.mjs approve')), el('p.mute.gap', {}, 'Your agents can’t say yes for you. Once you do, every one of them hears it.')) }, 'Decide') : one.kind === 'reviews' ? el('button.btn.main', { type: 'button', on: () => { S.allWaiting = true; draw(); $('[data-waiting]')?.scrollIntoView({ block: 'start' }); $('[data-waiting]')?.focus({ preventScroll: true }); } }, 'Show them') : one.kind === 'check' ? [el('button.btn.main', { type: 'button', on: () => hand('Get them checked', `Check the finished tasks on the board that you didn't build, one at a time: node .agent-board/board.mjs next\nRun each proof yourself. Say what you ran, and send back what doesn't hold.`, 'Use an agent that built none of them, or only a few: nobody can check their own work.') }, 'Get them checked'), el('button.btn', { type: 'button', on: () => look('steps') }, 'Show them')] : one.url ? el('a.btn.main', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.button ?? 'Open on GitHub') : null;
   at.replaceChildren(el(`section.youc${list.length && ['ask', 'fix'].includes(one.kind) ? '.hot' : ''}`, { 'aria-label': 'What needs you' },
     el('div.me', {}, el('button.av', { type: 'button', 'aria-label': 'Change your picture', title: 'Change your picture', on: yourPicture }, S.data.picture ? el('img', { src: `/me?${S.data.picture}`, alt: '' }) : S.data.person[0].toUpperCase()), el('h1', {}, list.length ? `${count(list.length, 'thing')} ${list.length === 1 ? 'needs' : 'need'} you` : older ? 'Nothing new needs you' : 'Nothing needs you'), list.length > 1 ? el('span.pg', {}, el('button', { type: 'button', data: { turn: -1 }, 'aria-label': 'Previous', on: turn(-1) }, '‹'), el('span.num', {}, `${S.need + 1} of ${list.length}`), el('button', { type: 'button', data: { turn: 1 }, 'aria-label': 'Next', on: turn(1) }, '›')) : null),
-    el('div.qq', {}, el('b', {}, one ? short(one.title, 180) : !S.hub?.news ? 'Nothing on the board does. Still asking GitHub.' : S.hub.news.problem ? 'Nothing on the board does.' : older ? `${count(older, 'older thing still waits', 'older things still wait')} for you on GitHub, further down.` : 'Nobody waits for you, here or on GitHub.'), el('p', {}, one?.why ?? '')), el('div.acts', {}, act)));
+    el('div.qq', {}, el('b', {}, one ? short(one.title, 180) : !S.hub?.news ? 'Your agents have what they need. Still asking GitHub.' : S.hub.news.problem ? 'Your agents have what they need.' : older ? `${count(older, 'older thing still waits', 'older things still wait')} for you on GitHub, further down.` : 'Nobody waits for you, here or on GitHub.'), el('p', {}, one?.why ?? '')), el('div.acts', {}, act)));
   requestAnimationFrame(wires);
 }
 const answer = (one) => hand('Answer it', `About ${one.t.id} on the board: [write your answer here]`, 'Use the chat that asked. Once it goes on, this leaves your list.', one.t.who.app);
@@ -234,7 +238,7 @@ function numbers() {
   const news = S.hub?.news?.numbers;
   const line = (value, text) => el('div', {}, el('b', {}, value), el('span', {}, text));
   const today = days?.at(-1);
-  return el('div.nums', {}, news?.mine ? line(whole(news.mine / 30 * 7), 'merges a week, yours') : null, !today ? line('…', 'counting your chats') : today.usd >= 1 ? line(usd(today.usd), 'at API prices today') : null, today && today.work >= 0.5 ? line(`${whole(today.work)} h`, 'of agent work today') : null);
+  return el('div.nums', {}, news?.mine ? line(whole(news.mine / 30 * 7), 'changes of yours went in, a week') : null, !today ? line('…', 'counting your chats') : today.usd >= 1 ? line(usd(today.usd), 'worth of AI used today') : null, today && today.work >= 0.5 ? line(`${whole(today.work)} h`, 'of agent work today') : null);
 }
 const news = () => { const { happened = [], problem } = S.hub?.news ?? {}; return el('section.sec', {}, el('header', {}, el('h2', {}, 'While you were away')), happened.length ? el('ul.news', {}, happened.map((one) => el('li', {}, el('time', {}, when(one.at)), one.url ? el('a', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.text) : el('span', {}, one.text)))) : el('p.mute', {}, problem ?? (S.hub?.news ? 'Nothing new on GitHub since yesterday.' : 'Asking GitHub…'))); };
 const waiting = () => { const sorted = sortWaiting(S.hub?.news?.waiting, S.data.now); const all = [...sorted.now, ...sorted.older]; const list = all.slice(0, S.allWaiting ? all.length : Math.min(5, sorted.now.length || 5)); return el('section.sec', {}, el('header', {}, el('h2', { 'data-waiting': '', tabindex: '-1' }, 'Waiting for you on GitHub'), el('span.mute', {}, all.length ? `${sorted.now.length} from this week${sorted.older.length ? `, ${sorted.older.length} older` : ''}` : '')), list.length ? el('div.needs', {}, list.map((one) => el('div.need', {}, icon('git'), el('div', {}, el('b', {}, one.text), el('p', {}, one.why)), one.url ? el('a.btn', { href: one.url, target: '_blank', rel: 'noreferrer' }, one.button ?? 'Open') : null)), all.length > list.length ? el('button.link.fit', { type: 'button', on: () => { S.allWaiting = true; draw(); } }, `Show all ${all.length}`) : null) : el('p.mute', {}, S.hub?.news?.problem ?? (S.hub?.news ? 'Nothing there waits for you.' : 'Asking GitHub…'))); };
@@ -243,7 +247,7 @@ function today() {
   const tree = S.view === 'tree';
   const branch = (one) => el('div.branch', { data: { agent: one.key } }, el('button.agentc.free', { type: 'button', on: () => zoom(one.key) }, el('span.face'), el('b', {}, one.app ?? one.person, el('span.times'), one.mine ? '' : el('small', {}, ` ${one.person}`)), el('span.say'), el('span.hs')), el('div.under', {}, el('div.stack2', { data: { under: '' } }), el('button.slot', { type: 'button', hidden: true }), el('button.more', { type: 'button', hidden: true, on: () => look('steps') })));
   const hidden = S.team.length - shownTeam().length;
-  return [store.get('guide') ? null : newHere(), el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
+  return [S.seen || store.get('guide') ? null : newHere(), el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
     el('div.tree', {}, tree ? [svg('svg.wires', { 'aria-hidden': 'true' }), el('div.dots', { 'aria-hidden': 'true' }), el('div.walks', { 'aria-hidden': 'true' })] : null,
       el('section.head', { hidden: !tree }, numbers(), el('div', { id: 'you' }), el('div.upnext', {}, el('header', {}, el('h2', {}, 'Up next'), el('button.link', { type: 'button', on: () => go('work') }, ready().length ? `${ready().length} ready on GitHub` : 'All work')), el('div', { 'data-next': '' }), nextUp().length ? null : el('p.mute', {}, 'Nothing is waiting on the board.'))),
       tree ? [el('div.branches', { css: { '--n': Math.max(1, shownTeam().length) } }, shownTeam().map(branch)), hidden > 0 ? el('button.link.rest', { type: 'button', on: () => go('agents') }, `${count(hidden, 'more agent')}${S.team.slice(4).some((one) => one.tasks.length) ? '' : ', free'}`) : null, el('section.wallc', {}, el('header', {}, el('h2', {}, "Today's wall"), el('span.mute', {}, 'Left dot built it, right dot checked it.')), el('div', { 'data-wall': '' }), el('p.mute.none', { hidden: true }, 'Nothing here yet. A task lands on the wall once another agent has checked it.'))]
@@ -339,32 +343,34 @@ function zoom(key) {
     one.tasks.length ? el('ul.facts', {}, one.tasks.slice(0, 8).map((t) => el('li', {}, el('button.link', { type: 'button', on: () => proof(t.id) }, `${t.n ?? ''} ${short(t.title, 70)}`), el('b', {}, t.quiet ? `quiet ${long(t.quiet)}` : words[t.is])))) : null, one.tasks.length > 8 ? el('p.mute', {}, `And ${one.tasks.length - 8} more, on the board's simple page.`) : null,
     about?.best ? el('p.gap', {}, el('b', {}, 'Best at '), el('span.mute', {}, about.best)) : null, about?.watch ? el('p.gap', {}, el('b', {}, 'Watch for '), el('span.mute', {}, about.watch)) : null);
 }
+/** How the runs went, in words. What was typed for it is one click further. */
+const wentOf = (list) => { const bad = list.filter((run) => run.code !== 0).length; return list.length === 1 ? (bad ? 'Ran it: failed' : 'Ran it: passed') : `Ran it ${list.length} ways: ${bad ? `${bad} failed` : 'all passed'}`; };
 function proof(id) {
   const t = S.tasks.find((one) => one.id === id);
   if (!t) return;
   const { result, check, sentBack } = t.all;
   // the story of how it got here: what was finished and sent back before the newest of each
   const earlier = S.data.events.filter((one) => one.what === t.id && ['finished', 'sent back'].includes(one.did) && one.at !== result?.at && one.at !== sentBack?.at).sort((a, b) => a.at - b.at);
-  const ran = (list) => (list ?? []).map((run) => el('code', {}, `${run.command}  →  ${run.code === 0 ? 'passed' : `failed (${run.code ?? 'stopped'})`}`));
+  const ran = (list) => (list?.length ? el('details.ran', {}, el('summary', {}, wentOf(list)), list.map((run) => el('code', {}, run.command))) : null);
   const step = (who, mood, head, kind, text, runs) => el('li', {}, mini(who?.app, mood, 26), el('div', {}, el(`b${kind}`, {}, head), text ? el('p', {}, text) : null, ran(runs)));
-  dialog(el('h2', {}, `${t.n ? `${t.n}. ` : ''}${t.title}`), el('p.mute', {}, t.id), el('ol.proof', {},
+  dialog(el('h2', {}, `${t.n ? `${t.n}. ` : ''}${t.title}`), el('ol.proof', {},
     t.is === 'ask' ? step(t.who, 'ask', `${whoIs(t.who)} asks`, '', t.says) : null,
     ['build', 'fix'].includes(t.is) ? step(t.who, t.quiet ? 'quiet' : t.is, `${whoIs(t.who)} ${t.is === 'fix' ? 'is fixing it' : 'is building it'}${t.quiet ? `, but no word for ${long(t.quiet)}` : ''}`, '', t.is === 'build' ? t.says : '') : null,
     earlier.map((one) => step(one.who, 'still', `${whoIs(one.who)} ${one.did === 'finished' ? 'built it' : 'sent it back'}`, one.did === 'finished' ? '' : '.bad', one.text, one.ran)),
-    result ? step(result.who, 'still', `${whoIs(result.who)} ${earlier.length ? 'fixed it' : 'built it'}`, '', result.text || result.proof, result.ran) : null,
+    result ? step(result.who, 'still', `${whoIs(result.who)} ${earlier.length ? 'fixed it' : 'built it'}`, '', result.text || (result.ran?.length ? '' : result.proof), result.ran) : null,
     sentBack ? step(sentBack.who, 'still', `${whoIs(sentBack.who)} sent it back`, '.bad', sentBack.why, sentBack.ran) : null,
     t.is === 'check' ? step(t.checker, 'check', `${whoIs(t.checker)} is checking it`, '') : null,
-    check ? step(check.who, 'still', `${whoIs(check.who)} checked it`, '.good', check.checked, check.ran) : null), t.all.tries && t.is === 'done' && !earlier.length ? el('p.mute', {}, t.all.tries === 1 ? 'It took a second try.' : `It took ${t.all.tries + 1} tries.`) : null, t.is === 'next' && !t.waits ? el('button.btn.main', { type: 'button', on: () => startTask(t) }, 'Give it to an agent') : null);
+    check ? step(check.who, 'still', `${whoIs(check.who)} checked it`, '.good', check.checked, check.ran) : null), t.all.tries && t.is === 'done' && !earlier.length ? el('p.mute', {}, t.all.tries === 1 ? 'It took a second try.' : `It took ${t.all.tries + 1} tries.`) : null, t.is === 'next' && !t.waits ? el('button.btn.main', { type: 'button', on: () => startTask(t) }, 'Give it to an agent') : null, el('p.mute.gap.small', {}, `Your agents know it as ${t.id}`));
 }
 
 // --- Work ---
 
 const GROUPS = [['ready', 'Ready', 'says what done looks like'], ['almost', 'Almost there', 'something is missing'], ['built', 'Maybe done already', 'look before you start'], ['teammate', 'With someone', 'leave these'], ['answer', 'Waits for an answer', 'a person decides'], ['big', 'Too big', 'split these first']];
-const ABOUT = { ready: 'Tick some, then start them. You see the list again before anything happens.', almost: 'Nobody could tell when these are finished. Add that, and they move to Ready.', built: 'A merged pull request says it fixes these. Check, then close them.', teammate: 'Someone has these. Starting them again would be double work.', answer: 'These stop at a question only a person can answer.', big: 'Too much for one agent. Let one split them into parts you can say yes to.' };
+const ABOUT = { ready: 'Tick some, then start them. You see the list again before anything happens.', almost: 'Nobody could tell when these are finished. Add that, and they move to Ready.', built: 'Finished work says it fixes these. Look at them, then close them.', teammate: 'Someone has these. Starting them again would be double work.', answer: 'These stop at a question only a person can answer.', big: 'Too much for one agent. Let one split them into parts you can say yes to.' };
 function work() {
   const { groups, problem } = S.hub?.issues ?? {};
   const board = S.tasks.filter((t) => t.is === 'next');
-  const onBoard = board.length ? el('section.sec', {}, el('header', {}, el('h2', {}, 'On the board'), el('span.mute', {}, board.length)), el('div.rows', {}, board.map((t) => el('div.rowi.no', {}, el('span.block', {}, t.n ?? 'task'), el('span.t', {}, t.title, t.waits ? el('small', {}, `Comes after ${t.waits.join(', ')}`) : null), t.waits ? null : el('button.btn', { type: 'button', on: () => startTask(t) }, 'Give it away'))))) : null;
+  const onBoard = board.length ? el('section.sec', {}, el('header', {}, el('h2', {}, 'On the board'), el('span.mute', {}, board.length)), el('div.rows', {}, board.map((t) => el('div.rowi.no', {}, el('span.block', {}, t.n ?? 'task'), el('span.t', {}, t.title, t.waits ? el('small', {}, `Comes after ${calls(t.waits, 9)}`) : null), t.waits ? null : el('button.btn', { type: 'button', on: () => startTask(t) }, 'Give it away'))))) : null;
   if (!groups) return [el('header', {}, el('h1', {}, 'Work'), el('p.sub', {}, problem ?? 'Reading your GitHub issues…')), onBoard];
   const total = Object.values(groups).reduce((n, list) => n + list.length, 0);
   const list = groups[S.group] ?? [];
@@ -436,7 +442,7 @@ function stats() {
   if (!hours && !cost) return [room(), el('header', {}, el('h1', {}, 'Nothing counted yet'), el('p.sub', {}, 'Numbers show up here once Claude Code or Codex has worked on this computer.'))];
   const merged = S.hub?.news?.numbers;
   const merges = Object.fromEntries((merged?.merged ?? []).map(({ day, count: n }) => [day, n]));
-  const HOW = { usd: ['API price', (d) => d.usd, usd], tokens: ['Tokens', all, big], work: ['Agent hours', (d) => d.work, (n) => `${n.toFixed(n < 10 ? 1 : 0)} h`], push: ['Pushes here', (d) => pushes[d.d] ?? 0, (n) => `${n}`], merge: ['Merges here', (d) => merges[d.d] ?? 0, (n) => `${n}`] };
+  const HOW = { usd: ['Worth', (d) => d.usd, usd], tokens: ['Tokens', all, big], work: ['Agent hours', (d) => d.work, (n) => `${n.toFixed(n < 10 ? 1 : 0)} h`], push: ['Sent to GitHub', (d) => pushes[d.d] ?? 0, (n) => `${n}`], merge: ['Went in', (d) => merges[d.d] ?? 0, (n) => `${n}`] };
   const [, get, say] = HOW[S.how];
   const top = Math.max(...days.map(get));
   const best = days.reduce((a, b) => (b.work > a.work ? b : a));
@@ -451,23 +457,23 @@ function stats() {
   const top5 = usage.projects.slice(0, 5);
   const rest = usage.projects.slice(5).reduce((n, p) => n + p.usd, 0);
   const worth = el('output', {});
-  const paid = () => { const n = Number(String(S.pay).replace(/[^\d.]/g, '')); worth.textContent = n ? `${usd(cost)} of API use for ${usd(n)} paid, ${(cost / n).toFixed(cost / n < 10 ? 1 : 0)} times as much.` : ''; };
+  const paid = () => { const n = Number(String(S.pay).replace(/[^\d.]/g, '')); worth.textContent = n ? `${usd(cost)} worth of AI for ${usd(n)} paid, ${(cost / n).toFixed(cost / n < 10 ? 1 : 0)} times as much.` : ''; };
   const input = el('input', { id: 'pay', inputmode: 'decimal', placeholder: '$ a month', value: S.pay });
   input.addEventListener('input', () => { S.pay = input.value; store.set('pay', S.pay); paid(); });
   paid();
   const first = days.find((d) => d.work || d.usd) ?? days[0];
   return [el('header.hero', {}, el('p', {}, `Your agents worked ${whole(hours)} hours in 30 days. For ${whole(sum((d) => d.away))} hours they worked without you.`), el('p.sub', {}, `${date(dayAt(first.d))} to ${date(dayAt(days.at(-1).d))}, ${apps.join(' and ')}, in all your projects on this computer.`)),
     room(),
-    el('section.lines', {}, fig(usd(cost), 'at API prices', "What the same use would cost without your plans. It isn't your bill."), fig(`${whole(hours - on)} h`, 'more work than the clock had', `${whole(hours)} agent hours fit into ${whole(on)}, because they work side by side.`), merged?.mine !== undefined ? fig(whole(merged.mine / 30 * 7), 'merges a week here, yours', "A typical engineer at a small tech company merges 3.8. More isn't always better.") : fig(whole(sum((d) => d.helpers)), 'hours by helpers', 'The small agents that yours start themselves.'), fig(whole(Object.values(pushes).reduce((a, b) => a + b, 0)), 'pushes here', 'From this computer, in this project, in 30 days.')),
+    el('section.lines', {}, fig(usd(cost), 'worth of AI used', "What the same use would cost without your plans. It isn't your bill."), fig(`${whole(hours - on)} h`, 'more work than the clock had', `${whole(hours)} agent hours fit into ${whole(on)}, because they work side by side.`), merged?.mine !== undefined ? fig(whole(merged.mine / 30 * 7), 'changes of yours went in, a week', "A typical engineer at a small tech company gets 3.8 in. More isn't always better.") : fig(whole(sum((d) => d.helpers)), 'hours by helpers', 'The small agents that yours start themselves.'), fig(whole(Object.values(pushes).reduce((a, b) => a + b, 0)), 'times sent to GitHub', 'From this computer, in this project, in 30 days.')),
     el('section.sec', {}, el('header', {}, el('h2', {}, 'Day by day'), el('div.seg', { role: 'group', 'aria-label': 'What to show' }, Object.entries(HOW).map(([key, [label]]) => el('button', { type: 'button', data: { how: key }, 'aria-pressed': String(S.how === key), on: () => { S.how = key; draw(); $(`[data-how="${key}"]`)?.focus(); } }, label)))), tell,
       el('div.chart', {}, el('span.peak', {}, say(top)), el('div.plot', {}, days.map(bar)), el('div.ticks', {}, [0, 14, 29].map((i) => el('span', {}, date(dayAt(days[i].d)))))),
       S.how === 'usd' ? el('div.key', {}, apps.map((app) => el('span', {}, el('i', { css: { '--c': color(app) } }), `${app} ${usd(sum((d) => d.apps[app] ?? 0))}`))) : null,
-      el('details', {}, el('summary', {}, 'Show it as a table'), el('table', {}, el('thead', {}, el('tr', {}, ['Day', 'API price', 'Tokens', 'Agent hours', 'Pushes here'].map((label) => el('th', { scope: 'col' }, label)))), el('tbody', {}, [...days].reverse().map((d) => el('tr', {}, el('td', {}, date(dayAt(d.d))), el('td', {}, usd(d.usd)), el('td', {}, big(all(d))), el('td', {}, d.work.toFixed(1)), el('td', {}, pushes[d.d] ?? 0))))))),
+      el('details', {}, el('summary', {}, 'Show it as a table'), el('table', {}, el('thead', {}, el('tr', {}, ['Day', 'Worth', 'Tokens', 'Agent hours', 'Sent to GitHub'].map((label) => el('th', { scope: 'col' }, label)))), el('tbody', {}, [...days].reverse().map((d) => el('tr', {}, el('td', {}, date(dayAt(d.d))), el('td', {}, usd(d.usd)), el('td', {}, big(all(d))), el('td', {}, d.work.toFixed(1)), el('td', {}, pushes[d.d] ?? 0))))))),
     el('section.sec', {}, el('h2', {}, 'Are your plans worth it?'), el('div.pay', {}, el('label', { for: 'pay' }, `All ${apps.join(' and ')} plans together`), input, worth), el('p.mute', {}, 'Stays on this computer.')),
     el('div.two', {}, el('section.sec', {}, el('h2', {}, 'Where it went'), el('div', {}, [...top5, ...(rest ? [{ name: 'Everything else', usd: rest }] : [])].map((p) => el('div.hb', {}, el('span', {}, p.name), el('i', { css: { width: `${p.usd / Math.max(...top5.map((one) => one.usd), rest) * 100}%` } }), el('b', {}, usd(p.usd)))))),
       el('section.sec', {}, el('h2', {}, `${big(tokens)} tokens`), el('div.stackbar', { 'aria-hidden': 'true' }, [['#6b655d', again], ['var(--check)', tokens - again - wrote], ['var(--ok)', wrote]].map(([hue, n]) => el('i', { css: { '--c': hue, flex: n } }))), el('ul.facts', {}, el('li', {}, el('span', {}, 'Read again from memory, the cheap kind'), el('b', {}, `${(again / tokens * 100).toFixed(0)}%`)), el('li', {}, el('span', {}, 'Read for the first time'), el('b', {}, `${((tokens - again - wrote) / tokens * 100).toFixed(1)}%`)), el('li', {}, el('span', {}, 'Written by your agents'), el('b', {}, big(wrote)))))),
     el('section.sec', {}, el('h2', {}, 'Your records'), el('ul.facts', {}, el('li', {}, el('span', {}, 'Most agents at the same time, helpers included'), el('b', {}, `${peak.peak}, on ${date(dayAt(peak.d))}`)), usage.longest ? el('li', {}, el('span', {}, 'Longest they kept going without you'), el('b', {}, `${long(usage.longest.to - usage.longest.from)}, on ${date(usage.longest.from)}`)) : null, el('li', {}, el('span', {}, 'Biggest day of agent work'), el('b', {}, `${whole(best.work)} hours, on ${date(dayAt(best.d))}`)))),
-    el('details', {}, el('summary', {}, 'How each number is counted'), el('div.in', {}, el('p', {}, "Agent hours: the time between an agent's steps, in every chat and helper. A gap longer than five minutes doesn't count."), el('p', {}, 'Without you: an agent was working, and you wrote nothing in the ten minutes before or after.'), el('p', {}, `API price: each answer counted once, at the public price of its model on ${date(dayAt(usage.priced))} ${usage.priced.slice(0, 4)}. New reading, memory and writing each have their own price.`), usage.unpriced ? el('p', {}, `${big(usage.unpriced)} tokens are left out of the price, as their model has none that is known here.`) : null, el('p', {}, 'The 3.8 merges a week to compare with: the middle engineer at small tech companies, in numbers that DX publishes (getdx.com/research/benchmarks).'), el('p', {}, 'Only Claude Code and Codex are counted: the others keep no such numbers here.'), el('p', {}, "What's left: Codex writes it down in its own logs. Claude Code is asked with its own command, /usage, which starts no model and uses no tokens. The pace is what was used so far, going on at the same speed. Your sign-ins are never read."), el('p', {}, 'There is no "time saved compared to you". In a 2025 study, developers felt 20% faster with AI while the clock said 19% slower, so a guess would flatter you.')))];
+    el('details', {}, el('summary', {}, 'How each number is counted'), el('div.in', {}, el('p', {}, "Agent hours: the time between an agent's steps, in every chat and helper. A gap longer than five minutes doesn't count."), el('p', {}, 'Without you: an agent was working, and you wrote nothing in the ten minutes before or after.'), el('p', {}, `Worth: each answer counted once, at the public price of its model on ${date(dayAt(usage.priced))} ${usage.priced.slice(0, 4)}. New reading, memory and writing each have their own price.`), usage.unpriced ? el('p', {}, `${big(usage.unpriced)} tokens are left out of the price, as their model has none that is known here.`) : null, el('p', {}, 'The 3.8 changes a week to compare with: the middle engineer at small tech companies, in numbers that DX publishes (getdx.com/research/benchmarks).'), el('p', {}, 'Only Claude Code and Codex are counted: the others keep no such numbers here.'), el('p', {}, "What's left: Codex writes it down in its own logs. Claude Code is asked with its own command, /usage, which starts no model and uses no tokens. The pace is what was used so far, going on at the same speed. Your sign-ins are never read."), el('p', {}, 'There is no "time saved compared to you". In a 2025 study, developers felt 20% faster with AI while the clock said 19% slower, so a guess would flatter you.')))];
 }
 
 // --- Start ---
@@ -487,17 +493,20 @@ function start() {
 
 // --- For whoever is new here ---
 
-const seen = () => store.set('guide', 'seen');
+const seen = () => { S.seen = true; store.set('guide', 'seen'); };
 /** One line on Today, until someone has opened the guide or said no. */
-const newHere = () => el('div.new', {}, el('span', {}, 'New here? See what does what, and do your first task.'), el('button.btn.main', { type: 'button', on: () => go('guide') }, 'How it works'), el('button.btn', { type: 'button', on: () => { seen(); draw(); $('#main button')?.focus(); } }, 'No thanks'));
+const newHere = () => el('div.new', {}, el('span', {}, 'New here? See what does what, and do your first task.'), el('button.btn.main', { type: 'button', on: () => go('guide') }, 'How it works'), el('button.btn', { type: 'button', on: () => { seen(); draw(); [...$('#main').querySelectorAll('button')].find((one) => one.offsetParent)?.focus(); } }, 'No thanks'));
 let leave = null;
 function tour() {
-  if (S.view !== 'tree') { S.view = 'tree'; store.set('view', 'tree'); }
+  if (leave) return;
+  const was = S.view;
+  S.view = 'tree'; // for the tour only: what someone chose comes back after it
+  leave = () => {};
   seen();
   go('today');
-  addEventListener('hashchange', () => requestAnimationFrame(() => { leave = around({ el, over: () => { leave = null; if (S.page === 'today') (innerWidth > 760 ? $('#side .start') : $('.topbar .start'))?.focus(); } }); }), { once: true });
+  addEventListener('hashchange', () => requestAnimationFrame(() => { leave = around({ el, over: () => { leave = null; if (S.view !== was) { S.view = was; if (S.page === 'today') draw(); } if (S.page === 'today') (innerWidth > 760 ? $('#side .start') : $('.topbar .start'))?.focus(); } }); }), { once: true });
 }
-const guide = () => { seen(); return guideOf({ el, icon, mini, copy, go, tour, tasks: S.tasks, agents: S.data.agents }); };
+const guide = () => { seen(); return guideOf({ el, icon, mini, copy, go, tour, tasks: S.tasks, agents: S.data.agents, person: S.data.person }); };
 
 const VIEWS = { today, work, agents, wall, stats, start, guide };
 
@@ -508,8 +517,8 @@ let drawn = '';
 /** Only what changed is drawn again, and never under someone who is reading a dialog or typing. */
 function update(moves) {
   const team = shownTeam().map((one) => one.key).join();
-  const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length), guide: JSON.stringify(stepsOf(S.tasks, S.data.agents)) }[S.page];
-  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox';
+  const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length), guide: JSON.stringify(stepsOf(S.tasks, S.data.agents, S.data.person)) }[S.page];
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox' || (S.page === 'guide' && !getSelection().isCollapsed); // nor under someone who selects words
   const left = S.page === 'today' ? minis.take(moves) : moves;
   frame();
   if (`${S.page}${shape}` !== drawn && !typing) { const at = document.activeElement?.textContent; glide(() => draw()); drawn = `${S.page}${shape}`; if (at) [...$('#main').querySelectorAll('button')].find((one) => one.textContent === at)?.focus({ preventScroll: true }); } else if (S.page === 'today') { glide(fill); wires(); }

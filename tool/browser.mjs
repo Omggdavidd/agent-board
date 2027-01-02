@@ -106,7 +106,7 @@ function chain(t) {
 }
 
 const showsFault = (code) => !!code && code !== 126 && code !== 127; // as in rules.mjs
-const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before && !(showsFault(code) && entry.why)).map(({ command, code, here, untracked }) => `${command} (exit ${code ?? 'unknown'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
+const runs = (entry) => (entry?.ran ?? []).filter(({ code, before }) => !before && !(showsFault(code) && entry.why)).map(({ command, code, here, untracked }) => `${command} (${code === 0 ? 'passed' : code === null || code === undefined ? 'no answer' : showsFault(code) ? 'failed' : 'could not start'}${here ? ', in their own folder' : ''}${untracked ? ', with files there that are not in the commit' : ''})`).join(', ');
 
 /** What its runs show: what it fixed, or what is wrong with it. The same words as in the terminal. */
 const shows = (entry) => (entry?.ran ?? []).filter(({ code, before }) => showsFault(code) || before).map(({ command, before }) => [before ? 'Failed before, passes now:' : 'Shown by:', command]);
@@ -118,7 +118,7 @@ function hint(t) {
   if (t.stale) return `${t.takers[0].toUpperCase()}${t.takers.slice(1)} can take it.`;
   if (t.ahead) return 'Written with a wrong clock, so --take takes it.';
   if (t.outside) return `Taken outside ${t.outside}.`;
-  if (t.check) return t.check.ran?.length ? `Ran ${runs(t.check)}` : t.check.checked;
+  if (t.check) return t.check.checked;
   if (t.checking?.length) return `Being checked by ${t.checking.map((one) => one.who.full).join(', ')}`;
   if (t.state === 'to-check' && t.checks?.length) return `Usually checked by ${t.checks.join(', ')}.`;
   if (t.waits?.length) return `Comes after ${t.waits.slice(0, 3).join(', ')}${t.waits.length > 3 ? ` and ${t.waits.length - 3} more` : ''}.`;
@@ -176,7 +176,7 @@ function build(t) {
   if (t.pictures) more.append(...pictures(t.pictures));
   if (t.check) more.append(entry(t.check.who, t.check.ran?.length ? 'Checked it' : t.check.ran ? 'Said yes, ran nothing' : 'Said yes', t.check.at, t.check.where, [['', t.check.checked], ['Ran', runs(t.check)]]));
   for (const one of t.check?.also ?? []) more.append(entry(one.who, 'Checked it too', one.at, one.where, [['', one.checked], ['Ran', runs(one)]]));
-  if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, pushed both the work and this check.`));
+  if (t.account) more.append(el('p', 'text warn', `GitHub says one account, @${t.account}, sent in both the work and this check.`));
   if (t.sentBack) more.append(entry(t.sentBack.who, 'Sent it back', t.sentBack.at, '', [['', t.sentBack.why], ...shows(t.sentBack), ['Ran', runs(t.sentBack)]]));
   for (const one of t.sentBack?.also ?? []) more.append(entry(one.who, 'Sent it back too', one.at, '', [['', one.why], ...shows(one), ['Ran', runs(one)]]));
   for (const n of [...t.notes].reverse()) more.append(entry(n.who, 'Note', n.at, n.where, [['', n.text], ['Tried', n.tried], ['Next', n.next], ['Asked for', n.need]]));
@@ -212,9 +212,9 @@ function doubts(b) {
   const said = [same.length && `${many(same.length, 'check')} came from the same GitHub account as the work`, b.accounts.length && `${many(b.accounts.length, 'name')} came from more than one account`].filter(Boolean).join(', and ');
   part('doubts', [said, same, b.accounts], () => {
     const list = el('ul', '');
-    for (const t of same) list.append(el('li', '', el('code', '', t.id), ` ${t.result.who.label} and ${t.check.who.label}, both pushed by @${t.account}`));
+    for (const t of same) list.append(el('li', '', el('code', '', t.id), ` ${t.result.who.label} and ${t.check.who.label}, both sent in by @${t.account}`));
     for (const { person: name, logins } of b.accounts) list.append(el('li', '', `${name}: ${logins.map((l) => `@${l}`).join(', ')}`));
-    return [el('summary', '', icon('warn'), el('span', '', said), icon('open')), el('div', '', el('p', '', 'Names are what each writer typed. The account is GitHub’s own record of who pushed.'), list)];
+    return [el('summary', '', icon('warn'), el('span', '', said), icon('open')), el('div', '', el('p', '', 'Names are what each writer typed. The account is GitHub’s own record of who sent it in.'), list)];
   });
 }
 

@@ -107,7 +107,7 @@ export function needsOf(tasks, person, waiting = [], now = Date.now(), decide = 
   const hub = sortWaiting(waiting, now).now.map((w) => ({ ...w, title: w.text, id: `${w.kind}-${w.number ?? ''}` }));
   // A few reviews are a few things to do. A pile of them is one: what's in it can wait for when this person sits down to read.
   const reviews = hub.filter((w) => w.kind === 'review');
-  const pile = reviews.length > 2 ? [{ kind: 'reviews', id: 'reviews', title: `${reviews.length} pull requests wait for your review.`, why: `The newest: ${reviews[0].text}` }] : reviews;
+  const pile = reviews.length > 2 ? [{ kind: 'reviews', id: 'reviews', title: `${reviews.length} finished changes wait for you to read them.`, why: `The newest: ${reviews[0].text}` }] : reviews;
   return [...asks, ...yes, ...hub.filter((w) => w.kind !== 'review'), ...pile, ...checks];
 }
 
@@ -147,8 +147,8 @@ export function movesOf(before, after, now = 0) {
 /** From this many tasks on, all at once is quicker: below it, starting everyone up costs more than it saves. */
 export const MANY = 5;
 export const CREWS = {
-  normal: { label: 'Normal crew', about: 'Each task gets its own pull request. Best for a few tasks, or ones that build on each other.', command: 'node .agent-board/board.mjs crew' },
-  fast: { label: 'Fast crew', about: 'Everyone starts at once, and it all ends in one pull request. Best for five or more separate tasks. Uses up your plans sooner.', command: 'node .agent-board/board.mjs crew --fast' },
+  normal: { label: 'Normal crew', about: 'Each task comes in by itself. Best for a few tasks, or ones that build on each other.', command: 'node .agent-board/board.mjs crew' },
+  fast: { label: 'Fast crew', about: 'Everyone starts at once, and it all comes in together. Best for five or more separate tasks. Uses up your plans sooner.', command: 'node .agent-board/board.mjs crew --fast' },
 };
 /** The crew someone chose, or else the one that suits this many tasks. */
 export const crewFor = (chosen, tasks = 0) => (CREWS[chosen] ? chosen : tasks >= MANY ? 'fast' : 'normal');

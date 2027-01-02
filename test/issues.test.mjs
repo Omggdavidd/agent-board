@@ -24,7 +24,7 @@ test('each of the six groups has the exact public shape and an evidence-based re
     assert.equal(row.by, 'alex');
     assert.equal(row.url, `https://github.com/acme/app/issues/${index + 1}`);
   }
-  assert.equal(groups.built[0].why, 'Pull request 31 says it fixes this. Look before you start.');
+  assert.equal(groups.built[0].why, 'Finished work, number 31, says it fixes this. Look before you start.');
   assert.match(groups.teammate[0].why, /sam/);
 });
 
@@ -179,14 +179,14 @@ test('reader uses only injected gh, paginates issues and open pulls, and exclude
 
 test('reader returns actionable failures without partial groups or raw gh output', () => {
   for (const [overrides, expected] of [[{ status: null, error: { code: 'ENOENT' } }, /Install.*gh/],
-    [{ status: 1, stderr: 'private refusal details' }, /gh auth login/], [{ status: null, error: { code: 'ETIMEDOUT' } }, /connection/],
+    [{ status: 1, stderr: 'private refusal details' }, /signed in/], [{ status: null, error: { code: 'ETIMEDOUT' } }, /connection/],
     [{ stdout: 'not JSON' }, /update gh/]]) {
     const result = readIssues(log, reader(overrides).run);
     assert.equal(result.groups, null);
     assert.match(result.problem, expected);
     assert.ok(!result.problem.includes('private refusal details'));
   }
-  assert.match(readIssues({ ...log, remote: '.' }, () => assert.fail('must not ask gh')).problem, /GitHub remote/);
+  assert.match(readIssues({ ...log, remote: '.' }, () => assert.fail('must not ask gh')).problem, /isn't on GitHub yet/);
   const result = readIssues(log, () => { throw new Error('private process details'); });
   assert.equal(result.groups, null);
   assert.ok(!result.problem.includes('private process details'));

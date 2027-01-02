@@ -236,8 +236,8 @@ describe('the page in a browser', { concurrency: 1 }, () => {
     const did = (task, minute) => [minute, 'Ana/Codex', 'done', task, { text: 'x', proof: 'Ran npm test && node --test a.test.mjs', ran: [...RUN, { command: 'node --test a.test.mjs', code: 0, before: 1 }] }];
     const back = [5, 'Kim/Claude', 'reject', 'b', { why: 'It loses a row', ran: [...RUN, { command: 'node rows.mjs', code: 3 }] }];
     const p = await open(send(boardOf([claimed('a', 1), did('a', 2), claimed('b', 3), did('b', 4), back]), 9));
-    assert.match(p.find('#check details').textContent, /Ran npm test \(exit 0\)Failed before, passes now: node --test a\.test\.mjs$/);
-    assert.match(p.find('#open details').textContent, /It loses a rowShown by: node rows\.mjsRan npm test \(exit 0\)/);
+    assert.match(p.find('#check details').textContent, /Ran npm test \(passed\)Failed before, passes now: node --test a\.test\.mjs$/);
+    assert.match(p.find('#open details').textContent, /It loses a rowShown by: node rows\.mjsRan npm test \(passed\)/);
   });
 
   it('gives the real reason in the line of a task, and why nothing was run further in', async () => {

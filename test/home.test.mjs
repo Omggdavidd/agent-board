@@ -155,7 +155,7 @@ describe('what the page says about the board', () => {
     assert.deepEqual(needsOf([], 'Sam', [one(1, 'review'), one(2, 'review')], T0).map((n) => n.id), ['review-2', 'review-1']);
     const many = needsOf([], 'Sam', [one(1, 'review'), one(2, 'review'), one(3, 'conflict'), one(4, 'review')], T0);
     assert.deepEqual(many.map((n) => n.id), ['conflict-3', 'reviews']);
-    assert.match(many[1].title, /^3 pull requests/);
+    assert.match(many[1].title, /^3 finished changes/);
   });
   it('keeps the wall by day', () => assert.deepEqual(wallOf(at(10)).map((day) => day.list.map((t) => t.id)), [['api/12-cart']]));
 });
@@ -271,6 +271,28 @@ describe('your own picture', () => {
   });
 });
 
+/** What someone pastes in from anywhere, everywhere the board takes words. */
+const MESS = '**Bold** and `code` in [a link](https://example.com/x), see <!-- x --> ~~old~~';
+describe('words with marks in them', () => {
+  it('reach no page with a mark left, and keep what was run as it was', () => {
+    const ran = [{ command: 'node t.mjs --grep "**/*.ts"', code: 0 }];
+    const board = boardOf([
+      [0, 'Sam/Claude', 'claim', 'web/a', { title: `feat(web)!: ${MESS}` }],
+      [1, 'Sam/Claude', 'done', 'web/a', { text: MESS, next: MESS, ran }],
+      [2, 'Sam/Grok', 'check', 'web/a'],
+      [3, 'Sam/Grok', 'reject', 'web/a', { why: MESS, ran: [{ command: 'x', code: 1 }] }],
+      [4, 'Sam/Codex', 'claim', 'web/b', { title: MESS }],
+      [5, 'Sam/Codex', 'stuck', 'web/b', { text: MESS }],
+    ], 6);
+    const all = JSON.stringify(board, (key, value) => (key === 'ran' || key === 'command' ? undefined : value));
+    assert.match(all, /Bold and code in a link/);
+    assert.doesNotMatch(all, /\*\*Bold|`code|\]\(http|~~old|feat\(web\)/);
+    const code = boardOf([[0, 'Sam/Claude', 'claim', 'web/a'], [1, 'Sam/Claude', 'note', 'web/a', { text: 'Set `__DEV__`, the glob `*a*`, `<b>x</b>` and `cart:lock:42`' }]], 2);
+    assert.equal(code.events[0].text, 'Set __DEV__, the glob *a*, <b>x</b> and cart:lock:42', 'once is enough: a second time would take signs that were meant');
+    assert.ok(JSON.stringify(board).includes('**/*.ts'), 'a command is never changed');
+  });
+});
+
 describe('the first task in the guide', () => {
   const HERE = [{ app: 'Claude', state: 'here' }, { app: 'Grok', state: 'none' }];
   const ticks = (n, agents = HERE) => stepsOf(tasksOf(boardOf(RUNS.slice(0, n), 10)), agents).map((one) => one.done);
@@ -281,8 +303,8 @@ describe('the first task in the guide', () => {
     assert.deepEqual(ticks(10), [true, true, true, true]);
   });
   it('names only the agents that are here, and says so while it still looks', () => {
-    assert.match(stepsOf([], HERE)[0].say, /: Claude\.$/);
-    assert.deepEqual(ticks(0, undefined), [false, false, false, false]);
+    assert.match(stepsOf([], HERE)[0].say, /: Claude\. The first time/);
+    assert.equal(stepsOf([], undefined)[0].done, false);
     assert.match(stepsOf([], undefined)[0].say, /Looking/);
     assert.match(stepsOf([], [])[0].say, /One is enough/);
   });

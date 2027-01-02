@@ -6,9 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { waiting } from './decisions.mjs';
 import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
+import { plain, plainIn, plainTitle } from './plain.mjs';
 import { pictureAt, picturesOf } from './pictures.mjs';
 import { MOST, apps, asTask, deadBelow, helpers, links, nameOf, notesOf, people, tokens } from './known.mjs';
-import { SKEW, areaFor, buildsHere, clean, runReport, seen, shown, sortedAreas, takers } from './rules.mjs';
+import { SKEW, areaFor, buildsHere, clean, seen, shown, sortedAreas, takers } from './rules.mjs';
 import { amount, change, groups, named, tokensText } from './text.mjs';
 
 const source = (name) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), 'utf8');
@@ -117,11 +118,14 @@ const DID = { add: 'added', claim: 'is on', note: 'wrote a note on', stuck: 'is 
 /** What the page can narrow the story down to. */
 const KIND = { claim: 'work', note: 'work', release: 'work', done: 'results', check: 'checks', confirm: 'checks', reject: 'checks', stuck: 'help', finding: 'findings' };
 const roles = ({ does, checks }) => [does?.length && `Builds: ${does.map(seen).join(', ')}`, checks?.length && `Checks: ${checks.map(seen).join(', ')}`].filter(Boolean).join('. ');
+/** How a check went, without the commands: those are in the task itself. */
+const ranWords = (runs) => { const bad = runs.filter((run) => run.code !== 0).length; return runs.length === 1 ? (bad ? 'Ran it, and it failed' : 'Ran it, and it passed') : bad ? `Ran it ${runs.length} ways, and ${bad} failed` : `Ran it ${runs.length} ways, and all passed`; };
 /** One change as the page shows it: who, what they did to what, and their words apart from ours. */
 function happened(event) {
-  const words = event.type === 'claim' ? [event.lost ? `Taken over from ${named(event.lost.who)}` : '', event.outside ? `Outside ${event.outside}` : ''].filter(Boolean).join('. ') : event.type === 'area' ? roles(event) : event.type === 'settings' ? Object.entries(event.settings).map(([key, value]) => `${key}: ${value}`).join(', ') : (event.checked ?? event.why ?? event.text ?? event.next ?? event.title ?? '');
+  const words = event.type === 'claim' ? [event.lost ? `Taken over from ${named(event.lost.who)}` : '', event.outside ? `Outside ${event.outside}` : ''].filter(Boolean).join('. ') : event.type === 'area' ? roles(event) : event.type === 'settings' ? Object.entries(event.settings).map(([key, value]) => `${key}: ${value}`).join(', ') : (event.checked ?? event.why ?? event.text ?? event.next);
+  const text = clean(words === undefined ? plainTitle(event.title) : plain(words, { sites: true }), 300);
   const did = event.type === 'confirm' && !event.ran?.length ? 'said yes to' : event.clear ? 'opened up' : event.type === 'settings' && !Object.keys(event.settings).length ? 'started the board' : DID[event.type];
-  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : (event.area ?? event.task ?? ''), text: clean(words, 300), ...(['confirm', 'reject'].includes(event.type) ? { ran: event.ran ?? [], runSummary: event.ran?.length ? runReport(event) : '' } : {}) } : { at: event.at, who: null, did: change(event, { bare: true }), what: '', text: '' };
+  return did ? { at: event.at, who: event.who, did, what: event.type === 'finding' ? event.name : (event.area ?? event.task ?? ''), text, ...(['confirm', 'reject'].includes(event.type) ? { ran: event.ran ?? [], runSummary: event.ran?.length ? ranWords(event.ran) : '' } : {}) } : { at: event.at, who: null, did: plain(change(event, { bare: true })), what: '', text: '' };
 }
 
 /** The repository's own name where there is one: a clone's folder can be called anything. */
@@ -136,7 +140,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
   if (!board) return { ...base, groups: null, accounts: [], findings: [], events: [] };
   const areas = sortedAreas(board).map(({ name, does, checks }) => ({ name, does: does.map(seen), checks: checks.map(seen) }));
   const all = links(board);
-  const undecided = waiting(board).map(({ name, text }) => ({ name, text: clean(text, 300) }));
+  const undecided = waiting(board).map(({ name, text }) => ({ name, text: plain(text, { lines: true }) }));
   const spent = tokens(board);
   const pictures = log?.local ? picturesOf(log) : new Map(); // only on the computer where they were taken
   // The page names three at most. All of them, under each thing, could be more than an answer can hold.
@@ -152,7 +156,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     const used = tokensText(board, t, shown);
     return { ...t, notes: notesOf(board, t), ...(used ? { tokens: used } : {}), ...(helped.length ? { helped } : {}), ...wrong(asTask(board, t.id)), ...(t.holder && t.seen > base.now + SKEW ? { ahead: true } : {}), area: t.id.includes('/') ? t.id.split('/')[0] : null, worked: Math.round(t.worked / 60_000), account: sameAccount(t) ? t.check.who.login : null, ...(t.stale ? { takers: takers(board, t, (name) => name) } : {}), ...(outside ? { outside } : {}), ...(checks ? { checks } : {}), ...(pictures.has(t.result?.commit) ? { pictures: pictures.get(t.result.commit) } : {}) };
   };
-  return names({
+  return plainIn(names({
     ...base,
     settings: board.config,
     ...(areas.length ? { areas } : {}),
@@ -169,7 +173,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     apps: apps(board),
     ...(spent.people.length ? { tokens: { ...spent, tasks: undefined, more: Math.max(0, spent.people.length - 30), people: spent.people.slice(0, 30).map(({ who, part, in: read, out }) => ({ who, ...(read + out ? { read: `${part ? 'over ' : ''}${amount(read)}`, written: amount(out) } : { read: 'not yet', written: '' }) })) } } : {}),
     events: board.events.slice(-60).reverse().map((event) => ({ ...happened(event), kind: KIND[event.type] ?? 'other' })),
-  });
+  }), ['events', 'decide']);
 }
 
 const HTML = `<!doctype html>

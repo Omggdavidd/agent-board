@@ -15,7 +15,7 @@ const texts = (data) => say(data).happened.map(({ text }) => text);
 
 test('a broken main branch comes first, with since when and after what', () => {
   const { waiting: [one, ...more] } = say({ runs: [run(true, at(12)), run(false, at(14, 20), { pull: 31 }), run(false, at(14, 40), { pull: 32 })], open: [pull(52, { decision: 'APPROVED', state: 'CLEAN' })] });
-  assert.deepEqual([one.kind, one.number, one.text, one.why, one.button], ['fix', 31, 'The main branch is broken.', 'The tests fail since 14:20, after pull request 31.', 'See what failed']);
+  assert.deepEqual([one.kind, one.number, one.text, one.why, one.button], ['fix', 31, 'The main version of your project is broken.', 'The tests fail since 14:20, after change 31.', 'See what failed']);
   assert.deepEqual(more.map(({ kind }) => kind), ['merge']);
 });
 
@@ -34,11 +34,11 @@ test('the newest commit on the main branch counts, not the run that ended last',
   assert.deepEqual(older.waiting, []);
   assert.deepEqual(older.happened.map(({ text }) => text), ["The tests on main failed on an older change. They passed on a newer one, so there's nothing to fix."]);
   const newer = say({ runs: [run(false, at(14), { commit: 2, pull: 32 }), run(true, at(14, 10), { commit: 1, pull: 31 })] });
-  assert.deepEqual(newer.waiting.map(({ number, why }) => [number, why]), [[32, 'The tests fail since 14:00, after pull request 32.']]);
+  assert.deepEqual(newer.waiting.map(({ number, why }) => [number, why]), [[32, 'The tests fail since 14:00, after change 32.']]);
   assert.deepEqual(newer.happened.map(({ text }) => text), ['The tests on main failed.']);
   // Both fail, and the newer one ended first: it's broken since then, and the older one broke it.
   const both = say({ runs: [run(true, at(12), { commit: 1 }), run(false, at(14, 10), { commit: 2, pull: 31 }), run(false, at(14), { commit: 3, pull: 32 })] });
-  assert.equal(both.waiting[0].why, 'The tests fail since 14:00, after pull request 31.');
+  assert.equal(both.waiting[0].why, 'The tests fail since 14:00, after change 31.');
   // The same commit, tested twice: then the later one counts.
   assert.deepEqual(say({ runs: [run(true, at(14), { commit: 1 }), run(false, at(13), { commit: 1 })] }).waiting, []);
 });
@@ -55,7 +55,7 @@ test('a change that someone asked you for', () => {
 
 test('a conflict', () => {
   const [one] = waiting(pull(52, { conflict: true }));
-  assert.deepEqual([one.kind, one.text], ['conflict', "52 can't be merged: someone changed the same lines."]);
+  assert.deepEqual([one.kind, one.text], ['conflict', "52 can't go in yet: someone changed the same lines."]);
 });
 
 test('a review that you are asked for', () => {
@@ -117,7 +117,7 @@ test('what your agent did, and what others did with yours', () => {
     merged: [landed(1, { author: 'sam', by: 'sam', agent: 'Claude' }), landed(2, { author: 'sam', by: 'grace', mergedAt: at(9) })],
     closed: [{ number: 12, title: 'Paste crashes', url: url(12), by: 'grace', closedAt: at(8) }, { number: 13, title: 'Old', by: 'stale', bot: true, closedAt: at(8) }, { number: 14, title: 'Done', by: 'theo', byPull: true, closedAt: at(8) }],
     comments: [{ author: 'ada', at: at(7), url: url(2), number: 2, pull: true, what: 'APPROVED' }, { author: 'ada', at: at(6), number: 12 }, { author: 'ada', at: at(5), number: 12 }, { author: 'sam', at: at(7), number: 12 }, { author: 'helper', bot: true, at: at(7), number: 12 }],
-  }), ['Your Claude added a dark mode.', 'grace merged your pull request 2.', 'grace closed issue 12, "Paste crashes".', 'ada approved pull request 2.', 'ada wrote 2 times in issue 12.']);
+  }), ['Your Claude added a dark mode.', 'grace accepted your change 2.', 'grace closed issue 12, "Paste crashes".', 'ada approved change 2.', 'ada wrote 2 times in issue 12.']);
 });
 
 test('twelve at most, the newest first', () => {
@@ -228,7 +228,7 @@ test('without gh, a sign-in, GitHub or an answer, the lists are empty and a sent
     assert.deepEqual([news.me, news.waiting, news.happened, news.numbers], [null, [], [], { merged: [], closed: null, opened: null, mine: null }]);
     return news.problem;
   };
-  assert.match(failed({ status: null, error: Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }) }), /^Install GitHub's own command, gh/);
+  assert.match(failed({ status: null, error: Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }) }), /^GitHub's own small app is missing/);
   assert.match(failed({ status: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }), /^Sign in to GitHub/);
   assert.match(failed({ status: null, error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) }), /too long/);
   assert.match(failed({ stdout: JSON.stringify({ data: { repository: null }, errors: [{ message: "Could not resolve to a Repository with the name 'acme/app'." }] }) }), /can't see acme\/app/);
