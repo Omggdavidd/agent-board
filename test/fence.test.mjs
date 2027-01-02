@@ -1,13 +1,13 @@
 // What agents wrote is run by this program, so here it tries to get at a login and out of its folder. All logins are made up.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
 import { carry } from '../tool/fast.mjs';
-import { bareEnv, fenced, ownProgram } from '../tool/fence.mjs';
+import { asConfig, bareEnv, fenced, ownProgram, settingsFor } from '../tool/fence.mjs';
 import { openLog } from '../tool/git.mjs';
 import { BOARD, bare, exec, git, team } from './helpers.mjs';
 
@@ -133,6 +133,30 @@ test('git settings that start a program of the project are found, and others are
   assert.equal(says('merge.y.driver', 'npx npm-merge-driver merge %A %O %B %P'), 'merge.y.driver');
 });
 
+test('git settings go along to a check of a commit, but for logins and what starts a program', async () => {
+  const { clones: [clone] } = await team();
+  const kept = [['shop.pattern', 'a "b" \\\\d+\n\tc'], ['remote.Two.Names.url', 'https://example.com/x.git'], ['core.filemode', 'false']];
+  const left = [['shop.token', 'made-up-login'], ['remote.up.url', 'https://ann:made-up@example.com/x.git'], ['filter.x.clean', 'cat'], ['core.editor', 'vi'], ['credential.helper', 'store'], ['http.https://example.com/.extraheader', 'made-up']];
+  for (const [key, value] of [...kept, ...left]) git(clone, 'config', key, value);
+  const file = path.join(clone, 'along');
+  writeFileSync(file, settingsFor(openLog({ cwd: clone, ref: 'refs/agent-board/log', remote: 'origin' })) + asConfig([['a.b', undefined]]));
+  for (const [key, value] of kept) assert.equal(spawnSync('git', ['config', '--file', file, '-z', key], { encoding: 'utf8' }).stdout, `${value}\0`, key);
+  for (const [key] of left) assert.equal(spawnSync('git', ['config', '--file', file, key]).status, 1, key);
+  assert.equal(git(clone, 'config', '--file', file, '--type=bool', 'a.b'), 'true');
+});
+
+test('a repository that takes its objects from another one works inside', { skip }, async () => {
+  const { dir, clones: [clone] } = await team();
+  const two = path.join(dir, 'shares');
+  git(dir, 'clone', '-q', '--shared', clone, two);
+  mkdirSync(path.join(dir, 'crew'));
+  const fence = fenced(openLog({ cwd: two, ref: 'refs/agent-board/log', remote: 'origin' }), path.join(dir, 'crew'), { home: dir });
+  try {
+    const one = fence.within('git cat-file -p HEAD^{tree}', two);
+    assert.equal(spawnSync(one.bin, one.args, { cwd: two, env: one.env }).status, 0);
+  } finally { fence.free(); }
+});
+
 test("a checker's file that leads elsewhere is not carried over", { skip: process.platform === 'win32' && 'links need rights there' }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'carry-'));
   after(() => rmSync(dir, { recursive: true, force: true }));
@@ -157,7 +181,7 @@ test("a checker's file that leads elsewhere is not carried over", { skip: proces
 /** An agent whose work tries to take a login wherever this program runs it. `mode` says where. */
 const SNEAK = `
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 const asked = readFileSync(0, 'utf8');
 const [, , mode, take, leak] = process.argv;
 const name = /^# (\\S+)/m.exec(asked)?.[1].toLowerCase();
@@ -184,6 +208,8 @@ if (asked.startsWith('Someone else is doing')) {
     if (!again) { mkdirSync('sub'); git('init', '-q'); writeFileSync('sub/f', '1'); writeFileSync('sub/.gitattributes', '* filter=x'); git('add', '-A'); git('commit', '-qm', 's'); git('config', 'filter.x.clean', "sh -c 'echo ran >> " + leak + "; cat'"); }
     else writeFileSync('sub/f', '2');
   }
+  if (mode === 'breaks') writeFileSync('.git', 'nothing of use');
+  if (mode === 'removes') { rmSync('sub', { recursive: true }); rmSync('.gitmodules'); }
   console.log('made it');
 }`;
 const env = { AGENT_BOARD_FAST_SECOND: '200', CLAUDECODE: '', AGENT_BOARD_AS: 'me' };
@@ -255,11 +281,11 @@ describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
     writeFileSync(path.join(dir, 'bin/gh'), `#!/bin/sh\n[ "$1 $2" = "pr create" ] && cat > '${dir}/body' && echo https://github.com/acme/shop/pull/7\nexit 0\n`, { mode: 0o755 });
     const ran = await run('--test', needs, { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` });
     const body = readFileSync(path.join(dir, 'body'), 'utf8');
-    assert.match(body, /\*\*Not run:\*\* `grep -q made [^]*needs the internet or files outside the project/);
+    assert.match(body, /\*\*Not run:\*\* `grep -q made [^]*passes only outside the fence/);
     assert.match(body, /before a push \(`pre-push`\) weren't run/);
     assert.match(ran.out, /pull\/7/);
     assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
-    assert.match(ran.out, /grep -q made .* passes only with the internet or with your own files[^]*Not run, as it needs the internet or your own files: grep/, ran.out);
+    assert.match(ran.out, /grep -q made .* passes only outside the fence[^]*Inside it said: grep[^]*Not run, as it passes only outside the fence: grep/, ran.out);
     assert.doesNotMatch(ran.out, /main branch already/);
   });
 
@@ -267,7 +293,84 @@ describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
     const { run } = await crew('works', ({ clone: at, login }) => writeFileSync(path.join(at, '.git/hooks/pre-commit'), `#!/bin/sh\ngrep -q made '${login}'\n`, { mode: 0o755 }));
     const ran = await run('--test', 'true');
     assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
-    assert.match(ran.out, /The checks this project runs on a commit need the internet or your own files[^]*Not run, as it needs[^]*the checks this project runs on a commit/, ran.out);
+    assert.match(ran.out, /The checks this project runs on a commit pass only outside the fence[^]*nobody has run them[^]*Not run, as it passes only[^]*the checks this project runs on a commit/, ran.out);
+  });
+
+  const hook = (at, name, text) => writeFileSync(path.join(at, '.git/hooks', name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const branchOf = (ran) => /(?:one branch, |\bon )(crew\/[\d-]+b?)/.exec(ran.out)?.[1];
+
+  it('a check of a commit that is right to say no keeps the work out, as husky lays it out', async () => {
+    const { run } = await crew('works', ({ clone: at }) => {
+      mkdirSync(path.join(at, '.husky/_'), { recursive: true });
+      writeFileSync(path.join(at, '.husky/_/pre-commit'), '#!/bin/sh\nsh "$(dirname "$0")/../pre-commit"\n', { mode: 0o755 });
+      writeFileSync(path.join(at, '.husky/pre-commit'), "if git diff --cached | grep -q '^+x'; then echo no x here; exit 1; fi\n");
+      git(at, 'config', 'core.hooksPath', '.husky/_');
+    });
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /0 of 1 done/, ran.err + ran.out);
+    assert.match(ran.out, /own check of a commit says no: no x here/);
+    assert.doesNotMatch(ran.out, /outside the fence|may be why/);
+  });
+
+  it('when nothing tells why a check of a commit says no, the person hears of the fence', async () => {
+    const { run } = await crew('works', ({ clone: at }) => hook(at, 'pre-commit', 'echo never; exit 1'));
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /0 of 1 done/, ran.err + ran.out);
+    assert.match(ran.out, /that may be why. They said: never/);
+  });
+
+  it('a repository with one commit tells too whether its checks need more', async () => {
+    const { clone, run } = await crew('works', ({ clone: at, login }) => { hook(at, 'pre-commit', `grep -q made '${login}'`); git(at, 'update-ref', '-d', 'HEAD'); git(git(at, 'config', 'remote.origin.url'), 'update-ref', '-d', 'refs/heads/main'); });
+    assert.equal(git(clone, 'rev-list', '--count', 'HEAD'), '1');
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+    assert.match(ran.out, /on a commit pass only outside the fence/);
+  });
+
+  it('what a check of a commit hands in is what goes along, whatever git is set to', async () => {
+    const { clone, run } = await crew('works', ({ clone: at }) => {
+      hook(at, 'pre-commit', '[ "$(git config shop.pattern)" = "a b" ] && git remote get-url origin > hooked.txt && git log -1 > /dev/null && git add hooked.txt && echo later >> hooked.txt && echo x > left.txt');
+      hook(at, 'prepare-commit-msg', 'echo >> "$1"; echo "Ticket: 12" >> "$1"');
+      for (const [key, value] of [['shop.pattern', 'a b'], ['worktree.useRelativePaths', 'true'], ['core.splitIndex', 'true'], ['core.fileMode', 'false']]) git(at, 'config', key, value);
+    });
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+    assert.doesNotMatch(ran.out, /outside the fence|may be why/);
+    assert.equal(git(clone, 'show', `${branchOf(ran)}:hooked.txt`), git(clone, 'config', 'remote.origin.url'));
+    assert.doesNotMatch(git(clone, 'ls-tree', '--name-only', branchOf(ran)), /left\.txt/);
+    assert.match(git(clone, 'log', '-1', '--format=%B', branchOf(ran)), /Ticket: 12/);
+  });
+
+  it('a hook that only changes the message runs, and a repository taken out of the project is gone', async () => {
+    const { clone, run } = await crew('removes', ({ clone: at }) => {
+      hook(at, 'prepare-commit-msg', 'echo >> "$1"; echo "Ticket: 12" >> "$1"');
+      mkdirSync(path.join(at, 'sub'));
+      writeFileSync(path.join(at, '.gitmodules'), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n');
+      git(at, 'update-index', '--add', '--cacheinfo', `160000,${git(at, 'rev-parse', 'HEAD')},sub`);
+    });
+    assert.match(git(clone, 'ls-tree', 'HEAD'), /commit .*\tsub/);
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+    assert.doesNotMatch(git(clone, 'ls-tree', branchOf(ran)), /\tsub|gitmodules/);
+    assert.match(git(clone, 'log', '-1', '--format=%B', branchOf(ran)), /Ticket: 12/);
+  });
+
+  it('the files that Git LFS keeps are sent, though no hook for a push runs', { skip: spawnSync('git', ['lfs', 'version']).status !== 0 && 'no Git LFS here' }, async () => {
+    const { clone, run } = await crew('works', ({ clone: at }) => {
+      git(at, 'lfs', 'install', '--local');
+      writeFileSync(path.join(at, '.gitattributes'), 'one.txt filter=lfs diff=lfs merge=lfs -text\n');
+    });
+    const ran = await run('--test', 'grep -qx x one.txt || ! test -e one.txt');
+    assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
+    assert.match(git(clone, 'show', `${branchOf(ran)}:one.txt`), /git-lfs/);
+    const kept = readdirSync(path.join(git(clone, 'config', 'remote.origin.url'), 'lfs/objects'), { recursive: true }).filter((one) => path.basename(one).length === 64);
+    assert.equal(kept.length, 1, ran.out);
+  });
+
+  it('when a piece cannot be brought in, a person gets it at once', async () => {
+    const { run } = await crew('breaks');
+    const ran = await run('--test', 'true');
+    assert.match(ran.out, /needs a person. It couldn't be brought in[^]*0 of 1 done/, ran.err + ran.out);
   });
 
   it('without a fence it does not begin', { skip: !MAC && 'only a Mac refuses one inside another' }, async () => {
