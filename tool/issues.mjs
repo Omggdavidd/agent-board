@@ -1,6 +1,6 @@
 // GitHub's records suggest what to read next; a closing reference is not proof of a fix.
 import { plainTitle } from './plain.mjs';
-import { spawnSync } from 'node:child_process';
+import { LONG, ask, offline } from './hub.mjs';
 import { place, TEAM } from './github.mjs';
 import { clean } from './rules.mjs';
 
@@ -102,50 +102,61 @@ export function sortIssues({ issues = [], open = [], merged = [], me, now = Date
   return groups;
 }
 
+const FULL = 100; // GitHub's largest page
+const AHEAD = 3; // pages of closed pull requests asked at once: a busy project has more than one
+const BROKEN = 'GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.';
+
 /** Read through gh's existing sign-in. at is the ISO time of this attempt; failed reads never look like an empty backlog. */
-export function readIssues(log, run = spawnSync) {
+export async function readIssues(log, run, pause) {
   const at = new Date().toISOString();
-  const until = Date.now() + 15_000;
+  const ends = Date.now() + LONG;
   try {
     const repo = place(log);
     if (!repo) return { at, groups: null, problem: "This project isn't on GitHub yet, so there are no issues to read." };
-    const ask = (address, pages = false) => {
-      const timeout = until - Date.now();
-      if (timeout <= 0) throw new Error('GitHub took too long; try reading the issues again.');
-      const result = run('gh', ['api', ...(pages ? ['--paginate', '--slurp'] : []), '--hostname', 'github.com', address], {
-        encoding: 'utf8', timeout, maxBuffer: 1 << 26, windowsHide: true,
-        env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_DEBUG: '' },
-      });
+    const base = `repos/${repo.path}`;
+    const look = async (address, list = true) => {
+      const result = await ask(['api', '--hostname', 'github.com', address], { ends, run, pause });
       if (result.error?.code === 'ENOENT') throw new Error(`GitHub's own small app is missing. Ask one of your agents: "Install gh from cli.github.com and help me sign in."`);
-      if (result.error) throw new Error('GitHub could not be reached; check your connection and try again.');
+      if (offline(result)) throw new Error("GitHub can't be reached from here. Look at your internet connection.");
+      if (result.error?.code === 'ETIMEDOUT' || /HTTP 5\d\d/.test(result.stderr ?? '')) throw new Error('GitHub is slow right now. It is asked again by itself.');
+      if (/rate limit/i.test(result.stderr ?? '')) throw new Error('GitHub takes no more questions from you for now. Try again in an hour.');
       if (result.status !== 0) throw new Error('GitHub said no. Ask one of your agents to check that you are signed in and may see this project.');
       try {
         const data = JSON.parse(result.stdout);
-        if (pages && (!Array.isArray(data) || !data.every(Array.isArray))) throw new Error();
-        return pages ? data.flat() : data;
+        if (list && !Array.isArray(data)) throw new Error();
+        return data;
       } catch {
-        throw new Error("GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.");
+        throw new Error(BROKEN);
       }
     };
-    const me = ask('user');
-    if (typeof me?.login !== 'string' || !me.login) throw new Error("GitHub doesn't know who you are. Ask one of your agents to help you sign in to gh.");
-    const base = `repos/${repo.path}`;
-    const issues = ask(`${base}/issues?state=open&per_page=100`, true);
-    const open = ask(`${base}/pulls?state=open&per_page=100`, true);
+    // The project says how many are open, so that all pages but the first can be asked at once.
+    const count = look(base, false).then((one) => Number(one?.open_issues_count) || 0);
+    const all = async (kind) => {
+      const first = await look(`${base}/${kind}?state=open&per_page=${FULL}&page=1`);
+      if (first.length < FULL) return first;
+      const pages = kind === 'issues' ? Math.ceil((await count) / FULL) : 2;
+      const rest = await Promise.all(Array.from({ length: Math.max(1, pages - 1) }, (_, i) => look(`${base}/${kind}?state=open&per_page=${FULL}&page=${i + 2}`)));
+      // More may have come in since, or there are more pull requests than that.
+      for (let page = rest.length + 2; rest.at(-1).length === FULL; page += 1) rest.push(await look(`${base}/${kind}?state=open&per_page=${FULL}&page=${page}`));
+      return [...new Map([...first, ...rest.flat()].map((one) => [one.number, one])).values()];
+    };
     // Closed pulls are ordered by update time, not merge time. Read until older updates cannot hide a newer merge.
-    let merged = [];
-    for (let page = 1; ; page += 1) {
-      const rows = ask(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
-      if (!Array.isArray(rows)) throw new Error("GitHub gave an answer that could not be read. Ask one of your agents to update gh, then try again.");
-      merged.push(...rows.filter((pull) => pull.merged_at));
-      merged.sort((a, b) => time(b.merged_at) - time(a.merged_at));
-      merged = merged.slice(0, 200);
-      if (rows.length < 100 || (merged.length === 200 && time(rows.at(-1).updated_at) <= time(merged.at(-1).merged_at))) break;
-    }
+    const landed = async () => {
+      let merged = [];
+      for (let page = 1; ; page += page === 1 ? 1 : AHEAD) {
+        const some = await Promise.all(Array.from({ length: page === 1 ? 1 : AHEAD }, (_, i) => look(`${base}/pulls?state=closed&sort=updated&direction=desc&per_page=${FULL}&page=${page + i}`)));
+        for (const rows of some) {
+          merged = [...new Map([...merged, ...rows.filter((pull) => pull.merged_at)].map((one) => [one.number, one])).values()].sort((a, b) => time(b.merged_at) - time(a.merged_at)).slice(0, 200);
+          if (rows.length < FULL || (merged.length === 200 && time(rows.at(-1).updated_at) <= time(merged.at(-1).merged_at))) return merged;
+        }
+      }
+    };
+    const [me, issues, open, merged] = await Promise.all([look('user', false), all('issues'), all('pulls'), landed(), count]);
+    if (typeof me?.login !== 'string' || !me.login) throw new Error("GitHub doesn't know who you are. Ask one of your agents to help you sign in to gh.");
     return { at, groups: sortIssues({ issues, open, merged, me: me.login, now: at }), problem: null };
   } catch (error) {
     // Only our own actionable messages escape; gh output can contain private details.
-    const problem = /^GitHub(?:'s own small app)? /.test(error.message ?? '')
+    const problem = /^GitHub(?:'s own small app)?\b/.test(error.message ?? '')
       ? error.message : 'GitHub could not be read. Ask one of your agents to check that this project is on GitHub and that you are signed in.';
     return { at, groups: null, problem };
   }

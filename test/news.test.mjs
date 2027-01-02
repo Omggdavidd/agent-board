@@ -177,63 +177,74 @@ const whole = (more = {}) => ({
 });
 const gives = (...answers) => {
   const calls = [];
-  const gh = (command, args, options) => { calls.push({ command, args, options }); const next = answers.shift(); return { status: 0, stderr: '', ...(next.repository ? { stdout: JSON.stringify({ data: next }) } : next) }; };
+  // The first look is three questions at once. Here each of them gets all of it.
+  const first = answers.shift();
+  const gh = (command, args, options) => { calls.push({ command, args, options }); const next = calls.length <= 3 || !answers.length ? first : answers.length > 1 ? answers.shift() : answers[0]; return { status: 0, stderr: '', ...(next.repository ? { stdout: JSON.stringify({ data: next }) } : next) }; };
   return { gh, calls };
 };
 
-test('one question to GitHub gives all of it', () => {
+test('three questions at once give all of it', async () => {
   const { gh, calls } = gives(whole());
-  const news = readNews(log(), Date.now() - 3_600_000, gh);
+  const news = await readNews(log(), Date.now() - 3_600_000, gh);
   assert.equal(news.problem, null);
   assert.equal(news.me, 'sam');
   assert.deepEqual(news.waiting.map(({ kind, number }) => [kind, number]), [['fix', 31], ['review', 60]]); // 60 asks a team of Sam's
   assert.deepEqual(news.happened.map(({ text }) => text), ['The tests on main failed.', 'theo added a dark mode.']);
   assert.deepEqual([news.numbers.opened, news.numbers.mine], [3, 0]);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 3);
   assert.equal(calls[0].command, 'gh');
-  assert.ok(calls[0].options.timeout <= 15_000);
+  assert.ok(calls[0].options.timeout <= 20_000);
 });
 
-test('runs that overlap on GitHub are told apart by their commits', () => {
-  const broken = (newest, older) => readNews(log(), 0, gives(whole({ defaultBranchRef: { name: 'main', target: { history: { nodes: [{ oid: 'c31', checkSuites: { nodes: [newest] } }, { oid: 'c30', checkSuites: { nodes: [older] } }] } } } })).gh).waiting.filter(({ kind }) => kind === 'fix').map(({ number, url }) => [number, url]);
+test('runs that overlap on GitHub are told apart by their commits', async () => {
+  const broken = async (newest, older) => (await readNews(log(), 0, gives(whole({ defaultBranchRef: { name: 'main', target: { history: { nodes: [{ oid: 'c31', checkSuites: { nodes: [newest] } }, { oid: 'c30', checkSuites: { nodes: [older] } }] } } } })).gh)).waiting.filter(({ kind }) => kind === 'fix').map(({ number, url }) => [number, url]);
   const slow = { workflowRun: { url: 'https://github.com/acme/app/actions/runs/8', event: 'push', workflow: { name: 'CI' } } };
-  assert.deepEqual(broken(suite('SUCCESS', 10), suite('FAILURE', 5, slow)), []);
-  assert.deepEqual(broken(suite('FAILURE', 10), suite('SUCCESS', 5, slow)), [[31, 'https://github.com/acme/app/actions/runs/9']]);
-  assert.deepEqual(broken(suite('SUCCESS', 5), suite('FAILURE', 10, slow)), []);
-  assert.deepEqual(broken(suite('FAILURE', 5), suite('SUCCESS', 10, slow)), [[31, 'https://github.com/acme/app/actions/runs/9']]);
+  assert.deepEqual(await broken(suite('SUCCESS', 10), suite('FAILURE', 5, slow)), []);
+  assert.deepEqual(await broken(suite('FAILURE', 10), suite('SUCCESS', 5, slow)), [[31, 'https://github.com/acme/app/actions/runs/9']]);
+  assert.deepEqual(await broken(suite('SUCCESS', 5), suite('FAILURE', 10, slow)), []);
+  assert.deepEqual(await broken(suite('FAILURE', 5), suite('SUCCESS', 10, slow)), [[31, 'https://github.com/acme/app/actions/runs/9']]);
 });
 
-test('what goes on over several pages is read to its end, and said when it is not', () => {
+test('what goes on over several pages is read to its end, and said when it is not', async () => {
   const two = { repository: { ended: connection([ended(29)]) } };
   const { gh, calls } = gives(whole({ ended: connection([ended(31)], 'next"one') }), two);
-  const news = readNews(log(), 0, gh);
+  const news = await readNews(log(), 0, gh);
   assert.equal(news.numbers.merged.reduce((sum, { count }) => sum + count, 0), 2);
   assert.equal(news.problem, null);
-  assert.match(calls[1].args.join(' '), /after: "next\\"one"/);
-  const half = readNews(log(), 0, gives(whole({ ended: connection([ended(31)], 'x') }), { status: 1, stdout: '', stderr: 'HTTP 502' }).gh);
+  assert.match(calls[3].args.join(' '), /after: "next\\"one"/);
+  const half = await readNews(log(), 0, gives(whole({ ended: connection([ended(31)], 'x') }), { status: 1, stdout: '', stderr: 'HTTP 502' }).gh, 0);
   assert.match(half.problem, /numbers can be too low/);
   assert.equal(half.waiting.length, 2);
 });
 
-test('an agent is known by its branch or by what it wrote', () => {
-  const made = (more) => readNews(log(), 0, gives(whole({ defaultBranchRef: null, ended: connection([ended(31, { author: person('sam'), ...more })]) })).gh).happened.map(({ text }) => text);
-  assert.deepEqual(made({ headRefName: 'codex/menu' }), ['Your Codex added a dark mode.']);
-  assert.deepEqual(made({ body: 'A menu.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' }), ['Your Claude added a dark mode.']);
-  assert.deepEqual(made({ mergedBy: person('sam') }), []);
+test('a busy moment at GitHub is asked about once more', async () => {
+  let turns = 0;
+  const news = await readNews(log(), 0, (command, args) => { turns += 1; return turns <= 3 ? { status: 1, stdout: '', stderr: 'gh: HTTP 502' } : { status: 0, stderr: '', stdout: JSON.stringify({ data: whole() }) }; }, 0);
+  assert.equal(turns, 6);
+  assert.equal(news.problem, null);
 });
 
-test('without gh, a sign-in, GitHub or an answer, the lists are empty and a sentence says what to do', () => {
-  const failed = (answer, address) => {
-    const news = readNews(log(address), 0, gives({ status: 1, stdout: '', ...answer }).gh);
+test('an agent is known by its branch or by what it wrote', async () => {
+  const made = async (more) => (await readNews(log(), 0, gives(whole({ defaultBranchRef: null, ended: connection([ended(31, { author: person('sam'), ...more })]) })).gh)).happened.map(({ text }) => text);
+  assert.deepEqual(await made({ headRefName: 'codex/menu' }), ['Your Codex added a dark mode.']);
+  assert.deepEqual(await made({ body: 'A menu.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' }), ['Your Claude added a dark mode.']);
+  assert.deepEqual(await made({ mergedBy: person('sam') }), []);
+});
+
+test('without gh, a sign-in, GitHub or an answer, the lists are empty and a sentence says what to do', async () => {
+  const failed = async (answer, address) => {
+    const news = await readNews(log(address), 0, gives({ status: 1, stdout: '', ...answer }).gh, 0);
     assert.deepEqual([news.me, news.waiting, news.happened, news.numbers], [null, [], [], { merged: [], closed: null, opened: null, mine: null }]);
     return news.problem;
   };
-  assert.match(failed({ status: null, error: Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }) }), /^GitHub's own small app is missing/);
-  assert.match(failed({ status: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }), /^Sign in to GitHub/);
-  assert.match(failed({ status: null, error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) }), /too long/);
-  assert.match(failed({ stdout: JSON.stringify({ data: { repository: null }, errors: [{ message: "Could not resolve to a Repository with the name 'acme/app'." }] }) }), /can't see acme\/app/);
-  assert.match(failed({ stderr: 'gh: HTTP 502\u001b[31m' }), /Try again in a minute\. It said: gh: HTTP 502\./);
-  assert.match(failed({}, '/srv/git/app.git'), /isn't on GitHub/);
+  assert.match(await failed({ status: null, error: Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }) }), /^GitHub's own small app is missing/);
+  assert.match(await failed({ status: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }), /^Sign in to GitHub/);
+  assert.match(await failed({ status: null, error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) }), /slow right now/);
+  assert.match(await failed({ stdout: JSON.stringify({ data: { repository: null }, errors: [{ message: "Could not resolve to a Repository with the name 'acme/app'." }] }) }), /can't see acme\/app/);
+  assert.match(await failed({ stderr: 'gh: HTTP 502' }), /slow right now/); // not this person's connection
+  assert.match(await failed({ stderr: 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com' }), /your internet connection/);
+  assert.match(await failed({ stderr: 'gh: odd\u001b[31m' }), /Try again in a minute\. It said: gh: odd\./);
+  assert.match(await failed({}, '/srv/git/app.git'), /isn't on GitHub/);
 });
 
 test('says when each one last moved, and leaves codes out of titles it quotes', () => {

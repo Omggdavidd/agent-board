@@ -80,12 +80,13 @@ test('qualified references identify local issues in merged and open pulls withou
   }
 });
 
-test('reader recognizes qualified references from injected REST responses', () => {
-  const result = readIssues(log, (bin, args) => {
+test('reader recognizes qualified references from injected REST responses', async () => {
+  const result = await readIssues(log, (bin, args) => {
     const address = args.at(-1);
     const data = address === 'user' ? { login: 'alex' }
-      : address.includes('/issues?') ? [[issue(12), issue(13), issue(14)]]
-      : address.includes('state=open') ? [[{ number: 32, draft: true, body: 'Work on acme/app#13 and other/app#14' }]]
+      : address === 'repos/acme/app' ? { open_issues_count: 4 }
+      : address.includes('/issues?') ? [issue(12), issue(13), issue(14)]
+      : address.includes('state=open') ? [{ number: 32, draft: true, body: 'Work on acme/app#13 and other/app#14' }]
       : [{ number: 31, body: 'Fixes acme/app#12', merged_at: now, updated_at: now }];
     return { status: 0, stdout: JSON.stringify(data) };
   });
@@ -152,54 +153,57 @@ function reader(overrides = {}) {
   const run = (bin, args, options) => {
     calls.push({ bin, args, options });
     const address = args.at(-1);
-    const data = address === 'user' ? { login: 'alex' } : address.includes('/issues?') ? [[issue(1), issue(8, { pull_request: {} })], [issue(2)]]
-      : address.includes('state=open') ? [[{ number: 3, body: 'See #2', head: { ref: 'work' }, draft: true }]] : [];
+    const page = Number(/&page=(\d+)/.exec(address)?.[1]);
+    // 99 pull requests fill the first page, as they do on GitHub, where both come in one list.
+    const data = address === 'user' ? { login: 'alex' } : address === 'repos/acme/app' ? { open_issues_count: 101 }
+      : address.includes('/issues?') ? [[issue(1), ...Array.from({ length: 99 }, (_, i) => issue(i + 100, { pull_request: {} }))], [issue(2)]][page - 1]
+      : address.includes('state=open') ? [{ number: 3, body: 'See #2', head: { ref: 'work' }, draft: true }] : [];
     return { status: 0, stdout: JSON.stringify(data), stderr: '', ...overrides };
   };
   return { calls, run };
 }
 
-test('reader uses only injected gh, paginates issues and open pulls, and excludes REST pull rows', () => {
+test('reader uses only injected gh, reads every page of issues, and excludes REST pull rows', async () => {
   const { calls, run } = reader();
-  const result = readIssues(log, run);
+  const result = await readIssues(log, run);
   assert.equal(result.problem, null);
   assert.ok(Number.isFinite(Date.parse(result.at)));
   assert.deepEqual(numbers(result.groups.ready), [1]);
   assert.deepEqual(numbers(result.groups.teammate), [2]);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   for (const { bin, args, options } of calls) {
     assert.equal(bin, 'gh');
     assert.ok(args.includes('github.com'));
-    assert.ok(options.timeout > 0 && options.timeout <= 15_000);
+    assert.ok(options.timeout > 0 && options.timeout <= 20_000);
     assert.equal(options.env.GH_PROMPT_DISABLED, '1');
   }
-  assert.ok(calls[1].args.includes('--paginate'));
-  assert.ok(calls[2].args.includes('--slurp'));
 });
 
-test('reader returns actionable failures without partial groups or raw gh output', () => {
+test('reader returns actionable failures without partial groups or raw gh output', async () => {
   for (const [overrides, expected] of [[{ status: null, error: { code: 'ENOENT' } }, /Install.*gh/],
-    [{ status: 1, stderr: 'private refusal details' }, /signed in/], [{ status: null, error: { code: 'ETIMEDOUT' } }, /connection/],
+    [{ status: 1, stderr: 'private refusal details' }, /signed in/], [{ status: null, error: { code: 'ETIMEDOUT' } }, /slow right now/], [{ status: 1, stderr: 'gh: HTTP 502' }, /slow right now/],
+    [{ status: 1, stderr: 'error connecting to api.github.com' }, /internet connection/],
     [{ stdout: 'not JSON' }, /update gh/]]) {
-    const result = readIssues(log, reader(overrides).run);
+    const result = await readIssues(log, reader(overrides).run, 0);
     assert.equal(result.groups, null);
     assert.match(result.problem, expected);
     assert.ok(!result.problem.includes('private refusal details'));
   }
-  assert.match(readIssues({ ...log, remote: '.' }, () => assert.fail('must not ask gh')).problem, /isn't on GitHub yet/);
-  const result = readIssues(log, () => { throw new Error('private process details'); });
+  assert.match((await readIssues({ ...log, remote: '.' }, () => assert.fail('must not ask gh'))).problem, /isn't on GitHub yet/);
+  const result = await readIssues(log, () => { throw new Error('private process details'); });
   assert.equal(result.groups, null);
   assert.ok(!result.problem.includes('private process details'));
 });
 
-test('latest 200 means merge time, not recently updated old merges or unmerged closed pulls', () => {
+test('latest 200 means merge time, not recently updated old merges or unmerged closed pulls', async () => {
   const pages = [];
   const run = (bin, args) => {
     const address = args.at(-1);
     let data;
     if (address === 'user') data = { login: 'alex' };
-    else if (address.includes('/issues?')) data = [[issue(1), issue(2), issue(3), issue(4)]];
-    else if (address.includes('state=open')) data = [[]];
+    else if (address === 'repos/acme/app') data = { open_issues_count: 4 };
+    else if (address.includes('/issues?')) data = [issue(1), issue(2), issue(3), issue(4)];
+    else if (address.includes('state=open')) data = [];
     else {
       const page = Number(new URL(`https://example.test/${address}`).searchParams.get('page'));
       pages.push(page);
@@ -210,9 +214,9 @@ test('latest 200 means merge time, not recently updated old merges or unmerged c
     }
     return { status: 0, stdout: JSON.stringify(data) };
   };
-  const result = readIssues(log, run);
+  const result = await readIssues(log, run);
   assert.equal(result.problem, null);
-  assert.deepEqual(pages, [1, 2, 3]);
+  assert.deepEqual(pages, [1, 2, 3, 4]); // three at once after the first
   assert.deepEqual(numbers(result.groups.built), [1, 2]);
   assert.deepEqual(numbers(result.groups.ready), [3, 4]);
 });

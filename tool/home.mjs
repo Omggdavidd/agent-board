@@ -25,15 +25,17 @@ const KEEP = MINUTE / 2;
 export const homeAsset = (url) =>
   url === '/home.css' ? ['text/css', CSS + GUIDE_CSS] : MINE.has(url) ? ['text/javascript', source(url.slice(1))] : undefined;
 
-/** One thing that takes a while, asked for again when it's old. Whoever looks gets the last answer at once. */
+const AGAIN = 20_000;
+/** One thing that takes a while, asked for again when it's old. Whoever looks gets the last answer at once. What failed is tried again sooner, and then less and less often. */
 export function slow(get, every) {
   let last = null;
   let at = 0;
   let going = false;
+  let wait = AGAIN;
   return () => {
-    if (!going && Date.now() - at >= every) {
+    if (!going && Date.now() - at >= (last?.problem ? Math.min(wait, every) : every)) {
       going = true;
-      Promise.resolve().then(get).then((got) => { last = got; }, () => { last ??= { problem: 'This could not be read.' }; }).finally(() => { going = false; at = Date.now(); });
+      Promise.resolve().then(get).then((got) => { last = got; }, () => { last ??= { problem: 'This could not be read.' }; }).finally(() => { going = false; at = Date.now(); wait = last?.problem ? wait * 2 : AGAIN; });
     }
     return last;
   };

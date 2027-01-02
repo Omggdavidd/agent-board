@@ -1,14 +1,13 @@
 // What happened on GitHub, and what of it waits for the person who asks, in words anyone can read. It only reads, through
 // GitHub's own command, and says nothing that GitHub's answer doesn't show.
 import { plain as readable } from './plain.mjs';
-import { spawnSync } from 'node:child_process';
+import { LONG, ask as question, offline } from './hub.mjs';
 import { place } from './github.mjs';
 import { clean } from './rules.mjs';
 
 const DAY = 24 * 60 * 60_000;
 const DAYS = 30;
 const MOST = 12;
-const TIME = 14_000; // for all questions together: the promise is 15 seconds, and stopping one takes a moment too
 const WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -263,7 +262,7 @@ const PULL = `... on PullRequest { number title url isDraft changedFiles created
 /** What can need more than one page. Each part can also be asked on its own, for its next one. */
 const PARTS = {
   open: (after) => `open: pullRequests(states: OPEN, first: 100, orderBy: { field: CREATED_AT, direction: DESC }${after}) { ${PAGE} nodes { number createdAt } }`,
-  ended: (after) => `ended: pullRequests(states: [MERGED, CLOSED], first: 50, orderBy: { field: UPDATED_AT, direction: DESC }${after}) { ${PAGE} nodes {
+  ended: (after) => `ended: pullRequests(states: [MERGED, CLOSED], first: 100, orderBy: { field: UPDATED_AT, direction: DESC }${after}) { ${PAGE} nodes {
     number title url body headRefName createdAt updatedAt mergedAt author ${WHO} mergedBy ${WHO} mergeCommit { oid } } }`,
   closed: (after) => `closed: issues(states: CLOSED, first: 100, filterBy: { since: $month }, orderBy: { field: UPDATED_AT, direction: DESC }${after}) { ${PAGE} nodes {
     number title url closedAt timelineItems(last: 1, itemTypes: CLOSED_EVENT) { nodes { ... on ClosedEvent { actor ${WHO} closer { __typename } } } } } }`,
@@ -339,16 +338,17 @@ function shaped(answer, me) {
 function refused({ error, stderr }, said, path) {
   const words = `${stderr ?? ''} ${said ?? ''}`;
   if (error?.code === 'ENOENT') return "GitHub's own small app is missing. Ask one of your agents: \"Install gh from cli.github.com and help me sign in.\"";
-  if (error?.code === 'ETIMEDOUT') return 'GitHub took too long to answer. Try again in a minute.';
+  if (error?.code === 'ETIMEDOUT') return 'GitHub is slow right now. It is asked again by itself.';
   if (/rate limit/i.test(words)) return 'GitHub takes no more questions from you for now. Try again in an hour.';
   if (/auth login|bad credentials|HTTP 401/i.test(words)) return 'Sign in to GitHub with: gh auth login';
   if (/could not resolve to a repository|HTTP 404/i.test(words)) return `Your GitHub account can't see ${path}. Look which account is signed in with: gh auth status`;
-  if (/error connecting|could not resolve host|dial tcp|no such host/i.test(words)) return "GitHub can't be reached. Look at your internet connection, then try again.";
+  if (offline({ stderr: words })) return "GitHub can't be reached from here. Look at your internet connection.";
+  if (/HTTP 5\d\d/.test(words)) return 'GitHub is slow right now. It is asked again by itself.';
   return stop(`GitHub gave no answer. Try again in a minute. It said: ${plain(said || stderr || error?.message || 'nothing', 200)}`);
 }
 
 /** What happened since `since`, and what waits for whoever is signed in to gh. Never throws: `problem` says what is wrong. */
-export function readNews(log, since, run = spawnSync) {
+export async function readNews(log, since, run, pause) {
   const now = Date.now();
   // No numbers rather than zeros: nobody counted.
   const nothing = (problem) => ({ at: now, me: null, waiting: [], happened: [], numbers: { merged: [], closed: null, opened: null, mine: null }, problem });
@@ -357,13 +357,11 @@ export function readNews(log, since, run = spawnSync) {
   const [owner, name] = at.path.split('/');
   const month = now - (DAYS + 1) * DAY;
   const from = Number.isFinite(ms(since)) ? ms(since) : now - DAY;
-  const ends = now + TIME;
-  const ask = (query, given) => {
+  const ends = now + LONG;
+  const ask = async (query, given = {}) => {
     const values = Object.entries({ owner, name, ...given });
     const head = `query(${values.map(([key]) => `$${key}: ${['month', 'since'].includes(key) ? 'DateTime' : 'String'}!`).join(', ')})`;
-    const done = run('gh', ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${head} { ${query} }`, ...values.flatMap(([key, value]) => ['-f', `${key}=${value}`])], {
-      encoding: 'utf8', timeout: Math.max(1, ends - Date.now()), maxBuffer: 1 << 26, windowsHide: true, env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
-    });
+    const done = await question(['api', 'graphql', '--hostname', 'github.com', '-f', `query=${head} { ${query} }`, ...values.flatMap(([key, value]) => ['-f', `${key}=${value}`])], { ends, run, pause });
     let data = null;
     let said = '';
     try {
@@ -375,31 +373,32 @@ export function readNews(log, since, run = spawnSync) {
     return { data: data?.repository ? data : null, problem: data?.repository ? null : refused(done, said, at.path) };
   };
   const repository = (parts) => `repository(owner: $owner, name: $name) { ${parts.join('\n')} }`;
-  const first = ask(`${ONCE} ${repository([...Object.values(PARTS).map((part) => part('')), ALSO])}`, { month: new Date(month).toISOString(), since: new Date(from).toISOString(), own: `repo:${at.path} is:pr is:open author:@me`, asked: `repo:${at.path} is:pr is:open review-requested:@me` });
-  if (!first.data?.viewer?.login) return nothing(first.problem ?? 'Sign in to GitHub with: gh auth login');
-  const { viewer, own, asked, repository: got } = first.data;
+  // At the same time, and apart: one question for all of it takes GitHub so long that it sometimes gives up.
+  const asking = [
+    ask(`${ONCE} ${repository(['id'])}`, { own: `repo:${at.path} is:pr is:open author:@me`, asked: `repo:${at.path} is:pr is:open review-requested:@me` }),
+    ask(repository(Object.values(PARTS).map((part) => part(''))), { month: new Date(month).toISOString() }),
+    ask(repository([ALSO]), { since: new Date(from).toISOString() }),
+  ];
+  const [who, lists, more] = await Promise.all(asking);
+  if (!who.data?.viewer?.login) return nothing(who.problem ?? 'Sign in to GitHub with: gh auth login');
+  if (!lists.data || !more.data) return nothing(lists.problem ?? more.problem);
+  const { viewer, own, asked } = who.data;
+  const got = { ...lists.data.repository, talk: more.data.repository.talk, pulls: more.data.repository.pulls, defaultBranchRef: more.data.repository.defaultBranchRef };
   const answer = { own, asked, talk: got.talk, pulls: got.pulls, main: got.defaultBranchRef, open: [], ended: [], closed: [] };
-  let next = {};
   let missing = false;
-  const take = (from) => {
-    const more = {};
-    for (const key of Object.keys(PARTS)) {
-      if (!from[key]) { if (key in next || from === got) missing = true; continue; }
-      const page = nodes(from[key]);
+  /** Every page of one kind. Newest first, and what ended last changed when it was merged or later: from a point on all of it is too old to count. */
+  const rest = async (key) => {
+    for (let some = got[key]; ;) {
+      if (!some) { missing = true; return; }
+      const page = nodes(some);
       answer[key].push(...page);
-      // Newest first, and what ended last changed when it was merged or later. From here on all of it is too old to count.
       const old = key !== 'closed' && page.length > 0 && Date.parse(page.at(-1).updatedAt ?? page.at(-1).createdAt) < month;
-      if (from[key].pageInfo?.hasNextPage && !old) more[key] = from[key].pageInfo.endCursor;
+      if (!some.pageInfo?.hasNextPage || old) return;
+      const { data } = await ask(repository([PARTS[key](`, after: ${JSON.stringify(some.pageInfo.endCursor)}`)]), key === 'closed' ? { month: new Date(month).toISOString() } : {});
+      some = data?.repository[key];
     }
-    next = more;
   };
-  take(got);
-  while (Object.keys(next).length) {
-    if (ends - Date.now() < 1_000) { missing = true; break; }
-    const { data } = ask(repository(Object.entries(next).map(([key, cursor]) => PARTS[key](`, after: ${JSON.stringify(cursor)}`))), 'closed' in next ? { month: new Date(month).toISOString() } : {});
-    if (!data) { missing = true; break; }
-    take(data.repository);
-  }
+  await Promise.all(Object.keys(PARTS).map(rest));
   // A page more can bring one again that changed in between.
   for (const key of Object.keys(PARTS)) answer[key] = [...new Map(answer[key].map((one) => [one.number, one])).values()];
   const ended = new Set(answer.ended.map(({ number }) => number));

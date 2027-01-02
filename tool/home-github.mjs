@@ -10,5 +10,5 @@ const log = openLog({ ref, remote });
 /** Brings the newest entries to this computer, and who pushed them, where the page finds both. */
 const board = () => { const tip = log.fetch(8_000); if (tip) pushers(log, tip); return { problem: tip ? null : `${log.missing()}.` }; };
 let got;
-try { got = part === 'board' ? board() : part === 'issues' ? readIssues(log) : readNews(log, Date.now() - 24 * 3_600_000); } catch (error) { got = { problem: part === 'board' ? error.message : 'GitHub could not be asked.' }; }
+try { got = part === 'board' ? board() : part === 'issues' ? await readIssues(log) : await readNews(log, Date.now() - 24 * 3_600_000); } catch (error) { got = { problem: part === 'board' ? error.message : 'GitHub could not be asked.' }; }
 process.stdout.write(JSON.stringify(got));
