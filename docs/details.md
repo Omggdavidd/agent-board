@@ -408,7 +408,7 @@ node .agent-board/board.mjs crew --fast
 - It reaches no other computer. Only an install may, as it has to, and then without a login.
 - Programs that run on this computer and listen here, such as a local database, can still be reached. So can packages and other files of your tools, which are only read.
 - Where no fence can be made, `--fast` doesn't start and says why. On Linux, install `bubblewrap` first. The Linux half hasn't been run on a real project yet.
-- **A test or hook that passes only outside the fence isn't run,** for example one that needs the internet. The terminal and the pull request say which, so let the checks of your pull request run it. To find that out, your own code as it was before anyone began is tried once outside.
+- **A test or hook that passes only outside the fence isn't run,** for example one that needs the internet. The terminal and the pull request say which, so let the checks of your pull request run it. When only a part of a command needs more, name the rest: `--test "npm run test:unit"`. Browser tests with Playwright's Chromium work inside. Those with Puppeteer's Chrome don't on a Mac. To find that out, your own code as it was before anyone began is tried once outside.
 
 A fence makes it much harder to do harm, and it isn't a promise. The normal crew and `check --run` don't have it: there each agent runs its tests inside its own app, and `--run` is a command you chose.
 

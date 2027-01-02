@@ -678,7 +678,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       if (stopping) break;
       if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; continue; }
       const can = async (command) => !stopping && (await outside(quietly(command), dir)).code === 0;
-      if (await can(part) || (build && await can(`${build} && ${part}`))) { beyond.push(part); tell(`${part} passes only with the internet or with your own files, which work by agents doesn't get here. So it isn't run.`); }
+      if (await can(part) || (build && await can(`${build} && ${part}`))) { beyond.push(part); tell(`${part} passes only with the internet or with your own files, which work by agents doesn't get here. So it isn't run. If a part of it can do without, name that next time: --test "<command>"`); }
       else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
     }
     if (onlyBare) tell(`${onlyBare} fails on the agent board's own files, so it runs without them here. Tell your linter or formatter to skip .agent-board/, or it fails for you too.`);
