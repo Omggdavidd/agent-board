@@ -306,12 +306,12 @@ function homes() {
 
 const ALL = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>All projects</title><link rel="stylesheet" href="/home.css"></head>
-<body class="everything"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><p id="old" role="status" hidden></p>
+<body class="everything"><main id="main"><p class="mute" role="status">Looking at your projects…</p></main><dialog id="box" aria-label="Your phone"></dialog><p id="old" role="status" hidden></p>
 <script type="module" src="/all-browser.mjs"></script></body></html>`;
 const OWN_FILES = new Set(['first.json', 'home.json', 'github.json', 'limits.json', 'me']);
 
 /** The page. `count` is how many projects it found so far; one added while it's open comes in by itself. */
-export async function serveAll(folders, port) {
+export async function serveAll(folders, port, { dress = (html) => html } = {}) {
   const known = [];
   const met = new Map();
   let found = list(folders, known, met);
@@ -350,7 +350,7 @@ export async function serveAll(folders, port) {
     return Promise.race([Promise.all(work).then(() => true), new Promise((resolve) => (timer = setTimeout(resolve, ms, false)))]).finally(() => clearTimeout(timer));
   };
   const json = (value) => [200, 'application/json', JSON.stringify(value)];
-  const { url, port: got, close: end } = await listen(async (address) => {
+  const answer = async (address) => {
     if (address === '/last.json') {
       await within(FIRST, found.all.filter((one) => !one.brief).map((one) => fresh(one, 'last', EVERY)));
       return json(together(found, true));
@@ -363,20 +363,21 @@ export async function serveAll(folders, port) {
       await within(NEW, found.all.map((one) => fresh(one, 'brief', Math.min(EVERY * 2 ** Math.max(0, one.fails - 1), LONGEST))));
       return json(together(found));
     }
-    if (address === '/') return [200, 'text/html', ALL];
+    if (address === '/') return [200, 'text/html', dress(ALL)];
     if (address === '/simple') return [200, ...asset('/')]; // the plain one, as the board's page on GitHub's side looks
     if (address === '/all-browser.mjs') return [200, 'text/javascript', readFileSync(new URL('./all-browser.mjs', import.meta.url), 'utf8')];
     if (homeAsset(address)) return [200, ...homeAsset(address)];
     const [, key, file] = /^\/p\/([a-z0-9-]+)\/(|simple|(?:first|home|github|limits|last|board)\.json|me(?:\?\d+)?|shots\/[\w./-]+)$/.exec(address) ?? [];
     const one = key && known.find((project) => project.key === key);
     if (!one) return asset(address) ? [200, ...asset(address)] : null;
-    if (!file) return [200, 'text/html', HTML];
+    if (!file) return [200, 'text/html', dress(HTML)];
     if (file === 'simple') return [200, ...asset('/')];
     if (OWN_FILES.has(file.split('?')[0])) return own.ask(one.root, `/${file}`);
     if (file.startsWith('shots/')) return pictureAt((one.log ??= boardIn(one.root)), `/${file}`);
     const inTime = await within(NEW, [file === 'board.json' ? fresh(one, 'board', OWN) : fresh(one, 'last', 0)]);
     const problem = file === 'last.json' ? null : (one.problem ?? (inTime ? null : 'No answer yet from where this board is kept.'));
     return json({ ...(one.page ?? { repo: one.name, now: Date.now(), groups: null, accounts: [], findings: [], events: [] }), problem, back: true });
-  }, port);
-  return { url, port: got, count: found.all.length + found.more, cut: found.cut, close: () => (close(), own.close(), end()) };
+  };
+  const { url, port: got, close: end } = await listen(answer, port);
+  return { url, port: got, answer, count: found.all.length + found.more, cut: found.cut, close: () => (close(), own.close(), end()) };
 }

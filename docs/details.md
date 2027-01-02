@@ -27,9 +27,33 @@ Rather not see a branch? `init --hidden` keeps the board on `refs/agent-board/lo
 
 - **Your whole team:** on GitHub, the board is also a page. `node .agent-board/board.mjs online` gives its address. Everyone who can open the repository can open it, on a phone too, and nobody else can. If the repository is public, so is the board. It changes with every entry; reload to see the latest.
 - **On your computer:** `node .agent-board/board.mjs page` opens [your own page](#your-own-page): what needs you, what each agent does now, your GitHub issues sorted, the finished work with its proof, and what it all used. The short version of it, as on GitHub, is at `/simple`.
-- **All your projects:** `node .agent-board/board.mjs page --all` puts every project on this computer that has a board on one page: how each stands, and what needs someone, waits for a check or is being worked on in any of them. Click a project for its own page. It looks four folders deep in your home folder and next to the project you're in. On a Mac it leaves out Documents, Desktop, Downloads and the like, because macOS would ask you about each; `page --in ~/Documents` looks in the folder you name instead. Two clones of one project count once. Nothing is sent anywhere, and no board says what else you work on.
+- **All your projects:** `node .agent-board/board.mjs page --all` puts every project on this computer that has a board on one page, in your browser. On a Mac there is [an app](#the-app-and-your-phone) for it. It shows how each stands, and what needs someone, waits for a check or is being worked on in any of them. Click a project for its own page. It looks four folders deep in your home folder and next to the project you're in. On a Mac it leaves out Documents, Desktop, Downloads and the like, because macOS would ask you about each; `page --in ~/Documents` looks in the folder you name instead. Two clones of one project count once. Nothing is sent anywhere, and no board says what else you work on.
 - **At an address of your own:** `server.mjs` shows the same page from any host that runs Node, behind a password. See [hosting](hosting.md).
 - **In a terminal:** `status`, `status --area api` for one part of the work, or `show <task>`. `log` lists the last things that happened.
+
+## The app, and your phone
+
+On a Mac, this puts all your projects in an app you can click:
+
+```bash
+node .agent-board/board.mjs app
+```
+
+It lands in the Applications folder of your own account. The app is built on your Mac from [code you can read](../tool/app-window.mjs), with Apple's free command line tools, so nothing is downloaded. It holds its own copy of the board's program: after an update, run the same line again. `app --remove` takes it out. Close its window and everything it started stops, unless a phone is connected.
+
+It opens with what needs you in any project, then your projects and who is at work in each. Open one and you get its [own page](#your-own-page). What you saw last is there at once, with the time it's from, while the newest comes in behind it. That last screen is kept in the project's `.git` folder, on this computer only.
+
+**On your phone.** In the app, click Phone and scan the code. Your phone then talks straight to your Mac, over your Wi-Fi or [Tailscale](https://tailscale.com). No server of ours is in between. To keep it, add the page to your home screen. An iPhone asks for a code once more there, as it keeps that apart from Safari.
+
+- It's off until you turn it on, and off again when the last phone is removed.
+- A phone can look, and change nothing.
+- A code works once, for five minutes, and ten wrong ones end it. Each phone has its own key. Remove a phone in the app and it's out.
+- On Wi-Fi it's only open where you connected a phone before, so not in a café by accident.
+- Your Mac has to be awake, with the app open.
+- **Over Wi-Fi it isn't encrypted.** Someone on the same network with the right tools could read along, and use what they read to look too. Use a Wi-Fi you trust, or Tailscale, which encrypts it.
+- Any program that runs as you on your Mac can read what the app reads, as without it.
+
+There is no app for Windows or Linux yet. There, `page --all` opens the same page in your browser, without the phone.
 
 ## Your own page
 

@@ -80,10 +80,11 @@ const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key
 const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
 function frame() {
   const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
-  redraw($('#side'), key, [project(), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, 'Runs on your computer. Nobody can open it from elsewhere.'))]);
+  redraw($('#side'), key, [project(), el('button.start', { type: 'button', on: () => go('start') }, icon('plus', 17), 'Start work'), el('nav', { 'aria-label': 'Pages' }, PAGES.map(tab)), el('div.crew', {}, el('h3', {}, 'Your agents'), placed(S.team.filter((one) => one.mine), 20).map(mate)), helps(), el('p.local', {}, el('i'), el('span', {}, document.body.dataset.phone ? 'Runs on your computer. Only the phones you connected can look too.' : 'Runs on your computer. Nobody can open it from elsewhere.'))]);
   redraw($('#tabs'), key, PAGES.map(tab));
   document.title = `${S.needs.length ? `(${S.needs.length}) ` : ''}${PAGES.find(([name]) => name === S.page)?.[1] ?? (S.page === 'guide' ? 'How it works' : 'Start work')}, ${S.data.repo}`;
 }
+const GONE = document.body.dataset.phone === 'here' ? 'Your Mac does not answer. Is it awake, and the app open?' : 'app' in document.body.dataset ? 'It has stopped. Quit the app and open it again.' : 'This page has stopped. Start it again in your terminal.';
 /** The project's name, and under the app the way back to all of them. */
 const MANY = location.pathname.startsWith('/p/');
 const project = () => (MANY ? el('a.project.back', { href: '/' }, svg('svg', { viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, svg('path', { d: 'M12.5 4.5 7 10l5.5 5.5' })), el('span', {}, el('small', {}, 'All projects'), S.data.repo)) : el('div.project', {}, S.data.repo));
@@ -101,7 +102,9 @@ function draw({ top = false } = {}) {
 
 // --- Something to hand to an agent: this page only reads, so it gives the words ---
 
-const copy = (words, label = 'Copy') => el('button.btn.main', { type: 'button', on: async (event) => { const button = event.currentTarget; try { await navigator.clipboard.writeText(typeof words === 'function' ? words() : words); button.textContent = 'Copied'; } catch { button.textContent = 'Select it and copy'; } setTimeout(() => { button.textContent = label; }, 2_000); } }, label);
+/** The older way, for a phone: there the newer one only works over https. */
+const byHand = (text, near) => { const box = el('textarea', { readonly: '', css: { position: 'fixed', opacity: 0 } }); box.value = text; near.after(box); box.select(); try { return document.execCommand('copy'); } catch { return false; } finally { box.remove(); near.focus(); } };
+const copy = (words, label = 'Copy') => el('button.btn.main', { type: 'button', on: async (event) => { const button = event.currentTarget; const text = typeof words === 'function' ? words() : words; try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; } catch { button.textContent = byHand(text, button) ? 'Copied' : 'Select it and copy'; } setTimeout(() => { button.textContent = label; }, 2_000); } }, label);
 const dialog = (...parts) => { const box = $('#box'); box.replaceChildren(el('button.shut', { type: 'button', 'aria-label': 'Close', on: () => box.close() }, '×'), ...parts.flat().filter(Boolean)); if (!box.open) box.showModal(); };
 /** Words to paste. The part that only the agent needs stands back a little, and is copied along. */
 const shownWords = (words) => words.split(/(node \.agent-board\/board\.mjs(?: [^\n.]*[^\n.\s])?)/).map((part, i) => (i % 2 ? el('span.cmd', {}, part) : part));
@@ -529,7 +532,7 @@ function update(moves) {
 }
 async function turn() {
   if (!document.hidden) {
-    try { update(know(await ask('home.json'))); if (older.board) { older.board = false; saysOld(); } } catch { const at = $('[data-working]'); if (at) at.textContent = 'This page has stopped. Start it again in your terminal.'; }
+    try { update(know(await ask('home.json'))); if (older.board) { older.board = false; saysOld(); } } catch { const at = $('[data-working]'); if (at) at.textContent = GONE; }
   }
   setTimeout(turn, 4_000);
 }
@@ -550,7 +553,7 @@ S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
 const old = $('#old');
 const older = { board: false, hub: false };
 const saysOld = () => { old.hidden = !(older.board || older.hub); };
-try { const first = await ask('first.json'); S.hub = first.hub ? { ...first.hub, at: 'saved' } : null; know(first); if (first.saved) { older.board = true; older.hub = !!first.hub; old.textContent = `Saved ${isToday(first.saved, Date.now()) ? 'at' : 'on'} ${when(first.saved)}. Getting the latest…`; setTimeout(saysOld, 800); } update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
+try { const first = await ask('first.json'); S.hub = first.hub ? { ...first.hub, at: 'saved' } : null; know(first); if (first.saved) { older.board = true; older.hub = !!first.hub; old.textContent = `Saved ${isToday(first.saved, Date.now()) ? 'at' : 'on'} ${when(first.saved)}. Getting the latest…`; setTimeout(saysOld, 800); } update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, `The board could not be read. ${GONE}`)); }
 turn();
 hub();
 askRoom();

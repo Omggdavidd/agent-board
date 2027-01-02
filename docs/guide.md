@@ -222,6 +222,8 @@ node .agent-board/board.mjs page --all
 
 ![Four projects on one page, with everything that needs someone in any of them](projects.png)
 
+On a Mac, `node .agent-board/board.mjs app` makes it [an app you can click](details.md#the-app-and-your-phone), and there you can connect your phone.
+
 It finds the projects on your computer by itself, and only you can see the page. Click one to open its own board. Is one missing? Name the folder it's in: `page --in ~/Documents`.
 
 ## When something looks wrong

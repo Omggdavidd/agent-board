@@ -102,6 +102,7 @@ Looking
   wait [--minutes 5] [--mine]       waits until someone does something; --mine only for what concerns you
   findings [words] [--kind schema]  what the team learned; --map draws how it hangs together (Mermaid)
   checked [commit]                  for CI or before a merge: fails unless someone else confirmed exactly this commit
+  app [--remove]                    all your projects in an app on your Mac, and on your phone if you connect it
   page [--port 4777]                your agents, issues and numbers in your browser, on this computer only
        --me <picture>               your picture on it, for you alone. --me none takes it away
        --all                        every project with a board on one page: those next to this one, and those in your
@@ -260,6 +261,7 @@ const COMMANDS = {
   settings: { args: ['change?'], run: settings },
   area: { args: ['name?'], options: { does: text, checks: text, clear: flag }, run: area },
   page: { args: [], options: { port: text, all: flag, in: text, me: text }, run: page },
+  app: { args: [], options: { remove: flag }, run: (_ctx, _args, options) => macApp(options) },
   online: { args: [], run: showOnline },
   accounts: { args: [], run: accounts },
   invite: { args: [], run: invite },
@@ -1224,6 +1226,14 @@ async function ownPicture(from) {
   say(setPicture(from) ? 'Your picture is on your page now, in all your projects on this computer. An open page shows it within seconds.' : 'Your picture is gone, and your letter is back.');
 }
 
+/** The page as an app on a Mac, for all projects. It works anywhere, as it is for none in particular. */
+async function macApp({ remove }) {
+  const { installApp, removeApp } = await import('./app.mjs');
+  if (remove) return say(removeApp() ? 'The app is gone. Your boards are where they were.' : 'The app is not on this Mac.');
+  const { to, had } = installApp();
+  say(had ? 'The app is up to date. If it is open, quit it and open it again.' : `Agent Board is in your Applications now. To open it: open "${to}"`);
+}
+
 /** Works anywhere, also outside a project: it looks for them itself. */
 async function allProjects({ port, in: folder }) {
   const wanted = portOf(port);
@@ -1575,6 +1585,7 @@ async function main([name, ...argv]) {
   if (name === 'demo') return demo(null, args, options);
   if (name === 'page' && options.me !== undefined) return ownPicture(options.me); // it's for all projects, so it needs none
   if (name === 'page' && (options.all || options.in !== undefined)) return allProjects(options);
+  if (name === 'app') return macApp(options);
   const log = open(name === 'clash' && options.brief ? { deadline: Date.now() + 10_000 } : {});
   // Only what gets written or judged by age needs the right time.
   if (!['show', 'findings', 'form', 'people', 'unread', 'wait', 'page', 'clash', 'goals', 'screens', 'look', 'shots'].includes(name)) await log.syncClock();

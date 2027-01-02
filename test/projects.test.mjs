@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { needsOf, tasksOf } from '../tool/home-view.mjs';
 import { reading } from '../tool/page.mjs';
 import { boardIn, find, sameAddress, serveAll } from '../tool/projects.mjs';
 import { BOARD, WINDOWS, bare, exec, git, team } from './helpers.mjs';
@@ -94,6 +95,28 @@ describe('all projects on one page', { concurrency: !WINDOWS }, () => {
       }
       assert.equal(await (await fetch(`${page.url}/p/shop/${shot}`)).text(), 'shop', 'a picture of that project');
       for (const at of [`/${shot}`, `/p/other/${shot}`, `/p/shop/${shot.replace('after', 'before')}`, `/p/shop/shots/../../config`, `/p/shop/shots/..%2f..%2fconfig`, '/p/shop', '/p/other/', '/p/shop/../../board.mjs', '/p/shop/secret', '/reader.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
+    } finally {
+      page.close();
+    }
+  });
+
+  it('says who is at work and what needs you in every project, as the page of each does', async () => {
+    const home = folder();
+    const shop = await project(path.join(home, 'shop'), { title: 'Limit logins' });
+    await project(path.join(home, 'blog'));
+    const say = (args) => exec(shop, args, { env: { AGENT_BOARD_AS: 'Codex' } });
+    assert.equal((await say(['stuck', 'api/limits', 'Which limit?'])).code, 0);
+    const page = await open(home);
+    try {
+      const [blog, one] = page.all.projects;
+      assert.deepEqual([blog.needs, blog.team], [[], []]);
+      assert.deepEqual(one.team.map(({ app, mood, live }) => [app, mood, live]), [['Codex', 'ask', 1]]);
+      assert.deepEqual(one.needs.map(({ kind, title }) => [kind, title]), [['ask', 'Codex asks: Which limit?']]);
+      const own = await get(`${page.url}/p/shop/home.json`);
+      assert.deepEqual(needsOf(tasksOf(own), own.person).map(({ title }) => title), one.needs.map(({ title }) => title));
+      assert.match(await (await fetch(page.url)).text(), /all-browser\.mjs/);
+      for (const at of ['/all-browser.mjs', '/home.css', '/home-view.mjs', '/simple', '/p/shop/simple', '/p/shop/first.json']) assert.equal((await fetch(page.url + at)).status, 200, at);
+      for (const at of ['/home.json', '/p/nothing/home.json', '/p/shop/usage.mjs', '/app.mjs', '/phone.mjs']) assert.equal((await fetch(page.url + at)).status, 404, at);
     } finally {
       page.close();
     }

@@ -7,11 +7,11 @@ import { after, before, describe, it } from 'node:test';
 import { stepsOf } from '../tool/home-guide.mjs';
 import { wayOf, worth } from '../tool/home-minis.mjs';
 import { crewFor, headline, numberOf, movesOf, needsOf, placed, runWith, sortWaiting, tasksOf, teamOf, titleOf, wallOf } from '../tool/home-view.mjs';
-import { serveHome, slow } from '../tool/home.mjs';
+import { home, serveHome, slow } from '../tool/home.mjs';
 import { forPage } from '../tool/page.mjs';
 import { replay } from '../tool/rules.mjs';
 import { openLog } from '../tool/git.mjs';
-import { exec, repo } from './helpers.mjs';
+import { exec, repo, team } from './helpers.mjs';
 
 const MIN = 60_000;
 const T0 = Date.parse('2027-01-01T09:00:00Z');
@@ -195,6 +195,32 @@ describe('the page for one person', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.deepEqual(JSON.parse((await call('/github.json')).text), { issues: { part: 'issues' }, news: { part: 'news' }, reading: false });
     assert.deepEqual(asked, ['issues', 'news'], 'asked once, not for every look');
+  });
+  it('shows the last screen at once after a restart, says from when it is, and lets nothing old pass for new', async () => {
+    const { clones: [dir] } = await team();
+    assert.equal((await exec(dir, ['claim', 'api/limits', '--title', 'Limit logins'], { env: { AGENT_BOARD_AS: 'Codex' } })).code, 0);
+    const at = () => openLog({ cwd: dir, ref: 'refs/agent-board/log', remote: '.' });
+    const made = Date.now() - 60_000;
+    const options = { count: { look: () => ({ usage: { at: 1 } }), logs: () => [] }, apps: () => [{ app: 'Codex', state: 'here' }], left: () => null, fetching: () => null };
+    const see = async (page, url) => JSON.parse((await page(url))[2]);
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 30));
+    const first = home(at(), { ...options, hub: async (part) => ({ part, at: part === 'issues' ? new Date(made).toISOString() : made + 5 }) });
+    assert.equal((await see(first, '/first.json')).saved, undefined, 'nothing was kept yet');
+    await wait();
+    await see(first, '/home.json');
+    await see(first, '/github.json');
+    await wait(); // whoever looked may have left by now: it's kept all the same
+    let asked = 0;
+    const again = home(at(), { ...options, count: { look: () => ({ usage: null, counting: {} }), logs: () => [] }, apps: () => new Promise(() => {}), hub: async () => { asked += 1; return { problem: 'GitHub could not be asked.' }; } });
+    const old = await see(again, '/first.json');
+    assert.equal(old.saved, made, 'as old as the oldest thing on it');
+    assert.deepEqual([old.groups.working[0].id, old.hub.news.part, old.agents[0].app, old.stats.usage.at, Object.keys(old.chats).length, asked], ['api/limits', 'news', 'Codex', 1, 0, 0]);
+    const now = await see(again, '/home.json');
+    assert.deepEqual([now.saved, now.agents[0].app, now.stats.usage.at], [undefined, 'Codex', 1], 'and it stays until the new one is known');
+    assert.equal((await see(again, '/github.json')).reading, true);
+    await wait();
+    const hub = await see(again, '/github.json');
+    assert.deepEqual([hub.reading, hub.news.part, asked], [false, 'news', 2], 'what was known is better than that it could not be asked');
   });
   it('asks the apps what is left only when someone looks at that, and once', async () => {
     const names = async () => { const { apps, asking } = JSON.parse((await call('/limits.json')).text); return [apps.map((one) => one.app).join(), asking]; };
