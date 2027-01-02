@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { request } from 'node:http';
 import { after, before, describe, it } from 'node:test';
+import { wayOf, worth } from '../tool/home-minis.mjs';
 import { crewFor, headline, numberOf, movesOf, needsOf, placed, runWith, sortWaiting, tasksOf, teamOf, titleOf, wallOf } from '../tool/home-view.mjs';
 import { serveHome, slow } from '../tool/home.mjs';
 import { forPage } from '../tool/page.mjs';
@@ -17,11 +18,11 @@ const RUN = [{ command: 'npm test', code: 0 }];
 function boardOf(lines, minute) {
   const results = {};
   const log = lines.map(([at, name, type, task, rest = {}], i) => {
-    const [person, agent] = name.split('/');
+    const [person, agent, worker = '1'] = name.split(/[/#]/);
     const id = `e${String(i).padStart(4, '0')}`;
     const of = ['check', 'confirm', 'reject'].includes(type) ? { of: results[task] } : {};
     if (type === 'done') results[task] = id;
-    return { id, raw: { v: 1, at: T0 + at * MIN, type, who: { person, agent, worker: '1' }, task, ...of, ...rest } };
+    return { id, raw: { v: 1, at: T0 + at * MIN, type, who: { person, agent, worker }, task, ...of, ...rest } };
   });
   return forPage(replay(log), null, null, { repo: 'shop', now: T0 + minute * MIN });
 }
@@ -61,6 +62,55 @@ describe('what the page says about the board', () => {
     assert.equal(movesOf(at(9), at(10))[0].wall, true);
     assert.equal(movesOf(at(6), at(7))[0].up, true);
   });
+  it('has someone walk only when one agent brought something to another, and says who and why', () => {
+    const walk = (n) => movesOf(at(n - 1), at(n)).map((m) => m.walk).find(Boolean);
+    const [to, back, wall] = [walk(4), walk(5), walk(10)];
+    assert.deepEqual([to.kind, to.from.app, to.to.app], ['check', 'Claude', 'Grok']);
+    assert.deepEqual([back.kind, back.from.app, back.to.app], ['back', 'Grok', 'Claude']);
+    assert.match(back.why, /^Sent back: \S/);
+    assert.deepEqual([wall.kind, wall.from.app, wall.made.app], ['wall', 'Grok', 'Claude']);
+    for (const n of [2, 3, 6, 7, 8]) assert.equal(walk(n), undefined, 'a claim, a question or a finished task is carried to nobody yet');
+    assert.equal(movesOf(at(3), at(4), T0 + 60 * MIN)[0].walk, undefined, 'what happened while nobody looked is not played as if it were now');
+  });
+  it('leaves what came back with who built it, until someone takes it up', () => {
+    const stands = (n, now) => teamOf(at(n), { person: 'Sam', apps: [{ app: 'Claude', state: 'here' }], now }).find((one) => one.app === 'Claude');
+    const came = stands(5, T0 + 6 * MIN);
+    assert.deepEqual([came.cards.map((t) => t.id), came.mood, came.says], [['api/12-cart'], 'free', 'Free'], 'it has the card, and is free all the same');
+    assert.equal(stands(6, T0 + 7 * MIN).mood, 'fix');
+  });
+  it("keeps a teammate's agent for a minute after it handed its work over, so that it can be seen doing so", () => {
+    const lines = [[0, 'Ana/Claude', 'claim', 'web/menu', { title: 'Menu' }], [1, 'Ana/Claude', 'done', 'web/menu', { text: 'Done', ran: RUN }], [2, 'Sam/Codex', 'check', 'web/menu']];
+    const there = (now) => teamOf(tasksOf(boardOf(lines, now)), { person: 'Sam', now: T0 + now * MIN }).some((one) => one.person === 'Ana');
+    assert.equal(there(2.5), true);
+    assert.equal(there(4), false);
+  });
+  it('shows one character for each session on the board, and none for anything else', () => {
+    const claim = (n, who) => [n, who, 'claim', `web/${n}`, { title: `Task ${n}` }];
+    const crew = (now, ...list) => teamOf(tasksOf(boardOf(list, now)), { person: 'Sam', apps: [{ app: 'Codex', state: 'here' }], chats: { Codex: { main: 9, helpers: 4 } }, now: T0 + now * MIN }).find((one) => one.app === 'Codex');
+    const three = crew(5, claim(0, 'Sam/Codex#fast1'), claim(1, 'Sam/Codex#fast2'), claim(2, 'Sam/Codex#fast2'), claim(3, 'Sam/Codex#fast4'));
+    assert.deepEqual(three.sessions.map((one) => one.label).sort(), ['sam/codex#fast1', 'sam/codex#fast2', 'sam/codex#fast4'], 'two tasks of one session are one character, and chats add none');
+    assert.equal(three.says, '3 sessions building');
+    const quiet = crew(90, claim(0, 'Sam/Codex#fast1'));
+    assert.deepEqual(quiet.sessions, [], 'one that was not heard from is not drawn at work');
+  });
+  it('walks along the lines and through the gaps, and never over a box', () => {
+    const wall = { t: 600, x: 60 };
+    const boxes = [0, 1, 2, 3].map((n) => ({ l: n * 260, r: n * 260 + 242, t: 240, b: 560, x: n * 260 + 40 }));
+    const inside = ([x, y]) => boxes.some((b) => x > b.l + 5 && x < b.r - 5 && y > b.t && y < b.b);
+    const steps = (way) => way.slice(1).flatMap(([x2, y2], i) => { const [x1, y1] = way[i]; return Array.from({ length: 200 }, (_, n) => [x1 + (x2 - x1) * n / 199, y1 + (y2 - y1) * n / 199]); });
+    for (const a of boxes) {
+      for (const b of boxes) assert.ok(!steps(wayOf('check', a, b, { width: 1022 })).some(inside));
+      assert.ok(!steps(wayOf('wall', a, wall, { width: 1022 })).some(inside));
+      assert.ok(steps(wayOf('check', a, { ...a, t: 700 }, { thin: true })).every(([x]) => x === 10), 'on a phone they keep to the left');
+    }
+    assert.ok(wayOf('wall', boxes[3], wall, { width: 1022 }).every(([x]) => x < 1022));
+  });
+  it('walks what matters first when much happens at once, and leaves the rest calm', () => {
+    const moves = ['check', 'check', 'wall', 'back', null].map((kind, id) => ({ id, walk: kind && { kind } }));
+    assert.deepEqual(worth(moves, 3).map((m) => m.id), [3, 2, 0]);
+    assert.deepEqual(worth(moves, 0), []);
+    assert.deepEqual(worth(moves, -2), []);
+  });
   it('asks for a person only for what is written down, never for silence', () => {
     assert.deepEqual(needsOf(at(7), 'Sam', [], T0 + 8 * MIN).map((one) => one.kind), ['ask']);
     assert.deepEqual(needsOf(at(7), 'Sam', [], T0 + 8 * MIN, [{ name: 'cents', text: 'Prices are in cents' }]).map((one) => one.kind), ['ask', 'decide'], 'a decision waits for a yes');
@@ -72,7 +122,7 @@ describe('what the page says about the board', () => {
   });
   it('shows an agent that has nothing as free, and a question before everything else', () => {
     const team = teamOf(at(7), { person: 'Sam', apps: [{ app: 'Antigravity', state: 'here' }, { app: 'DeepSeek', state: 'needs-key' }], chats: { Claude: { main: 1, helpers: 3 } }, now: T0 + 8 * MIN });
-    assert.deepEqual(team.map((one) => [one.app, one.mood]), [['Codex', 'ask'], ['Claude', 'build'], ['Antigravity', 'free']]);
+    assert.deepEqual(team.map((one) => [one.app, one.mood]), [['Codex', 'ask'], ['Claude', 'fix'], ['Antigravity', 'free']]);
     assert.equal(team[1].helpers, 3);
     assert.deepEqual(placed(team).map((one) => one.app), ['Claude', 'Codex', 'Antigravity'], 'each keeps its place, whatever it does');
   });
@@ -127,7 +177,7 @@ describe('the page for one person', () => {
     const first = await call('/');
     assert.equal(first.status, 200);
     assert.match(first.headers['content-security-policy'], /script-src 'self'/);
-    for (const url of ['/home.css', '/home-browser.mjs', '/home-view.mjs', '/logos.mjs', '/simple', '/browser.mjs']) assert.equal((await call(url)).status, 200, url);
+    for (const url of ['/home.css', '/home-browser.mjs', '/home-view.mjs', '/home-minis.mjs', '/logos.mjs', '/simple', '/browser.mjs']) assert.equal((await call(url)).status, 200, url);
     for (const url of ['/usage.mjs', '/home.mjs', '/../package.json', '/board.mjs']) assert.notEqual((await call(url)).status, 200, url);
     assert.notEqual((await call('/', { method: 'POST' })).status, 200);
     assert.notEqual((await call('/home.json', { headers: { host: 'evil.example' } })).status, 200, 'another name for this computer gets nothing');
@@ -156,8 +206,7 @@ describe('the page for one person', () => {
     assert.equal(asked.filter((one) => one === 'left claude').length, 1);
   });
   it('never builds markup from words', () => {
-    const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+    for (const file of ['home-browser.mjs', 'home-minis.mjs']) assert.doesNotMatch(readFileSync(new URL(`../tool/${file}`, import.meta.url), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
   });
   it('hides nothing at the end of a long list', () => {
     const source = readFileSync(new URL('../tool/home-browser.mjs', import.meta.url), 'utf8');

@@ -20,7 +20,7 @@
   Free and open source. No server, no account, no packages. Only git and Node 22.
 </p>
 
-![A short film of the page: tasks go from who builds them to who checks them, one is sent back, and what holds lands on the wall](docs/img/live.gif)
+![A short film of the page, a little sped up: each agent is a small character that carries its task to who checks it. One is sent back, and what holds is laid on the wall](docs/img/live.gif)
 
 You run Claude in one window and Codex in another. Both start on the same thing. One says "done, all tests pass", and it isn't true. Two others change the same lines, and you find out at the pull request.
 
@@ -98,7 +98,7 @@ Rather do it by hand, or keep the board on this computer only? `init` writes the
 node .agent-board/board.mjs page
 ```
 
-That's the page in the film above, here with a made-up shop. What needs you is on top. Under it is each agent with its task. A card moves only when something really happened: from the one who builds to the one who checks, back when it doesn't hold, and onto the wall when it does. The other pages sort your GitHub issues by what's ready to start, and count what your agents used.
+That's the page in the film above, here with a made-up shop. What needs you is on top. Under it is each agent with its task. When something really happened, the agent's own little character carries the task: from the one who builds to the one who checks, back when it doesn't hold, and to the wall when it does. One that's free has a nap. The other pages sort your GitHub issues by what's ready to start, and count what your agents used.
 
 It runs on your computer, and nobody can open it from elsewhere. Your team has a page too: the `agent-board` branch on GitHub.
 

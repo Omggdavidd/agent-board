@@ -1,7 +1,13 @@
 // What the browser runs for the page. Everything on the board and from GitHub was written by someone else, so it only
 // ever becomes text here: no markup is built from it.
-import { CREWS, countOf, crewFor, headline, isToday, movesOf, needsOf, limitsNow, placed, roomSays, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
+import { CREWS, CROWD, countOf, crewFor, headline, isBack, isToday, movesOf, needsOf, limitsNow, placed, roomSays, runWith, same, sortWaiting, tasksOf, teamOf, wallOf } from './home-view.mjs';
 import { LOGOS } from './logos.mjs';
+
+// A page that was started before an update doesn't know this file, and would say that it's reading the board forever.
+const { color, mini, stage } = await import('./home-minis.mjs').catch((error) => {
+  document.querySelector('#main p').textContent = 'The agent board was updated while this page was open. Stop it in your terminal with Ctrl-C, and start it again: node .agent-board/board.mjs page';
+  throw error;
+});
 
 const $ = (selector, from = document) => from.querySelector(selector);
 const NS = 'http://www.w3.org/2000/svg';
@@ -31,25 +37,6 @@ const logo = (app, size = 22) => {
   const [box, ...paths] = Object.hasOwn(LOGOS, app) ? LOGOS[app] : [];
   return box ? svg('svg', { viewBox: box, width: size, height: size, fill: 'currentColor', 'aria-hidden': 'true' }, paths.map(([d, light, dark]) => svg('path', { d, fill: dark ?? light }))) : el('span.letter', { 'aria-hidden': 'true' }, app[0]);
 };
-// Each agent is a small character made from its own mark. 16 by 10: # body, o eye, w light, a and b legs that take turns.
-const SPRITES = {
-  Claude: ['..############..', '..############..', '..##o######o##..', '..##o######o##..', '################', '################', '..############..', '..############..', '...a.b....a.b...', '...a.b....a.b...'],
-  Codex: ['...##########...', '..############..', '..#oooooooooo#..', '###owoooooooo###', '###oowooooooo###', '..#owoowwwooo#..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
-  Grok: ['.............ww.', '....#######ww...', '...#######ww##..', '..###o##oww###..', '..###o##o#####..', '..####ww######..', '...#ww#######...', '..ww.######.....', 'ww..a.b..a.b....', '....a.b..a.b....'],
-  Antigravity: ['......####......', '.....######.....', '....########....', '....#o####o#....', '...##o####o##...', '...##########...', '..#####..#####..', '..####....####..', '.###........###.', '.##..........##.'],
-  Copilot: ['...##########...', '..############..', '.##wwww##wwww##.', '.##woow##woow##.', '.##wwww##wwww##.', '..############..', '..##oooooooo##..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
-  other: ['.......ww.......', '.......##.......', '...##########...', '..############..', '..##oo####oo##..', '..##oo####oo##..', '..############..', '...##########...', '....a.b..a.b....', '....a.b..a.b....'],
-};
-const COLORS = { Claude: 'var(--claude)', Codex: 'var(--codex)', Grok: 'var(--grok)', Antigravity: 'var(--anti)', Copilot: '#8fc7a8', DeepSeek: '#7f9cf5' };
-const color = (app) => (Object.hasOwn(COLORS, app ?? '') ? COLORS[app] : '#b5aea4');
-const cells = (rows, want) => rows.map((row, y) => [...row].map((c, x) => (c === want ? `M${x} ${y}h1v1h-1z` : '')).join('')).join('');
-/** mood: free, quiet, build, check or ask. What it says is always in words beside it too. */
-const mini = (app, mood = 'free', size = 40) => {
-  if (mood === 'quiet') mood = 'free'; // it sits still either way: the words say which
-  const rows = SPRITES[Object.hasOwn(SPRITES, app ?? '') ? app : 'other'];
-  return el(`span.mini.m-${mood}${app === 'Antigravity' ? '.is-Antigravity' : ''}`, { css: { '--s': `${size}px`, '--ac': color(app) }, 'aria-hidden': 'true' },
-    svg('svg', { viewBox: '0 0 16 10.4', 'shape-rendering': 'crispEdges' }, svg('path', { d: cells(rows, '#'), fill: 'currentColor' }), svg('path', { d: cells(rows, 'w'), fill: '#f5f2ec' }), svg('path.la', { d: cells(rows, 'a'), fill: 'currentColor' }), svg('path.lb', { d: cells(rows, 'b'), fill: 'currentColor' }), svg('path.eye', { d: cells(rows, 'o'), fill: '#151412' })), el('i'));
-};
 
 // --- Words ---
 
@@ -72,6 +59,7 @@ const store = { get: (key) => { try { return localStorage.getItem(key); } catch 
 const S = { page: 'today', data: null, hub: null, tasks: [], team: [], needs: [], need: 0, view: store.get('view') === 'steps' ? 'steps' : 'tree', group: 'ready', picked: new Set(), how: 'usd', pay: store.get('pay') ?? '', more: false, crew: null };
 const ready = () => S.hub?.issues?.groups?.ready ?? [];
 const nextUp = () => S.tasks.filter((t) => t.is === 'next' && !t.waits);
+const upNext = () => { const here = new Set(shownTeam().flatMap((one) => one.back)); return nextUp().filter((t) => !here.has(t)); };
 
 function know(data) {
   const before = S.tasks;
@@ -79,7 +67,7 @@ function know(data) {
   S.tasks = tasksOf(data);
   S.team = teamOf(S.tasks, { person: data.person, apps: Array.isArray(data.agents) ? data.agents : [], chats: data.chats ?? {}, now: data.now }).filter((one) => Array.isArray(data.agents) || one.mine || one.live); // until it's known which agents are here, nobody takes their places
   S.needs = needsOf(S.tasks, data.person, S.hub?.news?.waiting ?? [], data.now, data.decide);
-  return before.length ? movesOf(before, S.tasks) : [];
+  return before.length ? movesOf(before, S.tasks, data.now) : [];
 }
 
 // --- The frame ---
@@ -88,7 +76,7 @@ const tab = ([key, label]) => {
   const n = key === 'today' ? S.needs.length : key === 'work' ? ready().length : 0;
   return el('button.tab', { type: 'button', on: () => go(key), 'aria-current': S.page === key && 'page' }, icon(key), el('span', {}, label), n ? el(`span.n${key === 'today' ? '.hot' : ''}`, { 'aria-label': key === 'today' ? `${n} need you` : `${n} ready` }, n) : el('span'));
 };
-const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key) }, mini(one.app, one.mood, 24), el('span', {}, el('b', {}, one.app ?? one.person), el(`span${one.mood === 'ask' ? '.ask' : ''}`, {}, one.mine ? one.says : `${one.person}: ${one.says}`)));
+const mate = (one) => el('button.mate', { type: 'button', on: () => zoom(one.key) }, mini(one.app, one.mood, 24, one.key), el('span', {}, el('b', {}, one.app ?? one.person), el(`span${one.mood === 'ask' ? '.ask' : ''}`, {}, one.mine ? one.says : `${one.person}: ${one.says}`)));
 const redraw = (at, key, parts) => { if (at.dataset.key === key) return; const had = [...at.querySelectorAll('button')].indexOf(document.activeElement); at.dataset.key = key; at.replaceChildren(...parts); if (had >= 0) at.querySelectorAll('button')[had]?.focus(); };
 function frame() {
   const key = JSON.stringify([S.page, S.needs.length, ready().length, S.data.repo, S.team.map((one) => [one.key, one.mood, one.says])]);
@@ -100,7 +88,9 @@ const topbar = () => el('div.topbar', {}, el('div.project', {}, S.data.repo), el
 function go(page) { location.hash = page; }
 function draw({ top = false } = {}) {
   frame();
+  const walking = $('.walks');
   $('#main').replaceChildren(topbar(), ...[VIEWS[S.page]()].flat(Infinity).filter(Boolean));
+  if (walking?.childElementCount && $('.walks')) $('.walks').replaceWith(walking); // whoever is on the way goes on
   if (S.page === 'today' && $('.tree')) { fill(); requestAnimationFrame(wires); }
   if (top) scrollTo(0, 0);
 }
@@ -135,11 +125,12 @@ const startTask = (t, app) => hand(`Give ${t.n ?? t.id} to ${app ?? 'an agent'}`
 // --- Today ---
 
 const TRACK = [['build', 'Build'], ['check', 'Check'], ['done', 'Wall']];
-const stage = { build: 0, fix: 0, ask: 0, wait: 1, check: 1, done: 2 };
+const stepOf = { build: 0, fix: 0, ask: 0, wait: 1, check: 1, done: 2 };
 function card(t) {
-  const at = stage[t.is];
-  const said = { build: t.says ? short(t.says, 90) : 'Started', fix: 'Fixing what came back', check: t.by ? `${whoIs(t.by)} built it` : '', wait: 'Finished. Waits for a check.', ask: 'Waits for your answer', done: `${whoIs(t.by)} built it${t.all.check ? `, ${whoIs(t.checker)} checked it` : ''}`, next: t.waits ? `Comes after ${t.waits.slice(0, 2).join(', ')}` : '' }[t.is];
-  return [el('span.jt', {}, el('b.num', {}, t.n ?? short(t.id.split('/').at(-1), 14)), t.is === 'next' ? null : el('span.track', { 'aria-hidden': 'true' }, TRACK.map(([, word], i) => el(`i${i === at ? '.now' : i < at ? '.was' : ''}`, {}, word))), S.view === 'steps' && t.who ? el('span.mk', {}, mini(t.who.app, t.is === 'ask' ? 'ask' : t.is === 'check' ? 'check' : t.is === 'build' || t.is === 'fix' ? 'build' : 'free', 24)) : null), el('span.nm', {}, short(t.title)), t.is === 'next' && !t.waits ? null : el(`span.st.${t.is}`, {}, el('span.step', {}, t.quiet ? `No word for ${long(t.quiet)}` : said), t.is === 'fix' ? el('small', {}, short(t.says, 90)) : null)];
+  const back = isBack(t, S.data.now);
+  const at = back ? 0 : stepOf[t.is];
+  const said = { build: t.says ? short(t.says, 90) : 'Started', fix: 'Fixing what came back', check: t.by ? `${whoIs(t.by)} built it` : '', wait: 'Finished. Waits for a check.', ask: 'Waits for your answer', done: `${whoIs(t.by)} built it${t.all.check ? `, ${whoIs(t.checker)} checked it` : ''}`, next: t.waits ? `Comes after ${t.waits.slice(0, 2).join(', ')}` : back ? 'Came back. Nobody fixes it yet.' : '' }[t.is];
+  return [el('span.jt', {}, el('b.num', {}, t.n ?? short(t.id.split('/').at(-1), 14)), t.is === 'next' && !back ? null : el('span.track', { 'aria-hidden': 'true' }, TRACK.map(([, word], i) => el(`i${i === at ? '.now' : i < at ? '.was' : ''}`, {}, word))), S.view === 'steps' && t.who ? el('span.mk', {}, mini(t.who.app, t.quiet ? 'quiet' : ['ask', 'check', 'build', 'fix'].includes(t.is) ? t.is : 'still', 24, t.id)) : null), el('span.nm', {}, short(t.title)), t.is === 'next' && !t.waits && !back ? null : el(`span.st.${t.is}${back ? '.fix' : ''}`, {}, el('span.step', {}, t.quiet ? `No word for ${long(t.quiet)}` : said), t.is === 'fix' || back ? el('small', {}, short(back ? t.all.sentBack.why : t.says, 90)) : null)];
 }
 const jobs = new Map();
 const words = { next: 'ready', build: 'being built', fix: 'being fixed', check: 'being checked', wait: 'waits for a check', ask: 'waits for your answer', done: 'done' };
@@ -147,11 +138,11 @@ function job(t) {
   let one = jobs.get(t.id);
   if (!one) { one = el('button', { type: 'button', on: () => proof(t.id) }); jobs.set(t.id, one); }
   const set = S.view === 'tree' && t.is === 'done';
-  const key = JSON.stringify([set, S.view, t.is, t.says, t.title, t.by, t.checker, t.quiet && Math.round(t.quiet / 600_000)]);
+  const key = JSON.stringify([set, S.view, t.is, t.says, t.title, t.by, t.checker, t.quiet && Math.round(t.quiet / 600_000), isBack(t, S.data.now)]);
   if (one.dataset.key !== key) { one.dataset.key = key; one.replaceChildren(...(set ? [el('i', { css: { '--c': color(t.by?.app) } }), t.n ?? short(t.id.split('/').at(-1), 16), t.all.check ? el('i', { css: { '--c': color(t.checker?.app) } }) : null].filter(Boolean) : card(t).filter(Boolean))); }
-  one.className = `job ${t.is}${set ? ' set' : ''}${t.quiet ? ' quiet' : ''}`;
+  one.className = `job ${isBack(t, S.data.now) ? 'back' : t.is}${set ? ' set' : ''}${t.quiet ? ' quiet' : ''}`;
   one.style.setProperty('--ac', color(t.who?.app));
-  one.setAttribute('aria-label', `${t.n ?? ''} ${t.title}: ${words[t.is]}${t.who ? `, ${whoIs(t.who)}` : ''}`);
+  one.setAttribute('aria-label', `${t.n ?? ''} ${t.title}: ${isBack(t, S.data.now) ? 'came back, and nobody fixes it yet' : words[t.is]}${t.who ? `, ${whoIs(t.who)}` : ''}`);
   return one;
 }
 const MOST = 3;
@@ -162,7 +153,7 @@ function fill() {
   const used = new Set();
   const place = (at, list) => { if (!at) return; const nodes = list.map((t) => { used.add(t.id); return job(t); }); const now = [...at.children]; if (nodes.length !== now.length || nodes.some((one, i) => one !== now[i])) at.replaceChildren(...nodes); };
   if (S.view === 'tree') {
-    const offers = [...nextUp().map((t) => ({ n: t.n ?? t.id, title: t.title, go: (app) => startTask(t, app) })), ...ready().filter((one) => !S.tasks.some((t) => t.n === String(one.number))).map((one) => ({ n: one.number, title: one.title, go: () => startIssues([one.number]) }))];
+    const offers = [...upNext().map((t) => ({ n: t.n ?? t.id, title: t.title, go: (app) => startTask(t, app) })), ...ready().filter((one) => !S.tasks.some((t) => t.n === String(one.number))).map((one) => ({ n: one.number, title: one.title, go: () => startIssues([one.number]) }))];
     for (const one of shownTeam()) {
       const branch = $(`[data-agent="${CSS.escape(one.key)}"]`);
       if (!branch) continue;
@@ -174,8 +165,23 @@ function fill() {
       const more = $('.more', branch);
       if (more.textContent !== pile) { more.textContent = pile; more.hidden = !pile; }
       const box = $('.agentc', branch);
-      const key = `${one.mood}${one.says}${one.helpers}${one.chats}`;
-      if (box.dataset.key !== key) { box.dataset.key = key; box.className = `agentc ${one.mood === 'quiet' ? 'free' : one.mood}`; $('.face', box).replaceChildren(mini(one.app, one.mood, 46)); $('.say', box).textContent = one.says; $('.hs', box).replaceChildren(...(one.helpers ? [...Array.from({ length: Math.min(one.helpers, 6) }, () => mini(one.app, 'build', 20)), el('small', {}, count(one.helpers, 'helper'))] : [])); }
+      const [first, ...rest] = one.sessions;
+      const crowd = one.sessions.length >= CROWD;
+      const gone = minis.of(one.key);
+      const [away] = gone;
+      const says = gone.length > 1 ? `${gone.length} are on their way` : away ? carries(away) : one.says;
+      const key = JSON.stringify([one.mood, one.says, one.helpers, one.sessions]);
+      if (box.dataset.key !== key) {
+        box.dataset.key = key;
+        box.className = `agentc ${one.mood}`;
+        $('.face', box).replaceChildren(mini(one.app, one.mood, 46, first?.label ?? one.key));
+        $('.times', box).textContent = crowd ? ` x${one.sessions.length}` : '';
+        $('.hs', box).replaceChildren(...(rest.length && !crowd ? rest.map((each) => el('span', { data: { mini: each.label } }, mini(one.app, each.mood, 26, each.label))) : one.helpers && !rest.length ? [...Array.from({ length: Math.min(one.helpers, 6) }, (_, n) => mini(one.app, 'chat', 20, n)), el('small', {}, `${count(one.helpers, 'helper')}, last 3 min`)] : []));
+      }
+      if ($('.say', box).textContent !== says) $('.say', box).textContent = says;
+      // Whoever walks isn't in its place. Where many share one place, the others are still there.
+      $('.face', box).classList.toggle('out', !!away && !crowd && (!first || first.label === away.from.label));
+      for (const each of box.querySelectorAll('[data-mini]')) each.classList.toggle('out', !!minis.out(each.dataset.mini));
       const slot = $('.slot', branch);
       const offer = one.mine && one.mood === 'free' && offers.shift();
       slot.hidden = !offer;
@@ -187,7 +193,7 @@ function fill() {
     if ($('.wallc h2').textContent !== title) $('.wallc h2').textContent = title;
     $('.wallc .none').hidden = done.length > 0;
     place($('[data-wall]'), fresh.length ? fresh.slice(-40) : done.slice(-12));
-    place($('[data-next]'), nextUp().slice(0, MOST));
+    place($('[data-next]'), upNext().slice(0, MOST));
   } else for (const [lane] of LANES) {
     const list = S.tasks.filter((t) => laneOf[t.is] === lane).sort((a, b) => b.at - a.at);
     place($(`[data-lane="${lane}"]`), list.slice(0, 8));
@@ -198,10 +204,11 @@ function fill() {
   you();
   const mine = S.team.filter((one) => one.mine);
   const { busy, free } = countOf(mine);
-  const said = S.data.problem ?? (busy && mine.length === 1 ? `${mine[0].app} is working. You don't have to watch.` : busy ? `${busy} of your ${count(mine.length, 'agent')} ${busy === 1 ? 'is' : 'are'} working. You don't have to watch.` : free ? `${count(free, 'agent is', 'agents are')} free. Give one something to do.` : mine.length ? 'Your agents went quiet. Nobody has written on the board for a while.' : 'No agent is on the board yet.');
+  const said = S.data.problem ?? (busy && mine.length === 1 ? `${mine[0].app ?? mine[0].person} is working. You don't have to watch.` : busy ? `${busy} of your ${count(mine.length, 'agent')} ${busy === 1 ? 'is' : 'are'} working. You don't have to watch.` : free ? `${count(free, 'agent is', 'agents are')} free. Give one something to do.` : mine.length ? 'Your agents went quiet. Nobody has written on the board for a while.' : 'No agent is on the board yet.');
   if ($('[data-working]').textContent !== said) $('[data-working]').textContent = said; // a screen reader reads it again each time it's set
 }
 const shownTeam = () => placed(S.team);
+const carries = (walk) => { const n = S.tasks.find((one) => one.id === walk.id)?.n ?? 'it'; return walk.kind === 'wall' ? `Puts ${n} on the wall` : `Takes ${n} ${walk.kind === 'back' ? 'back' : 'over'}`; };
 function you() {
   const at = $('#you');
   if (!at) return;
@@ -233,16 +240,16 @@ const waiting = () => { const sorted = sortWaiting(S.hub?.news?.waiting, S.data.
 function today() {
   const pick = (view, label) => el('button', { type: 'button', data: { view }, 'aria-pressed': String(S.view === view), on: () => look(view) }, label);
   const tree = S.view === 'tree';
-  const branch = (one) => el('div.branch', { data: { agent: one.key } }, el('button.agentc.free', { type: 'button', on: () => zoom(one.key) }, el('span.face'), el('b', {}, one.app ?? one.person, one.mine ? '' : el('small', {}, ` ${one.person}`)), el('span.say'), el('span.hs')), el('div.under', {}, el('div.stack2', { data: { under: '' } }), el('button.slot', { type: 'button', hidden: true }), el('button.more', { type: 'button', hidden: true, on: () => look('steps') })));
+  const branch = (one) => el('div.branch', { data: { agent: one.key } }, el('button.agentc.free', { type: 'button', on: () => zoom(one.key) }, el('span.face'), el('b', {}, one.app ?? one.person, el('span.times'), one.mine ? '' : el('small', {}, ` ${one.person}`)), el('span.say'), el('span.hs')), el('div.under', {}, el('div.stack2', { data: { under: '' } }), el('button.slot', { type: 'button', hidden: true }), el('button.more', { type: 'button', hidden: true, on: () => look('steps') })));
   const hidden = S.team.length - shownTeam().length;
   return [el('div.bar2', {}, el('p', { 'data-working': '', role: 'status' }), el('div.seg', { role: 'group', 'aria-label': 'How to show it' }, pick('tree', 'By agent'), pick('steps', 'By step'))),
-    el('div.tree', {}, tree ? [svg('svg.wires', { 'aria-hidden': 'true' }), el('div.dots', { 'aria-hidden': 'true' })] : null,
+    el('div.tree', {}, tree ? [svg('svg.wires', { 'aria-hidden': 'true' }), el('div.dots', { 'aria-hidden': 'true' }), el('div.walks', { 'aria-hidden': 'true' })] : null,
       el('section.head', { hidden: !tree }, numbers(), el('div', { id: 'you' }), el('div.upnext', {}, el('header', {}, el('h2', {}, 'Up next'), el('button.link', { type: 'button', on: () => go('work') }, ready().length ? `${ready().length} ready on GitHub` : 'All work')), el('div', { 'data-next': '' }), nextUp().length ? null : el('p.mute', {}, 'Nothing is waiting on the board.'))),
       tree ? [el('div.branches', { css: { '--n': Math.max(1, shownTeam().length) } }, shownTeam().map(branch)), hidden > 0 ? el('button.link.rest', { type: 'button', on: () => go('agents') }, `${count(hidden, 'more agent')}${S.team.slice(4).some((one) => one.tasks.length) ? '' : ', free'}`) : null, el('section.wallc', {}, el('header', {}, el('h2', {}, "Today's wall"), el('span.mute', {}, 'Left dot built it, right dot checked it.')), el('div', { 'data-wall': '' }), el('p.mute.none', { hidden: true }, 'Nothing here yet. A task lands on the wall once another agent has checked it.'))]
         : el('div.lanes', {}, LANES.map(([key, label]) => el(`section.lane${key === 'ask' ? '.hot' : ''}`, {}, el('header', {}, label, el('span', { data: { n: key } })), el('div', { data: { lane: key } }), el('span.more', { data: { more: key } }))))),
     S.hub?.news?.problem && !S.hub.news.waiting?.length && !S.hub.news.happened?.length ? el('p.mute', {}, S.hub.news.problem) : el('div.cols', {}, waiting(), el('aside', {}, news()))];
 }
-function look(view) { if (view === S.view) return; glide(() => { S.view = view; store.set('view', view); draw(); }); $(`[data-view="${view}"]`)?.focus(); }
+function look(view) { if (view === S.view) return; minis.stop(); glide(() => { S.view = view; store.set('view', view); draw(); }); $(`[data-view="${view}"]`)?.focus(); }
 
 // --- What moves. Nothing does unless it happened on the board. ---
 
@@ -269,6 +276,7 @@ function wires() {
   at.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
   const key = JSON.stringify(lines);
   if (at.dataset.key !== key) { at.dataset.key = key; at.replaceChildren(...lines.filter(([, d]) => d).map(([name, d]) => svg('path', { d, data: { w: name } }))); }
+  minis.moved();
 }
 function dot(name, { back = false, hue } = {}) {
   const box = $('.dots');
@@ -281,6 +289,17 @@ function dot(name, { back = false, hue } = {}) {
   wire?.classList.add('lit');
   setTimeout(() => wire?.classList.remove('lit'), 1_000);
 }
+/** What the characters need to know to walk: where everything is on the page right now. */
+const placeIn = (one) => { const all = $('.tree').getBoundingClientRect(); const r = one.getBoundingClientRect(); return { l: r.left - all.left, r: r.right - all.left, t: r.top - all.top, x: r.left - all.left + r.width / 2 }; };
+const branchOf = (key) => $(`[data-agent="${CSS.escape(key ?? '')}"]`);
+const miniOf = (key, label) => { const at = branchOf(key); return at && ($(`[data-mini="${CSS.escape(label ?? '')}"] .mini`, at) ?? $('.face .mini', at)); };
+const minis = stage({
+  calm: () => calm.matches, thin: () => innerWidth <= 760, width: () => $('.tree').getBoundingClientRect().width, layer: () => $('.walks'), known: (key) => S.view === 'tree' && !!branchOf(key),
+  mini: miniOf, job: (id) => jobs.get(id),
+  box: (key, label) => { const at = branchOf(key); return at && { ...placeIn($('.agentc', at)), x: placeIn(miniOf(key, label)).x }; },
+  wall: (id) => { const brick = jobs.get(id); const at = $('.wallc'); return brick?.isConnected && at && { t: placeIn(at).t, x: placeIn(brick).x }; },
+}, () => { if (S.page === 'today' && $('.tree')) fill(); });
+calm.addEventListener('change', () => { if (calm.matches) minis.stop(); });
 /** Changes the page, and lets what moved glide from where it was. */
 function glide(change) {
   const was = new Map([...jobs].filter(([, one]) => one.isConnected).map(([id, one]) => [id, one.getBoundingClientRect()]));
@@ -288,17 +307,18 @@ function glide(change) {
   if (calm.matches || document.hidden) return;
   for (const [id, one] of jobs) {
     const a = was.get(id);
-    if (!a || !one.isConnected) continue;
+    if (!a || !one.isConnected || minis.carried(id)) continue;
     const b = one.getBoundingClientRect();
     const [x, y] = [a.left - b.left, a.top - b.top];
     if (Math.abs(x) + Math.abs(y) < 2) continue;
     const far = Math.hypot(x, y) > 120;
-    one.style.zIndex = far ? 6 : 1;
+    one.style.zIndex = 6; // over whoever walks by, so that its words stay readable
     one.animate([{ transform: `translate(${x}px,${y}px)` }, ...(far ? [{ transform: `translate(${x / 2}px,${y / 2 - 16}px) rotate(${x > 0 ? -2.5 : 2.5}deg)`, offset: .5 }] : []), { transform: 'none' }], { duration: far ? 760 : 320, easing: far ? 'cubic-bezier(.6,0,.2,1)' : 'cubic-bezier(.23,1,.32,1)' }).finished.then(() => { one.style.zIndex = ''; }, () => {});
   }
 }
 function show(moves) {
   if (S.page !== 'today') return;
+  minis.start();
   for (const move of moves.slice(0, 6)) {
     if (move.wall) dot(`${move.who} wall`, { hue: 'var(--ok)' });
     else if (move.back) dot(move.who, { hue: 'var(--back)' });
@@ -313,7 +333,7 @@ function zoom(key) {
   const one = S.team.find((a) => a.key === key);
   if (!one) return;
   const about = (Array.isArray(S.data.agents) ? S.data.agents : []).find((a) => a.app === one.app);
-  dialog(el('div.hd', {}, mini(one.app, one.mood, 72), el('div', {}, el('h2', {}, one.app ?? one.person), el('p.mute', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`))),
+  dialog(el('div.hd', {}, mini(one.app, one.mood, 72, one.key), el('div', {}, el('h2', {}, one.app ?? one.person), el('p.mute', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`))),
     one.chats || one.helpers ? el('p.gap', {}, `${[one.chats && count(one.chats, 'chat'), one.helpers && count(one.helpers, 'helper')].filter(Boolean).join(' and ')} at work in this project right now.`) : null,
     one.tasks.length ? el('ul.facts', {}, one.tasks.slice(0, 8).map((t) => el('li', {}, el('button.link', { type: 'button', on: () => proof(t.id) }, `${t.n ?? ''} ${short(t.title, 70)}`), el('b', {}, t.quiet ? `quiet ${long(t.quiet)}` : words[t.is])))) : null, one.tasks.length > 8 ? el('p.mute', {}, `And ${one.tasks.length - 8} more, on the board's simple page.`) : null,
     about?.best ? el('p.gap', {}, el('b', {}, 'Best at '), el('span.mute', {}, about.best)) : null, about?.watch ? el('p.gap', {}, el('b', {}, 'Watch for '), el('span.mute', {}, about.watch)) : null);
@@ -328,12 +348,12 @@ function proof(id) {
   const step = (who, mood, head, kind, text, runs) => el('li', {}, mini(who?.app, mood, 26), el('div', {}, el(`b${kind}`, {}, head), text ? el('p', {}, text) : null, ran(runs)));
   dialog(el('h2', {}, `${t.n ? `${t.n}. ` : ''}${t.title}`), el('p.mute', {}, t.id), el('ol.proof', {},
     t.is === 'ask' ? step(t.who, 'ask', `${whoIs(t.who)} asks`, '', t.says) : null,
-    ['build', 'fix'].includes(t.is) ? step(t.who, 'build', `${whoIs(t.who)} ${t.is === 'fix' ? 'is fixing it' : 'is building it'}${t.quiet ? `, but no word for ${long(t.quiet)}` : ''}`, '', t.is === 'build' ? t.says : '') : null,
-    earlier.map((one) => step(one.who, 'free', `${whoIs(one.who)} ${one.did === 'finished' ? 'built it' : 'sent it back'}`, one.did === 'finished' ? '' : '.bad', one.text, one.ran)),
-    result ? step(result.who, 'free', `${whoIs(result.who)} ${earlier.length ? 'fixed it' : 'built it'}`, '', result.text || result.proof, result.ran) : null,
-    sentBack ? step(sentBack.who, 'free', `${whoIs(sentBack.who)} sent it back`, '.bad', sentBack.why, sentBack.ran) : null,
+    ['build', 'fix'].includes(t.is) ? step(t.who, t.quiet ? 'quiet' : t.is, `${whoIs(t.who)} ${t.is === 'fix' ? 'is fixing it' : 'is building it'}${t.quiet ? `, but no word for ${long(t.quiet)}` : ''}`, '', t.is === 'build' ? t.says : '') : null,
+    earlier.map((one) => step(one.who, 'still', `${whoIs(one.who)} ${one.did === 'finished' ? 'built it' : 'sent it back'}`, one.did === 'finished' ? '' : '.bad', one.text, one.ran)),
+    result ? step(result.who, 'still', `${whoIs(result.who)} ${earlier.length ? 'fixed it' : 'built it'}`, '', result.text || result.proof, result.ran) : null,
+    sentBack ? step(sentBack.who, 'still', `${whoIs(sentBack.who)} sent it back`, '.bad', sentBack.why, sentBack.ran) : null,
     t.is === 'check' ? step(t.checker, 'check', `${whoIs(t.checker)} is checking it`, '') : null,
-    check ? step(check.who, 'free', `${whoIs(check.who)} checked it`, '.good', check.checked, check.ran) : null), t.all.tries && t.is === 'done' && !earlier.length ? el('p.mute', {}, t.all.tries === 1 ? 'It took a second try.' : `It took ${t.all.tries + 1} tries.`) : null, t.is === 'next' && !t.waits ? el('button.btn.main', { type: 'button', on: () => startTask(t) }, 'Give it to an agent') : null);
+    check ? step(check.who, 'still', `${whoIs(check.who)} checked it`, '.good', check.checked, check.ran) : null), t.all.tries && t.is === 'done' && !earlier.length ? el('p.mute', {}, t.all.tries === 1 ? 'It took a second try.' : `It took ${t.all.tries + 1} tries.`) : null, t.is === 'next' && !t.waits ? el('button.btn.main', { type: 'button', on: () => startTask(t) }, 'Give it to an agent') : null);
 }
 
 // --- Work ---
@@ -366,7 +386,7 @@ function agents() {
   const about = (app) => list?.find((one) => one.app === app);
   const more = (list ?? []).filter((one) => one.state !== 'here');
   const record = (app) => S.data.apps?.find?.((one) => same(one.app, app));
-  const row = (one) => { const a = one.mine ? about(one.app) : null; const r = one.mine ? record(one.app) : null; const unchecked = one.tasks.filter((t) => t.is === 'wait').length; return el('article.agent', {}, mini(one.app, one.mood, 42), el('div', {}, el('b.big', {}, one.app ?? one.person), el('p', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`), a?.version ? el('p.small', {}, `Version ${a.version}`) : null, one.helpers ? el('div.helpers', {}, Array.from({ length: Math.min(6, one.helpers) }, () => mini(one.app, 'build', 20)), count(one.helpers, 'helper')) : null), el('div', {}, a?.best ? el('p', {}, el('b', {}, 'Best at '), a.best) : one.mine ? el('p', {}, 'Not measured yet.') : el('p', {}, one.tasks[0] ? short(one.tasks[0].title, 80) : ''), a?.watch ? el('p', {}, el('b', {}, 'Watch for '), a.watch) : null), el('div', {}, r?.checked ? el('p', {}, el('b', {}, `${r.first} of ${r.checked}`), ' right first time in this project') : one.mine ? el('p', {}, 'No checked work in this project yet.') : null, unchecked ? el('p', {}, `${unchecked} finished, not checked yet`) : null)); };
+  const row = (one) => { const a = one.mine ? about(one.app) : null; const r = one.mine ? record(one.app) : null; const unchecked = one.tasks.filter((t) => t.is === 'wait').length; return el('article.agent', {}, mini(one.app, one.mood, 42, one.key), el('div', {}, el('b.big', {}, one.app ?? one.person), el('p', {}, one.mine ? one.says : `${one.person}'s. ${one.says}`), a?.version ? el('p.small', {}, `Version ${a.version}`) : null, one.helpers ? el('div.helpers', {}, Array.from({ length: Math.min(6, one.helpers) }, () => mini(one.app, 'build', 20)), count(one.helpers, 'helper')) : null), el('div', {}, a?.best ? el('p', {}, el('b', {}, 'Best at '), a.best) : one.mine ? el('p', {}, 'Not measured yet.') : el('p', {}, one.tasks[0] ? short(one.tasks[0].title, 80) : ''), a?.watch ? el('p', {}, el('b', {}, 'Watch for '), a.watch) : null), el('div', {}, r?.checked ? el('p', {}, el('b', {}, `${r.first} of ${r.checked}`), ' right first time in this project') : one.mine ? el('p', {}, 'No checked work in this project yet.') : null, unchecked ? el('p', {}, `${unchecked} finished, not checked yet`) : null)); };
   return [el('header', {}, el('h1', {}, headline(mine)), el('p.sub', {}, 'What each is good at comes from our own tests, in small numbers. Your own work here counts more, and shows on the right.')), el('div.agents', {}, mine.map(row)),
     others.length ? el('section.sec', {}, el('h2', {}, "Your teammates' agents"), el('div.agents', {}, others.map(row))) : null,
     more.length ? el('section.sec', {}, el('h2', {}, 'Connect another'), el('div', {}, more.map((one) => el('div.connect', {}, logo(one.app, 22), el('div', {}, el('b', {}, one.app), el('p.mute', {}, one.get)))))) : !list ? el('p.mute', {}, 'Looking for other agents on this computer…') : null];
@@ -475,9 +495,10 @@ function update(moves) {
   const team = shownTeam().map((one) => one.key).join();
   const shape = { today: `${S.view}${team}${S.data.stats?.usage?.at ? 1 : 0}${S.hub?.at ?? ''}${nextUp().length > 0}${ready().length}`, work: JSON.stringify([S.hub?.issues, S.tasks.filter((t) => t.is === 'next').map((t) => t.id)]), agents: JSON.stringify([S.data.agents, S.team.map((one) => [one.key, one.mood, one.says, one.helpers])]), wall: JSON.stringify(S.tasks.filter((t) => t.is === 'done').map((t) => t.id)), stats: S.data.stats?.usage ? JSON.stringify([{ ...S.data.stats.usage, at: 0 }, S.data.stats.pushes, S.hub?.news?.numbers]) : JSON.stringify(S.data.stats), start: String(ready().length) }[S.page];
   const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && document.activeElement.type !== 'checkbox';
+  const left = S.page === 'today' ? minis.take(moves) : moves;
   frame();
   if (`${S.page}${shape}` !== drawn && !typing) { const at = document.activeElement?.textContent; glide(() => draw()); drawn = `${S.page}${shape}`; if (at) [...$('#main').querySelectorAll('button')].find((one) => one.textContent === at)?.focus({ preventScroll: true }); } else if (S.page === 'today') { glide(fill); wires(); }
-  if (moves.length) requestAnimationFrame(() => show(moves));
+  if (moves.length) requestAnimationFrame(() => show(left));
 }
 async function turn() {
   if (!document.hidden) {
@@ -493,9 +514,9 @@ async function hub() {
   }
   setTimeout(hub, soon);
 }
-addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; if (S.data) { draw({ top: true }); } });
+addEventListener('hashchange', () => { const page = location.hash.slice(1); S.page = VIEWS[page] ? page : 'today'; drawn = ''; minis.stop(); if (S.data) { draw({ top: true }); } });
 addEventListener('resize', wires);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.data) ask('/home.json').then((data) => update(know(data)), () => {}); });
+document.addEventListener('visibilitychange', () => { document.body.classList.toggle('away', document.hidden); if (document.hidden) minis.stop(); if (!document.hidden && S.data) ask('/home.json').then((data) => update(know(data)), () => {}); });
 $('#box').addEventListener('click', (event) => { if (event.target === event.currentTarget) event.currentTarget.close(); });
 S.page = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
 try { know(await ask('/first.json')); update([]); } catch { $('#main').replaceChildren(el('p', { role: 'status' }, 'The board could not be read. Start the page again in your terminal.')); }
