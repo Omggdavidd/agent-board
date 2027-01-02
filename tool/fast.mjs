@@ -5,12 +5,13 @@
 // nothing goes into the pull request that another agent didn't confirm.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
 import { filesOf, flagsIn, told } from './flags.mjs';
 import { decided, start as begun } from './decisions.mjs';
+import { fenced } from './fence.mjs';
 import { BoardError } from './git.mjs';
 import { onMain } from './goals.mjs';
 import { place } from './github.mjs';
@@ -124,7 +125,7 @@ ${wrapped('task', task.words)}
 Write one new test file near the code it tests, in the way this repository writes and names tests, with ${task.mark} in its name. It has two parts, named "asked for" and "works today":
 1. asked for: every case the task names, and the one or two closest to it. They fail today and have to pass once it's done. Only test what the task really says, never a detail that whoever does it may choose freely, such as the exact words of an error.
 2. works today: what people ordinarily do with this same code, right beside it, that a careless change would break. Take the exact results from running today's code, not from what you would expect. Between 8 and 20 cases, short.
-Run it once. Part 1 has to fail and part 2 has to pass. Then stop. In your last message, give only the command that runs this one file, in backticks. When a test can't show this, as with words in a document, write none and say "no test".
+Run it once. Part 1 has to fail and part 2 has to pass. Then stop. In your last message, give only the command that runs this one file, in backticks. A program runs it again later, where it can use this folder and this computer but not the internet. When a test can't show this, as with words in a document, write none and say "no test".
 ${ALSO}`;
 const VERDICT = 'The last line of your answer is exactly "VERDICT: CONFIRM" or "VERDICT: REJECT".';
 const judgeIt = (task, diff, run) => `${task.answer ? `Whoever fixed it says about what you sent back: ${task.answer.slice(0, 1500)}\n\n` : ''}The work is here, and your folder is at it now, together with the work of others. These are its changes:
@@ -230,21 +231,41 @@ export function styled(title) {
 }
 /**
  * Runs a job while .git is a folder in this linked copy, as it is in a clone. There it's a file that says where the folder
- * is, and a project's own check of a commit may look inside .git, so it could never pass.
+ * is, and a project's own check of a commit may look inside .git, so it could never pass. `make` puts something else there
+ * than the real one: what an agent can change must not get to that. It also runs in a folder with another name then, so a
+ * program that was left behind has no way to this one once its name is back.
  */
-export async function asClone(dir, job) {
+export async function asClone(dir, job, make = null) {
   const at = path.join(dir, '.git');
   const text = readFileSync(at, 'utf8');
   const [, real] = /^gitdir: ([^\n]+)\n?$/.exec(text) ?? [];
-  if (!real) return job();
+  if (!real) throw new BoardError(`${at} isn't what git wrote there.`);
+  const other = make && `${dir}-${randomUUID().slice(0, 8)}`;
   rmSync(at);
   try {
-    symlinkSync(real, at, 'dir');
-    return await job();
+    if (!make) { symlinkSync(real, at, 'dir'); return await job(dir); }
+    make(at, real);
+    renameSync(dir, other);
+    return await job(other);
   } finally {
-    rmSync(at, { force: true });
-    writeFileSync(at, text);
+    if (other && existsSync(other)) renameSync(other, dir);
+    rmSync(at, { recursive: true, force: true });
+    writeFileSync(at, text, { flag: 'wx' });
   }
+}
+/** A new file from a checker's folder. An agent could make it a link to anything here, or a folder on its way: those stay out. */
+export function carry(from, to, file) {
+  const isReal = (dir, place) => realpathSync(path.join(dir, place)) === path.join(realpathSync(dir), place);
+  try {
+    if (!lstatSync(path.join(from, file)).isFile() || !isReal(from, path.dirname(file))) return false;
+    let there = path.dirname(file);
+    while (!existsSync(path.join(to, there))) there = path.dirname(there);
+    if (!isReal(to, there)) return false;
+    mkdirSync(path.join(to, path.dirname(file)), { recursive: true });
+    rmSync(path.join(to, file), { force: true });
+    copyFileSync(path.join(from, file), path.join(to, file));
+    return true;
+  } catch { return false; }
 }
 const fixes = (id) => /^issue\/(\d+)$/.exec(id)?.[1];
 
@@ -322,24 +343,34 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!(await agreed('\nStart them? [y/N] '))) return say('Nothing was started.');
   }
 
+  const mark = randomUUID();
+  const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
+  // A test that hangs in a checker's hands once held up everything for six minutes.
+  Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
   const lock = alone(log);
+  let fence;
+  try {
+    mkdirSync(folder, { recursive: true });
+    fence = fenced(log, folder, { env });
+  } catch (error) { lock.free(); throw error; }
+  if (fence.why) {
+    lock.free();
+    tidy(log, folder);
+    throw new Refused(`The fast crew runs tests that agents wrote, and only inside a fence that keeps them from your logins. Here none could be made: ${fence.why}. The crew without --fast needs none, as each agent runs its tests in its own app.`);
+  }
   const from = Date.now();
   const since = () => Date.now() - from;
   const tell = (line) => say(`${minutes(since()).padStart(9)}  ${line}`);
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logs = path.join(log.local, 'crew', `fast-${stamp}`);
   mkdirSync(logs, { recursive: true });
-  const mark = randomUUID();
-  const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
-  // A test that hangs in a checker's hands once held up everything for six minutes.
-  Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
   let stopping = null;
   const running = new Set();
   const end = (child, signal = 'SIGTERM') => { try { process.kill(-child.pid, signal); } catch { /* it's gone */ } };
   const noted = () => lock.running([...running].map((child) => child.pid).filter(Boolean));
   /** Starts a program in a group of its own, so all of it can be stopped: { code, text }. */
-  const run = (bin, args, { cwd = folder, more = {}, input = '', ms = 0, on, each } = {}) => new Promise((resolve) => {
-    const child = spawn(bin, args, { cwd, env: { ...env, ...more }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const run = (bin, args, { cwd = folder, more = {}, as = env, input = '', ms = 0, on, each } = {}) => new Promise((resolve) => {
+    const child = spawn(bin, args, { cwd, env: { ...as, ...more }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     running.add(child);
     noted();
     on?.(child);
@@ -358,8 +389,11 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const urls = (key) => log.git(['config', '--get-all', `remote.${log.remote}.${key}`], { allow: true }).out.split('\n').filter(Boolean);
   const nowhere = (kind, list) => list.map((url) => `'url./agents-do-not-push-here/.${kind}=${url.replaceAll("'", "'\\''")}'`);
   const noPush = { GIT_CONFIG_PARAMETERS: [env.GIT_CONFIG_PARAMETERS, ...nowhere('pushInsteadOf', urls('url')), ...nowhere('insteadOf', urls('pushurl').filter((url) => !urls('url').includes(url)))].filter(Boolean).join(' ') };
-  const shell = (command, cwd, ms = 15 * 60 * SECOND) => run('sh', ['-c', command], { cwd, more: { CI: '1' }, ms });
-  const git = (dir, ...args) => { const { ok, out, err } = log.git(['-C', dir, ...args], { allow: true, ms: 120_000 }); return { ok, out, err }; };
+  // Everything an agent wrote or changed runs inside the fence: see fence.mjs. Only this person's own code, as it was before anyone began, may run as it would for them.
+  const shell = (command, cwd, ms = 15 * 60 * SECOND, rules = {}) => { const one = fence.within(command, cwd, rules); return run(one.bin, one.args, { cwd, as: one.env, ms }).finally(one.over); };
+  const outside = (command, cwd, ms = 15 * 60 * SECOND) => run('sh', ['-c', command], { cwd, more: { CI: '1' }, ms });
+  // Git never looks into a repository inside that work: its settings could name a program to run.
+  const git = (dir, ...args) => { const { ok, out, err } = log.git(['-C', dir, '-c', 'diff.ignoreSubmodules=dirty', ...args], { allow: true, ms: 120_000 }); return { ok, out, err }; };
   const must = (dir, ...args) => { const { ok, out, err } = git(dir, ...args); if (!ok) throw new BoardError(`git ${args[0]}: ${sentence(err, 300)}`); return out.trim(); };
 
   // What goes on the board waits a moment and goes up together: each trip there takes a second or more.
@@ -423,24 +457,25 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   }
 
   // Folders. The packages a project installed are shared with each of them, or installed once and then shared.
-  mkdirSync(folder, { recursive: true });
   let adding = Promise.resolve();
   let installed = null;
-  async function room(name, at) {
+  /** `ours`: for what may run outside the fence. Its packages come from this person's copy or the internet, never from a folder agents worked in. */
+  async function room(name, at, { ours = false } = {}) {
     const dir = path.join(folder, name);
     if (existsSync(dir)) { must(dir, 'checkout', '-q', '-f', '--detach', at); return dir; }
     await (adding = adding.then(() => run('git', ['-C', log.root, 'worktree', 'add', '--detach', '-q', dir, at])));
     if (!existsSync(dir)) throw new BoardError(`git couldn't make ${dir}.`);
     if (await bring(log, log.root, dir) || !found.install) return dir;
-    if (installed && await installed && await bring(log, await installed, dir)) return dir;
-    const mine = shell(found.install, dir).then(({ code }) => (code === 0 ? dir : null));
+    if (!ours && installed && await installed && await bring(log, await installed, dir)) return dir;
+    const own = must(dir, 'rev-parse', 'HEAD') === base; // packages come from the internet, and a changed project may bring others
+    const mine = (own ? outside(found.install, dir) : shell(found.install, dir, undefined, { net: true })).then(({ code }) => (code === 0 ? dir : null));
     installed ??= mine;
     await mine;
     return dir;
   }
   const all = path.join(folder, 'all');
   const blob = (commit, file) => { const got = git(all, 'cat-file', 'blob', `${commit}:${file}`); return got.ok ? got.out : null; };
-  try { must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base); } catch (error) { lock.free(); throw error; }
+  try { must(log.root, 'worktree', 'add', '-q', '-b', branch, all, base); } catch (error) { fence.free(); lock.free(); throw error; }
   const head = () => must(all, 'rev-parse', 'HEAD');
 
   let left = tasks.length;
@@ -488,7 +523,13 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const lately = must(log.root, 'log', '-30', '--no-merges', '--format=%s', base).split('\n');
   let style = lately.length >= 5 && lately.filter((one) => STYLED.test(one)).length >= lately.length * 0.6;
   /** All an agent changed, but for the store that pnpm makes in the folder when it may write nowhere else. */
-  const stage = (dir) => { must(dir, 'add', '-A'); git(dir, 'reset', '-q', '--', ':(top,glob)**/.pnpm-store/**'); };
+  const stage = (dir) => {
+    // The same for one that is in the project already: `add` would look into it. Which commit it's at is enough.
+    const inner = git(dir, 'ls-files', '-s', '-z').out.split('\0').filter((row) => row.startsWith('160000 ')).map((row) => row.split('\t')[1]);
+    must(dir, 'add', '-A', '--', '.', ...inner.map((one) => `:(exclude,literal)${one}`));
+    for (const one of inner) if (existsSync(path.join(dir, one, '.git'))) git(dir, 'update-index', '--', one);
+    git(dir, 'reset', '-q', '--', ':(top,glob)**/.pnpm-store/**');
+  };
   const land = (dir, title) => inTurn(async () => {
     const at = must(dir, 'merge-base', 'HEAD', head());
     must(dir, 'reset', '-q', '--soft', at);
@@ -496,8 +537,16 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (git(dir, 'diff', '--cached', '--quiet').ok) return { nothing: true };
     // With the checks this project has for a commit, as anyone else's would be.
     const hooks = path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim()); // not through git() here, which turns them off
-    const checked = (name) => existsSync(path.join(hooks, name));
-    const commitAs = (message) => { const job = () => run('git', ['-C', dir, 'commit', '-q', '-m', message]); return checked('pre-commit') || checked('commit-msg') ? asClone(dir, job) : job(); };
+    const checked = (name) => !unhooked && existsSync(path.join(hooks, name));
+    const commitAs = async (message) => {
+      if (!checked('pre-commit') && !checked('commit-msg')) return commitHere(dir, message);
+      const tried = await commitInside(dir, message, hooks);
+      if (tried.code === 0 || stopping || !(await (needsMore ??= hooksNeedMore(hooks)))) return tried;
+      unhooked = true;
+      beyond.push('the checks this project runs on a commit');
+      tell("The checks this project runs on a commit need the internet or your own files, which work by agents doesn't get here. So they aren't run. They run when you or your pull request do.");
+      return commitHere(dir, message);
+    };
     let made = await commitAs(style ? styled(title) : clean(title, 200));
     if (made.code !== 0 && !stopping && !style && checked('commit-msg') && !STYLED.test(title)) { // it may be only the message, and no agent can change that
       stage(dir);
@@ -514,7 +563,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
         return joined(ours, old, theirs);
       }) : [null];
       if (texts.includes(null)) { git(all, 'cherry-pick', '--abort'); return { torn }; }
-      torn.forEach((file, n) => writeFileSync(path.join(all, file), texts[n]));
+      torn.forEach((file, n) => { rmSync(path.join(all, file), { force: true }); writeFileSync(path.join(all, file), texts[n]); });
       must(all, 'add', '-A');
       must(all, '-c', 'core.editor=true', 'cherry-pick', '--continue');
     }
@@ -522,6 +571,47 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (!tasks.some((task) => task.state === 'open') || landings % EVERY === 0) suiteSoon();
     return { commit: head() };
   });
+  /** The commit itself, without the project's checks: those ran before, inside the fence. */
+  const commitHere = (dir, message) => run('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'commit', '-q', '-F', '-'], { input: message });
+  /**
+   * A commit with the project's own checks. They are files that agents can change, so they get a repository of their own to
+   * commit to, where the real one can't be reached. What came out of that, files and message, then becomes the real commit.
+   */
+  async function commitInside(dir, message, hooks) {
+    const real = log.git(['rev-parse', '--path-format=absolute', '--git-common-dir']).out.trim();
+    const at = must(dir, 'rev-parse', 'HEAD');
+    const inside = (command, there) => shell(command, there, 10 * 60 * SECOND, { git: true, read: existsSync(hooks) ? [hooks] : [] });
+    const got = await asClone(dir, async (there) => {
+      const made = await inside('git commit -q -F .git/SAID', there);
+      if (made.code !== 0) return made;
+      const [files, said] = [await inside('git diff-tree -r --root --no-commit-id --name-only --no-renames -z HEAD', there), await inside('git show -s --format=%B HEAD', there)];
+      return { ...made, files: files.out, said: said.out.trim() };
+    }, (place, old) => {
+      must(log.root, 'init', '-q', '--template=', `--object-format=${must(log.root, 'rev-parse', '--show-object-format')}`, dir);
+      writeFileSync(path.join(place, 'objects/info/alternates'), `${path.join(real, 'objects')}\n`, { flag: 'w' });
+      writeFileSync(path.join(place, 'packed-refs'), git(log.root, 'for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads', 'refs/remotes', 'refs/tags').out.split('\n').filter((row) => !row.endsWith('/HEAD')).join('\n'));
+      writeFileSync(path.join(place, 'HEAD'), `${at}\n`);
+      copyFileSync(path.join(old, 'index'), path.join(place, 'index'));
+      const own = path.relative(dir, hooks); // from the folder itself when they're in it, as that has another name now
+      for (const [name, value] of [['core.hooksPath', own.startsWith('..') || path.isAbsolute(own) ? hooks : own], ['commit.gpgsign', 'false'], ['gc.auto', '0']]) must(log.root, 'config', '--file', path.join(place, 'config'), name, value);
+      writeFileSync(path.join(place, 'SAID'), message);
+    });
+    if (got.code !== 0) return got;
+    // A check may have put the files in order, and only what it handed in goes along.
+    must(dir, 'reset', '-q');
+    if (!log.git(['--literal-pathspecs', '-C', dir, 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { allow: true, input: got.files }).ok) stage(dir);
+    return commitHere(dir, got.said || message);
+  }
+  let unhooked = false;
+  let needsMore = null;
+  /** Whether the project's checks pass only outside the fence. This person's own last commit tells: it's made again, both ways. */
+  async function hooksNeedMore(hooks) {
+    if (!git(log.root, 'rev-parse', '-q', '--verify', `${base}^`).ok) return false;
+    const dir = await room('last-commit', base, { ours: true });
+    const message = git(log.root, 'show', '-s', '--format=%B', base).out.trim();
+    const again = async (make) => { must(dir, 'reset', '-q', '--hard', base); must(dir, 'reset', '-q', '--soft', `${base}^`); return (await make()).code === 0; };
+    return !(await again(() => commitInside(dir, message, hooks))) && !stopping && again(() => asClone(dir, () => run('git', ['-C', dir, 'commit', '-q', '-m', message])));
+  }
   const fresh = (dir) => { must(dir, 'reset', '-q', '--hard', head()); git(dir, 'clean', '-fdq'); };
   const agent = async (lane, prompt, task) => {
     const said = await turn(lane.seat, lane.dir, prompt, { session: lane.session, name: `build-${lane.name}`, task, effort: isHard(task) ? 'high' : 'medium', on: (child) => { lane.child = child; } });
@@ -552,6 +642,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   let testing = null;
   let asked = false;
   const failing = []; // on the main branch already
+  const beyond = []; // what passes there, but only outside the fence
   const quietly = (command) => `nice -n 12 sh -c '${command.replaceAll("'", "'\\''")}'`;
   const inHand = new Set(); // the repairs at work, each { files }
   const mends = [];
@@ -560,7 +651,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const withoutUs = (dir) => { try { const all = removal(dir); remove(dir, all); return all.length > 0; } catch { return false; } };
   const good = []; // the parts that pass there
   const quick = []; // and take no time, such as a linter. Each piece has to pass those before it goes along
-  const ready = suite ? room('tests', base).then(async (dir) => {
+  const ready = suite ? room('tests', base, { ours: true }).then(async (dir) => {
     // Each part by itself: one that fails before anyone changed anything says nothing about what is done here.
     let bare = false;
     const passes = async (command) => {
@@ -581,7 +672,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
         must(dir, 'checkout', '-q', '-f', '--detach', base);
       }
       if (stopping) break;
-      if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; }
+      if (build && await passes(`${build} && ${part}`)) { good.unshift(build); good.push(part); build = null; continue; }
+      const can = async (command) => !stopping && (await outside(quietly(command), dir)).code === 0;
+      if (await can(part) || (build && await can(`${build} && ${part}`))) { beyond.push(part); tell(`${part} passes only with the internet or with your own files, which work by agents doesn't get here. So it isn't run.`); }
       else if (!stopping) { failing.push(part); tell(`${part} fails on the main branch already, before anyone changed anything, so it isn't run here.`); }
     }
     if (onlyBare) tell(`${onlyBare} fails on the agent board's own files, so it runs without them here. Tell your linter or formatter to skip .agent-board/, or it fails for you too.`);
@@ -883,7 +976,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const mine = task.by === lane;
     begin(job, lane);
     fresh(lane.dir);
-    for (const file of it.files) { mkdirSync(path.dirname(path.join(lane.dir, file)), { recursive: true }); copyFileSync(path.join(it.dir, file), path.join(lane.dir, file)); } // to run, not to keep
+    const carried = it.files.filter((file) => carry(it.dir, lane.dir, file)); // to run, not to keep
     const said = await agent(lane, `${mine && lane.session ? `This is about: ${task.title}` : `Another piece of work. The task:\n${wrapped('task', task.words)}\nThis was done for it already:\n${wrapped('changes', diff, 40_000)}`}\n${fixIt(task.found, ran)}${lane.session ? '' : `\n${ALSO}`}`, task.mend ? null : task);
     if (job.over || stopping) return;
     if (!said.ok && job.lanes.length > 1) return void job.lanes.splice(job.lanes.indexOf(lane), 1);
@@ -894,7 +987,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       return wake();
     }
     won(job, lane);
-    for (const file of it.files) rmSync(path.join(lane.dir, file), { force: true });
+    for (const file of carried) rmSync(path.join(lane.dir, file), { force: true });
     if (!task.mend && task.claimed !== lane) claim(lane, task);
     await tidyUp(lane, task);
     if (task.over || stopping) return;
@@ -970,7 +1063,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const lines = done.map((task) => `- ${task.title} (${fixes(task.id) ? `fixes #${fixes(task.id)}` : task.id}). Built by ${task.by.seat.name}, checked by ${task.checkedBy}${task.sent ? `, sent back ${task.sent === 1 ? 'once' : `${task.sent} times`} first` : ''}.`);
     const notDone = tasks.filter((task) => task.state !== 'done').map((task) => `- ${task.title} (${task.id}): ${task.why ?? (task.gone ? 'someone else has it' : 'not finished')}${task.kept ? `. It is on ${task.kept}, on this computer` : ''}`);
     const took = minutes(since());
-    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
+    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', beyond.length ? `**Not run:** ${beyond.map((part) => (parts.includes(part) ? `\`${part}\`` : part)).join(', ')}. It needs the internet or files outside the project, and code by agents doesn't get those before you have seen it. Look whether the checks of this pull request run it.` : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
     let where = `the branch ${branch}, on this computer`;
     if (done.length && !stopping && shared) {
       const pushed = await run('git', ['-C', all, 'push', '-q', '-u', log.remote, `HEAD:refs/heads/${branch}`], { ms: 15 * 60 * SECOND });
@@ -992,6 +1085,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (stayed.length) say(`Good enough to go in, and the checker left this open:\n${stayed.map((line) => `- ${line}`).join('\n')}`);
     if (caught.length) say(`What the checks caught, before it reached you:\n${caught.slice(0, 8).map((line) => `- ${line}`).join('\n')}${caught.length > 8 ? `\n- and ${caught.length - 8} more, on the board` : ''}`);
     if (suite && done.length && !stopping) say(last.code === 0 ? 'The whole test run passes on all of it together.' : 'The whole test run FAILS on all of it together.');
+    if (beyond.length) say(`Not run, as it needs the internet or your own files: ${beyond.join(', ')}. Look whether your pull request's checks run it.`);
     if (failing.length) say(`Not run, as it fails on the main branch already: ${failing.join(', ')}`);
     if (loud.length) say(`Nobody confirmed this, and it couldn't be taken out again: ${loud.map((task) => task.id).join(', ')}. Look at it first.`);
     if (notDone.length) say(`Not done:\n${notDone.join('\n')}`);
@@ -1006,6 +1100,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     for (const child of running) end(child);
     for (const pid of marked(mark)) try { process.kill(pid, 'SIGTERM'); } catch { /* it's gone */ }
     tidy(log, folder);
+    fence.free();
     lock.free();
   }
 }
