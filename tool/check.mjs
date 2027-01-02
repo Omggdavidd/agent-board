@@ -60,7 +60,7 @@ export function sweepChecks(log, minutes) {
 /** Separate files and a lock keep two workers' runs apart, even in one shared checkout. */
 export function localCheck(log, me, result) {
   const worker = label(me).toLowerCase();
-  const key = createHash('sha256').update(JSON.stringify([log.remote, log.ref, worker, me.session, result.id])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([log.remote, log.ref, worker, me.own ?? me.session, result.id])).digest('hex');
   const dir = path.join(log.local, 'checks');
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${key}.json`);

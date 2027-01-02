@@ -32,7 +32,7 @@ export const gitAsync = (cwd, ...args) =>
   });
 /** The environment without the agent running these tests, so nobody is recognised by accident. */
 // No agent, and a person who says so: with no terminal the board would ask. Clash warnings have their own tests.
-export const bare = { ...Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key.toUpperCase() === 'PATH' ? 'PATH' : key, value]).filter(([key]) => !/^(CLAUDE|CODEX|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
+export const bare = { ...Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key.toUpperCase() === 'PATH' ? 'PATH' : key, value]).filter(([key]) => !/^(CLAUDE|CODEX|T3CODE_|OPENCODE|GEMINI|COPILOT|CURSOR|GROK|ANTIGRAVITY|AGENT|AI_AGENT|GIT_)/.test(key))), GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, AGENT_BOARD_AS: 'me', AGENT_BOARD_CLASH: 'off' };
 
 export function exec(cwd, args, { input = '', env = {} } = {}) {
   return new Promise((resolve) => {
