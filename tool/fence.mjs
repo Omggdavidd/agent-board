@@ -64,8 +64,7 @@ function macRules({ reads, writes, hidden, still, net }) {
 (allow file-read-data ${[...ups].map((one) => at('literal', one)).join(' ')})
 (allow file-read* ${reads.map((one) => at('subpath', one)).join(' ')} ${own})
 (allow file-write* (regex #"^/dev/(null|zero|tty|ptmx|ttys[0-9]+|fd/[0-9]+)$") ${own})
-(allow file-read* file-write* (regex #"^/private/(var/)?tmp/sh-thd-[.0-9A-Za-z]+$"))
-(deny file-read-data (regex #"/etc/npmrc$") (regex #"^/(opt/homebrew|usr/local)/var/") ${hidden.map((one) => at('subpath', one)).join(' ')})
+(deny file-read-data (regex #"/etc/npmrc$") (regex #"^/(opt/homebrew|usr/local)/var/") (require-all (regex #"^/(opt/homebrew|usr/local)/etc/") (require-not (regex #"^/(opt/homebrew|usr/local)/etc/(openssl|ca-certificates|fonts|gitconfig)"))) ${hidden.map((one) => at('subpath', one)).join(' ')})
 ${still.length ? `(deny file-write* ${still.map((one) => at('subpath', one)).join(' ')})` : ''}
 (deny file-write-unlink ${writes.map((one) => at('literal', one)).join(' ')})
 (allow network-bind network-inbound (local ip "*:*")) (allow network-outbound (remote ip "localhost:*"))
@@ -83,6 +82,21 @@ function linuxRules({ reads, writes, hidden, still, net, cwd }) {
     ...bind('--ro-bind', reads), ...links.flatMap((one) => ['--symlink', real(one), one]), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/var/tmp',
     ...hidden.flatMap((one) => (lstatSync(one).isDirectory() ? ['--tmpfs', one] : ['--ro-bind', '/dev/null', one])),
     ...bind('--bind', writes), ...bind('--ro-bind', still), '--chdir', cwd, '--'];
+}
+
+/**
+ * The first of git's settings that names a program in the project, or null. Git runs it for this person, outside any fence,
+ * when it adds a file or puts two together, and agents can change what it starts.
+ */
+export function ownProgram(log) {
+  const keys = '^(filter\\..*\\.(clean|smudge|process)|merge\\..*\\.driver|diff\\..*\\.(command|textconv)|core\\.(sshcommand|gitproxy|askpass)|credential\\.(.*\\.)?helper|gpg\\.(.*\\.)?program)$';
+  for (const row of log.git(['config', '-z', '--get-regexp', keys], { allow: true }).out.split('\0')) {
+    const [key, command = ''] = row.split(/\n([^]*)/);
+    const words = command.replace(/["'!]/g, ' ').split(/\s+/).filter(Boolean);
+    // `python -m x` looks for x in the folder it's in first, and npx and its like in its packages.
+    if (words.some((one, n) => /^(?:npx|npm|pnpm|yarn|bunx|-m)$/.test(one) || (!path.isAbsolute(one) && (one.includes('/') || n > 0) && !one.startsWith('-') && existsSync(path.join(log.root, one))))) return key;
+  }
+  return null;
 }
 
 /** Git's settings for this repository can hold a login, in an address or a header. */

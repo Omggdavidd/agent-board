@@ -11,7 +11,7 @@ import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
 import { filesOf, flagsIn, told } from './flags.mjs';
 import { decided, start as begun } from './decisions.mjs';
-import { fenced } from './fence.mjs';
+import { fenced, ownProgram } from './fence.mjs';
 import { BoardError } from './git.mjs';
 import { onMain } from './goals.mjs';
 import { place } from './github.mjs';
@@ -349,6 +349,10 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)|CLAUDE_CODE_EFFORT_LEVEL)$/.test(key))));
   // A test that hangs in a checker's hands once held up everything for six minutes.
   Object.assign(env, { AGENT_BOARD_CREW: '1', AGENT_BOARD_RUN: mark, BASH_DEFAULT_TIMEOUT_MS: '45000', BASH_MAX_TIMEOUT_MS: '90000' });
+  // A folder like ./node_modules/.bin in PATH is another one in each folder, and there agents can put a program named git.
+  env.PATH = (env.PATH ?? '').split(path.delimiter).filter((one) => path.isAbsolute(one)).join(path.delimiter);
+  const named = ownProgram(log);
+  if (named) throw new Refused(`Your git setting ${named} starts a program from this project, and git would run it for you after agents may have changed it. So the fast crew doesn't work here. The crew without --fast does.`);
   const lock = alone(log);
   let fence;
   try {

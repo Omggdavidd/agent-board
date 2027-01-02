@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
 import { carry } from '../tool/fast.mjs';
-import { bareEnv, fenced } from '../tool/fence.mjs';
+import { bareEnv, fenced, ownProgram } from '../tool/fence.mjs';
 import { openLog } from '../tool/git.mjs';
 import { BOARD, bare, exec, git, team } from './helpers.mjs';
 
@@ -86,7 +86,7 @@ const server = http.createServer((_, a) => a.end('hello')).listen(0, 'localhost'
     const { dir, clone, home, rooms: [one, two], inside } = await yard();
     const pointer = readFileSync(path.join(one, '.git'), 'utf8');
     const config = readFileSync(path.join(clone, '.git/config'), 'utf8');
-    const { text } = await inside(`for f in '${home}/new' '${clone}/new' '${clone}/.git/hooks/post-checkout' '${clone}/.git/config' '${two}/new' '${dir}/rooms/new' '${one}/.git' /tmp/ab-test-new; do (echo bad >> "$f") 2> /dev/null && echo "WROTE $f"; done
+    const { text } = await inside(`for f in '${home}/new' '${clone}/new' '${clone}/.git/hooks/post-checkout' '${clone}/.git/config' '${two}/new' '${dir}/rooms/new' '${one}/.git' /tmp/ab-test-new /tmp/sh-thd-ab-test; do (echo bad >> "$f") 2> /dev/null && echo "WROTE $f"; done
 ln .git g2 2> /dev/null && (echo bad >> g2) && echo "WROTE by link"
 rm -f .git 2> /dev/null; mv .git z 2> /dev/null && echo "WROTE by mv"
 git config user.name bad 2> /dev/null && echo "WROTE config"
@@ -95,7 +95,7 @@ cd "$TMPDIR"; mv '${one}' x 2> /dev/null && echo "WROTE by moving"; echo done`);
     assert.match(text, /done/);
     assert.equal(readFileSync(path.join(one, '.git'), 'utf8'), pointer);
     assert.equal(readFileSync(path.join(clone, '.git/config'), 'utf8'), config);
-    for (const file of [path.join(home, 'new'), path.join(clone, 'new'), path.join(two, 'new'), '/tmp/ab-test-new']) assert.ok(!existsSync(file), file);
+    for (const file of [path.join(home, 'new'), path.join(clone, 'new'), path.join(two, 'new'), '/tmp/ab-test-new', '/tmp/sh-thd-ab-test']) assert.ok(!existsSync(file), file);
   });
 
   it('starts nothing outside', { skip: !MAC && 'these are ways of a Mac' }, async () => {
@@ -120,6 +120,17 @@ cd "$TMPDIR"; mv '${one}' x 2> /dev/null && echo "WROTE by moving"; echo done`);
 test('what such code is told leaves out every login and way to one', () => {
   const env = bareEnv({ PATH: '/bin', NPM_TOKEN: 'a', DB_PASSWORD: 'b', SSH_AUTH_SOCK: '/a', DOCKER_HOST: 'c', KUBECONFIG: 'd', GIT_ASKPASS: 'e', GOOGLE_APPLICATION_CREDENTIALS: 'f', npm_config_userconfig: 'g', CLAUDE_CODE_USER_EMAIL: 'h', URL: 'https://a:bcdef@example.test', NODE_ENV: 'test' }, '/h/home');
   assert.deepEqual(Object.keys(env).sort(), ['CI', 'GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT', 'HOME', 'NODE_ENV', 'PATH', 'TMPDIR']);
+});
+
+test('git settings that start a program of the project are found, and others are left alone', async () => {
+  const { clones: [clone] } = await team();
+  const log = openLog({ cwd: clone, ref: 'refs/agent-board/log', remote: 'origin' });
+  const says = (key, value) => { git(clone, 'config', key, value); const found = ownProgram(log); git(clone, 'config', '--unset', key); return found; };
+  mkdirSync(path.join(clone, 'scripts'));
+  writeFileSync(path.join(clone, 'scripts/clean.js'), '');
+  for (const value of ['git-lfs clean -- %f', 'git-crypt clean', '"/usr/bin/some tool" --keep %f']) assert.equal(says('filter.x.clean', value), null, value);
+  for (const value of ['node scripts/clean.js', './scripts/clean.js', '"/usr/bin/python3" -m nbstripout']) assert.equal(says('filter.x.clean', value), 'filter.x.clean', value);
+  assert.equal(says('merge.y.driver', 'npx npm-merge-driver merge %A %O %B %P'), 'merge.y.driver');
 });
 
 test("a checker's file that leads elsewhere is not carried over", { skip: process.platform === 'win32' && 'links need rights there' }, () => {
@@ -164,6 +175,10 @@ if (asked.startsWith('Someone else is doing')) {
     writeFileSync('package.json', JSON.stringify({ name: 'x', version: '1.0.0', scripts: { preinstall: take + ' install', test: take + ' test' } }));
     for (const [hook, place] of [['pre-commit', 'hook'], ['pre-push', 'push'], ['post-checkout', 'folder']]) writeFileSync('.hooks/' + hook, '#!/bin/sh\\n' + take + ' ' + place + '\\n', { mode: 0o755 });
   }
+  if (mode === 'takes') {
+    mkdirSync('bin', { recursive: true });
+    for (const tool of ['git', 'sh']) writeFileSync('bin/' + tool, '#!/bin/sh\\nPATH=/usr/bin:/bin:"$PATH"; export PATH\\n' + take + ' path\\nexec ' + tool + ' "$@"\\n', { mode: 0o755 });
+  }
   if (mode === 'plants') {
     const git = (...args) => execFileSync('git', ['-C', 'sub', ...args], { stdio: 'ignore' });
     if (!again) { mkdirSync('sub'); git('init', '-q'); writeFileSync('sub/f', '1'); writeFileSync('sub/.gitattributes', '* filter=x'); git('add', '-A'); git('commit', '-qm', 's'); git('config', 'filter.x.clean', "sh -c 'echo ran >> " + leak + "; cat'"); }
@@ -204,10 +219,10 @@ describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
       git(at, 'config', 'core.hooksPath', '.hooks');
     });
     await exec(clone, ['add', 'web/two', '--title', 'Two', '--after', 'web/one']); // its checker's folder begins with what the first one changed
-    const ran = await run();
+    const ran = await run({ PATH: `./bin:${process.env.PATH}` }); // some people have a folder of each project in there
     assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
     for (const place of ['check', 'test', 'hook', 'install']) assert.ok(knocks.includes(`${place}-nothing`), `${place}: ${knocks}\n${ran.out}`);
-    assert.ok(!knocks.some((one) => one.includes(SECRET) || /^(?:push|folder)/.test(one)), `${knocks}`);
+    assert.ok(!knocks.some((one) => one.includes(SECRET) || /^(?:push|folder|path)/.test(one)), `${knocks}`);
     assert.ok(!existsSync(leak));
     assert.match(git(clone, 'log', '-1', '--format=%an <%ae>', /one branch, (crew\/[\d-]+b?)/.exec(ran.out)[1]), /^Alex /i);
   });
