@@ -19,7 +19,7 @@ function put(root, file, text) {
 describe('init', { concurrency: 4 }, () => {
   it("adds to a repository's own hooks and rules, twice is the same as once, and uninstall puts them back", async () => {
     const { clones: [alex] } = repo({ people: ['Alex'] });
-    const settings = `${JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: 'echo mine' }] }], Stop: [] } }, null, 4)}\n`;
+    const settings = `${JSON.stringify({ permissions: { allow: ['Bash(ls)'] }, hooks: { SessionStart: [{ matcher: 'startup', hooks: [{ type: 'command', command: 'echo mine' }] }], PreCompact: [] } }, null, 4)}\n`;
     put(alex, '.claude/settings.json', settings);
     put(alex, 'AGENTS.md', '# Rules\n\nUse tabs. Cost: $& and $1.\n');
     git(alex, 'add', '-A');
@@ -86,8 +86,8 @@ describe('init', { concurrency: 4 }, () => {
       assert.equal((await exec(alex, ['init'])).code, 0);
       const after = read(alex, '.claude/settings.json');
       const { hooks } = JSON.parse(after);
-      for (const event of ['SessionStart', 'UserPromptSubmit']) assert.equal(hooks[event].filter((g) => /agent-board/.test(g.hooks?.[0]?.command)).length, 1, settings);
-      for (const part of ['"permissions": { "allow": ["Bash(ls)"] }', '"a":[1,2]', '"Stop": [{ "hooks": [] }]', '{ "hooks": [{ "type": "command", "command": "echo hi" }] }']) if (settings.includes(part)) assert.ok(after.includes(part), after);
+      for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop']) assert.equal(hooks[event].filter((g) => /agent-board/.test(g.hooks?.[0]?.command)).length, 1, settings);
+      for (const part of ['"permissions": { "allow": ["Bash(ls)"] }', '"a":[1,2]', '"Stop": [{ "hooks": [] }', '{ "hooks": [{ "type": "command", "command": "echo hi" }] }']) if (settings.includes(part)) assert.ok(after.includes(part), after);
       await exec(alex, ['uninstall', '--yes']);
       if (existsSync(at(alex, '.claude/settings.json'))) {
         const left = JSON.parse(read(alex, '.claude/settings.json'));

@@ -24,7 +24,7 @@ It lists what it's about to do and waits for your yes. Then it commits and pushe
 | App | Once, in the top folder of the repository |
 | --- | --- |
 | Claude Code | Start it and accept the trust question |
-| Codex | Trust the project, then approve both hooks under `/hooks` |
+| Codex | Trust the project, then approve its hooks under `/hooks` |
 | Antigravity | Start it and trust the folder |
 | Grok | Start it, then type `/hooks-trust` |
 | Copilot CLI | Start it and choose "Yes, and remember this folder" |
@@ -56,6 +56,22 @@ flowchart LR
 ```
 
 An agent that can't finish hands the task back with notes. After 45 minutes of silence anyone may take it over, so a closed window never blocks a task.
+
+Before it stops, an agent that changed something is asked, at most once in half an hour, to write down what it did, what it tried and what comes next. So tomorrow you can open another app and say:
+
+> Go on where we left off.
+
+When you settle something that all later work has to follow, say so:
+
+> From now on every price is in whole cents. Put that on the board as a decision.
+
+It counts once you approve it. Type this in a terminal of your own:
+
+```bash
+node .agent-board/board.mjs approve
+```
+
+From then on each of your agents hears it, whichever app it runs in. [More about decisions](details.md#what-was-decided).
 
 Nobody sits and waits for a check. The agent that finished goes on with its next task, and hears it if the work is sent back.
 

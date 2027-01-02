@@ -63,6 +63,7 @@ describe('what the page says about the board', () => {
   });
   it('asks for a person only for what is written down, never for silence', () => {
     assert.deepEqual(needsOf(at(7), 'Sam', [], T0 + 8 * MIN).map((one) => one.kind), ['ask']);
+    assert.deepEqual(needsOf(at(7), 'Sam', [], T0 + 8 * MIN, [{ name: 'cents', text: 'Prices are in cents' }]).map((one) => one.kind), ['ask', 'decide'], 'a decision waits for a yes');
     assert.deepEqual(needsOf(at(7), 'Ana', [], T0 + 8 * MIN), [], 'a question is for the one whose agent asks');
     const late = at(1, 300);
     assert.ok(late[0].quiet > 4 * 60 * MIN);

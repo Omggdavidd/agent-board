@@ -84,7 +84,8 @@ export function sortWaiting(waiting = [], now = Date.now()) {
 }
 
 /** What needs this person now. Only what is written down somewhere: silence is never on this list. */
-export function needsOf(tasks, person, waiting = [], now = Date.now()) {
+export function needsOf(tasks, person, waiting = [], now = Date.now(), decide = []) {
+  const yes = decide.length ? [{ kind: 'decide', id: `decide-${decide.map((one) => one.name).join()}`, title: decide.length === 1 ? `Does this stand from now on? ${decide[0].text}` : `${decide.length} decisions wait for your yes.`, why: 'Your agents suggested it. Nothing counts until a person says yes.' }] : [];
   const asks = tasks.filter((t) => t.is === 'ask' && same(t.who.person, person)).map((t) => ({ kind: 'ask', id: t.id, title: `${t.who.app ?? 'Someone'} asks: ${t.says}`, why: `It stopped on ${t.n ?? t.id}, ${t.title}.`, t }));
   const left = tasks.filter((t) => t.is === 'wait' && now - t.at > 30 * MINUTE);
   const checks = left.length ? [{ kind: 'check', id: 'check', title: left.length === 1 ? 'One task is finished, but nobody checked it.' : `${left.length} tasks are finished, but nobody checked them.`, why: 'An agent other than the one that built it has to run the proof.', list: left }] : [];
@@ -92,7 +93,7 @@ export function needsOf(tasks, person, waiting = [], now = Date.now()) {
   // A few reviews are a few things to do. A pile of them is one: what's in it can wait for when this person sits down to read.
   const reviews = hub.filter((w) => w.kind === 'review');
   const pile = reviews.length > 2 ? [{ kind: 'reviews', id: 'reviews', title: `${reviews.length} pull requests wait for your review.`, why: `The newest: ${reviews[0].text}` }] : reviews;
-  return [...asks, ...hub.filter((w) => w.kind !== 'review'), ...pile, ...checks];
+  return [...asks, ...yes, ...hub.filter((w) => w.kind !== 'review'), ...pile, ...checks];
 }
 
 /** The finished work, newest day first. */

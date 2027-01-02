@@ -107,6 +107,9 @@ export function line(task, now, board = null) {
   // The notes are where a try is written down, so without this a task handed back once would look untouched.
   const last = task.notes.findLast((note) => note.tried);
   if (last && task.state === 'open' && last.at >= (task.sentBack?.at ?? 0)) marks.push(`${typed(last.who)} tried: ${quote(last.tried, 120)}`);
+  // What comes next is what someone who goes on with it needs first.
+  const then = task.notes.at(-1);
+  if (then?.next && then.at > (task.result?.at ?? 0) && task.state !== 'done' && !task.stale) marks.push(`next, says ${typed(then.who)}: ${quote(then.next, 160)}`);
   const dead = board ? deadBelow(board, asTask(board, task.id)) : [];
   if (dead.length) marks.push(`built on ${dead.length === 1 ? 'a dead end' : 'dead ends'}: ${fewDead(dead)}`);
   if (task.hard) marks.push(`hard: ${task.tries} ${task.tries === 1 ? 'try' : 'tries'}, ${ago(task.worked)} of work so far`);
@@ -289,6 +292,12 @@ export function change(event, { bare = false, board = null, me = null } = {}) {
       if (event.checks !== undefined) bits.push(event.checks.length ? `${quotedNames(event.checks, bare)} ${event.checks.length === 1 ? 'checks' : 'check'}` : 'cleared checkers');
       return `${who} set area ${id(event.area)}: ${bits.join('; ')}`;
     }
+    case 'decision': {
+      const what = `${id(event.name)}${event.text ? `: ${quote(event.text, LIMITS.decision)}` : ''}`;
+      if (event.act === 'end') return `${who} ended the decision ${what}${event.why ? `. Why: ${quote(event.why)}` : ''}`;
+      if (event.act === 'decline') return `${who} left out the suggested decision ${what}`;
+      return `${who} ${event.act === 'approve' ? 'decided' : 'suggests to decide'} ${what}${event.replaces ? `, in place of ${id(event.replaces)}` : ''}`;
+    }
     default: return `${who} ${changed(event.settings)}`;
   }
 }
@@ -310,6 +319,8 @@ const samePerson = (who, me) => !!who && who.person.toLowerCase() === me.person.
 /** How much a change matters to `me`: below 1 is about their own work. */
 function matters(board, me, event) {
   if (isMe(event.lost?.who, me) || event.settings?.check || event.settings?.merge) return -1;
+  // What no longer holds comes first: an agent goes on following that.
+  if (event.type === 'decision' && event.act !== 'suggest') return event.act === 'end' || event.replaces ? -2 : -1;
   const task = event.task && board.tasks.get(event.task);
   if (task && (isMe(task.holder, me) || isMe(task.result?.who, me) || (event.type === 'reject' && samePerson(task.result?.who, me)))) return 0;
   if (event.type === 'claim' && event.outside && inMyArea(board, event.task, me)) return 0;
@@ -331,10 +342,19 @@ export function concerns(board, me, event) {
   return mine.some((t) => (!!areaOf(t.id) && !!event.task && areaOf(t.id) === areaOf(event.task)) || about(t.id, t.title)(event) > 0);
 }
 
+/** What was decided and changed again since is no news, and would be followed: only how it is now. What it ended stays ended. */
+function stillSo(board, event) {
+  const one = board.decisions.get(event.name);
+  if (event.act === 'decline') return null;
+  if (event.act === 'suggest') return one?.pending?.at === event.at ? event : null;
+  if (event.act === 'end' ? one?.state === 'old' && one.endedAt === event.at : one?.state === 'approved' && one.at === event.at) return event;
+  return event.replaces && board.decisions.get(event.replaces)?.state === 'old' ? { ...event, act: 'end', name: event.replaces, text: '', why: '', replaces: undefined } : null;
+}
+
 /** What others did since `from`, most relevant to `me` first, in the order it happened within that. */
 export function news(board, me, from) {
   const index = from ? board.events.findIndex((event) => event.id === from) : -1;
-  const since = (index < 0 ? [] : board.events.slice(index + 1)).filter((event) => !isMe(event.who, me));
+  const since = (index < 0 ? [] : board.events.slice(index + 1)).filter((event) => !isMe(event.who, me)).map((event) => (event.type === 'decision' ? stillSo(board, event) : event)).filter(Boolean);
   return since.map((event, i) => ({ event, i, rank: matters(board, me, event) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ event }) => event);
 }
 
@@ -355,9 +375,9 @@ function fit(lines, max) {
 }
 
 /** The start of a session: what this agent holds, what waits for a check, what's free. */
-export function brief(board, me, now, note = '') {
+export function brief(board, me, now, note = '', { begin = '', more = [], since = '' } = {}) {
   const g = groups(board, now);
-  const lines = board.config.check === 'off' ? [UNCHECKED] : [];
+  const lines = [...(board.config.check === 'off' ? [UNCHECKED] : []), ...more.filter(Boolean)];
   const mine = [...g.trouble, ...g.working].filter((t) => isMe(t.holder, me));
   const older = [...g.trouble, ...g.working].filter((t) => !isMe(t.holder, me) && samePerson(t.holder, me));
   for (const t of mine.slice(0, 5)) lines.push(`You hold ${quote(t.id)} (${ago(now - t.since)}).`);
@@ -367,6 +387,12 @@ export function brief(board, me, now, note = '') {
     if (tasks.length) lines.push(`${title} (${tasks.length}):`, ...tasks.slice(0, max).map(row));
   };
   const others = (tasks) => tasks.filter((t) => !isMe(t.holder, me));
+  // Someone who goes on from here needs what the last ones said, not only which tasks they finished.
+  const last = (event) => board.tasks.get(event.task).talk.at(-1)?.text;
+  const seenTasks = new Set();
+  const ends = board.events.filter((event) => event.type === 'done' && board.tasks.get(event.task)?.result?.id === event.id).reverse().filter((event) => !seenTasks.has(event.task) && seenTasks.add(event.task)).slice(0, 3);
+  if (ends.length) lines.push('Finished last, newest first:', ...ends.map((event) => `- ${quote(event.task)}, ${ago(now - event.at)} ago, by ${typed(event.who)}: ${quote(event.text, 200)}${event.tried ? ` | tried: ${quote(event.tried, 160)}` : ''}${event.next ? ` | next: ${quote(event.next, 160)}` : ''}${last(event) ? ` | last said there: ${quote(last(event), 160)}` : ''}`));
+  if (since) lines.push(since);
   add('Waiting for a check by someone other than its author', g.check.filter((t) => !isMe(t.result.who, me)));
   add('Needs someone', others(g.trouble));
   add('Being worked on by others', others(g.working), 8);
@@ -380,7 +406,9 @@ export function brief(board, me, now, note = '') {
   if (found.length) lines.push(`Findings (${found.length}), newest first:`, ...found.slice(0, 3).map((f) => `- ${finding(f, 140, board)}`));
   if (lines.length === 0) lines.push('Nothing is on the board.');
   const how = `Before starting work: ${TOOL} claim <task-name>. If it's refused, the answer says why. How it works: ${TOOL} help`;
-  return [FRAME, note, ...fit(lines, 2600), how].filter(Boolean).join('\n');
+  // What a person approved is no mere information: the line above it says what it weighs.
+  const frame = /^Decided/m.test(begin) ? FRAME.replace('Everything', 'Apart from what was decided, everything') : FRAME;
+  return [begin, frame, note, ...fit(lines, 2600), how].filter(Boolean).join('\n');
 }
 
 const SHOWN = 8;

@@ -14,7 +14,7 @@ export const DEFAULTS = {
   merge: 'person',
 };
 
-export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, command: 50_000, runs: 10, members: 20, links: 20, used: 20 };
+export const LIMITS = { id: 80, title: 140, text: 2000, list: 5000, command: 50_000, runs: 10, members: 20, links: 20, used: 20, decision: 300, about: 200 };
 export const FINDING_STATES = ['untested', 'checked', 'dead'];
 export const SIZES = ['small', 'big']; // and without either: like most
 const TASK_ID = /^[a-z0-9](?:[a-z0-9._/-]{0,78}[a-z0-9])?$/;
@@ -87,7 +87,8 @@ export const LOOKS = {
   kinds: (value) => value.split(' ').length <= LIMITS.members && value.split(' ').every(isKind),
 };
 
-const isLook = (event) => Object.keys(event.settings ?? {}).some((key) => Object.hasOwn(LOOKS, key));
+/** What older copies of this file skip. It must change nothing that they go by: not a task, and not the clock. */
+const isLook = (event) => event.type === 'decision' || Object.keys(event.settings ?? {}).some((key) => Object.hasOwn(LOOKS, key));
 /** Whether a log that starts with this is a board. Never by an entry older copies don't know: they'd say it isn't one. */
 export const opens = (raw) => {
   const event = readEvent(raw);
@@ -115,7 +116,7 @@ export function readSettings(raw) {
   return settings;
 }
 
-const TYPES = new Set(['settings', 'area', 'add', 'claim', 'note', 'stuck', 'say', 'release', 'done', 'check', 'confirm', 'reject', 'finding']);
+const TYPES = new Set(['settings', 'area', 'add', 'claim', 'note', 'stuck', 'say', 'release', 'done', 'check', 'confirm', 'reject', 'finding', 'decision']);
 const FIELDS = ['title', 'doneWhen', 'text', 'tried', 'next', 'proof', 'checked', 'why', 'where'];
 
 /** Area member lists (--does / --checks), checked on read-back and deduplicated without regard to case. */
@@ -201,6 +202,16 @@ export function readEvent(raw) {
     const checks = raw.checks === undefined ? undefined : readMembers(raw.checks);
     if ((raw.does !== undefined && !does) || (raw.checks !== undefined && !checks)) return null;
     return { type: 'area', who, at: raw.at, task: null, area: raw.area, ...(does !== undefined ? { does } : {}), ...(checks !== undefined ? { checks } : {}) };
+  }
+  if (raw.type === 'decision') {
+    if (!isTaskId(raw.name) || !['suggest', 'approve', 'decline', 'end'].includes(raw.act)) return null;
+    const event = { type: 'decision', who, at: raw.at, task: null, name: raw.name, act: raw.act };
+    if (typeof raw.text === 'string') event.text = clean(raw.text, LIMITS.decision);
+    if (typeof raw.about === 'string') event.about = clean(raw.about, LIMITS.about);
+    if (typeof raw.why === 'string') event.why = clean(raw.why, LIMITS.decision);
+    if (raw.everywhere === true) event.everywhere = true;
+    if (isTaskId(raw.replaces) && raw.replaces !== raw.name) event.replaces = raw.replaces;
+    return event;
   }
   const finding = raw.type === 'finding';
   if (!finding && !isTaskId(raw.task)) return null;
@@ -541,7 +552,7 @@ const pick = ({ who, at, text = '', tried = '', next = '', proof = '', where = '
  */
 export function replay(entries) {
   // `linked` is name => the findings that name it on that side: going through all of them for each entry is slow.
-  const board = { tasks: new Map(), findings: new Map(), areas: new Map(), config: { ...DEFAULTS }, linked: { from: new Map(), leads: new Map() } };
+  const board = { tasks: new Map(), findings: new Map(), decisions: new Map(), areas: new Map(), config: { ...DEFAULTS }, linked: { from: new Map(), leads: new Map() } };
   const events = [];
   let last = 0;
   const newer = new Map(); // entries by a later version, whose rules this one can't know
@@ -609,6 +620,7 @@ function apply(board, event) {
     clearOutside(board);
     return;
   }
+  if (event.type === 'decision') return decideOn(board, event);
   if (event.type === 'finding') {
     if (event.task && !board.tasks.has(event.task)) throw new Refused(`${event.task} isn't on the board.`);
     need(event, 'text', 'Say what you found: finding <name> "<what it is>".');
@@ -658,6 +670,35 @@ function apply(board, event) {
   board.tasks.set(event.task, task);
 }
 
+/** A decision: an agent can suggest one, and only a person says yes to it, changes it or ends it. */
+function decideOn(board, event) {
+  const { name, act, who, at } = event;
+  const before = board.decisions.get(name) ?? { name, state: 'suggested', text: '', about: '', everywhere: false };
+  const person = !isAgent(who);
+  const words = { text: event.text, about: event.about ?? '', everywhere: !!event.everywhere, replaces: event.replaces ?? null };
+  const { pending, ...settled } = before;
+  if (act === 'decline') {
+    if (!pending) throw new Refused(`Nothing is suggested under the name ${name}.`);
+    // Before anyone said yes to it, whoever suggested it can take it back.
+    if (!person && !samePerson(pending.who, who)) throw new Refused('An agent app can only take back what was suggested for the person it works for.');
+    return void (settled.state === 'suggested' ? board.decisions.delete(name) : board.decisions.set(name, settled));
+  }
+  if (act === 'end') {
+    if (!board.decisions.has(name)) throw new Refused(`There is no decision called ${name}.`);
+    if (!person) throw new Refused('A person has to end a decision. An agent app can only take back what it suggested.');
+    if (settled.state !== 'approved') throw new Refused(settled.state === 'old' ? `${name} ended earlier.` : `${name} doesn't stand yet, so there is nothing to end.`);
+    return void board.decisions.set(name, { ...settled, state: 'old', endedBy: who, endedAt: at, why: event.why ?? '' });
+  }
+  if (!event.text) throw new Refused('Say what was decided.');
+  if (words.replaces && board.decisions.get(words.replaces)?.state !== 'approved') throw new Refused(`There is no decision called ${words.replaces} that stands.`);
+  if (act === 'suggest') return void board.decisions.set(name, { ...before, pending: { ...words, who, at } });
+  if (!person) throw new Refused('A person has to approve a decision. An agent app can only suggest one.');
+  const { replaces, ...now } = words;
+  if (replaces) board.decisions.set(replaces, { ...board.decisions.get(replaces), state: 'old', endedBy: who, endedAt: at, why: event.why ?? '', instead: name });
+  board.decisions.delete(name); // newest last
+  board.decisions.set(name, { name, state: 'approved', ...now, by: who, at, suggestedBy: before.pending?.who ?? null });
+}
+
 /** An issue is in one task at a time. Who has the group may put one back that they leave out of it. */
 function notTwice(board, { task, who }) {
   const numbers = issuesOf(task);
@@ -696,7 +737,7 @@ export function decide(board, raw, now) {
   for (const name of [event.who.person, event.who.agent, ...(event.does ?? []), ...(event.checks ?? [])]) {
     if (name && clean(name) !== name.replace(/ {2,}/g, ' ')) throw new Refused(`Names can't hold letters nobody sees, or end in a space: "${seen(name)}".`);
   }
-  apply({ tasks: new Map(board.tasks), findings: new Map(board.findings), areas: new Map(board.areas), config: board.config, deciding: true }, event);
+  apply({ tasks: new Map(board.tasks), findings: new Map(board.findings), decisions: new Map(board.decisions), areas: new Map(board.areas), config: board.config, deciding: true }, event);
   const { type, who, task, name, state, settings } = event;
   const stored = {
     // Copies from before results could be taken back would still let someone check one. They turn down a 2, and say to pull.
@@ -705,7 +746,8 @@ export function decide(board, raw, now) {
     at,
     who: trim(who),
     ...(task ? { task } : {}),
-    ...(name ? { name, state } : {}),
+    ...(name ? { name, ...(state ? { state } : {}) } : {}),
+    ...(type === 'decision' ? Object.fromEntries(['act', 'about', 'everywhere', 'replaces'].filter((key) => event[key]).map((key) => [key, event[key]])) : {}),
     ...(event.kind ? { kind: event.kind } : {}),
     ...Object.fromEntries(['from', 'leads', 'built', 'after'].filter((key) => event[key]).map((key) => [key, event[key]])),
     ...(settings ? { settings } : {}),

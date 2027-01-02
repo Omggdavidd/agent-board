@@ -431,6 +431,23 @@ A name is a person's (as `git config user.name` gives it), an app's, or both, as
 
 A copy of the board from before areas doesn't know them. Its claims still count, and are shown as outside the area.
 
+## What was decided
+
+A finding says what someone saw. A decision says what all later work has to follow, such as "every price is in whole cents". The two are kept apart, because a decision needs a person.
+
+- **Agents suggest, people approve.** `decision cents "Every price is in whole cents" --about "money, amount"` from an agent is a suggestion, and nobody is held to it. `approve` shows you each suggestion and asks yes, no or later. It works only in a terminal, and refuses an agent: by what its app says, and by the programs that started it. An entry that an agent writes by hand under its own name doesn't count either. This stops an agent that goes ahead by itself or by mistake. It doesn't stop one that sets out to hide what it is: on your own computer it can do what you can, and whoever can write to your repository can write your name. So look at `decisions` now and then: it says who approved what, and when. Your agents' permission settings stay what guards your computer.
+- **Old ones stay away.** When you approve one that seems to be about the same thing as one that stands, you're asked whether it takes its place. `--replaces <name>` says so at once, and `--end "why"` ends one. From then on no agent is told the old one. `decisions <name>` still shows it, and why it went.
+- **Everyone hears the same.** What stands is told at the start of a session, at `brief`, at `claim`, at `check`, and to each agent in a crew and a fast crew that builds or checks. One that looks for bugs is told where to read them. `--everywhere` puts one at the top, for what holds in all work.
+- **Nothing is hidden by a search.** All of them are shown whole while they fit, about 45 of them, and some 38 at the start of a session. Past that, the ones for all work and the ones that share words with the task are whole, and the rest are named, with the command that shows them. We tried to show only what fits the task, with a search by words, with embeddings and with a second model that sorts. None was good enough: to find 9 in 10 of the ones a task needed, at least 8 in 10 of what it showed was about something else. In two made-up projects with 40 decisions each, an agent that read them all found about 9 in 10, and between 1 in 25 and 1 in 10 of its picks were wrong.
+
+### Where the work stands
+
+Before it stops, an agent that changed files or committed is asked, once in half an hour, to write down what it did, what it tried and what comes next. It isn't asked when that's on the board already, in a crew, or in a helper of its own.
+
+Nobody can ask an agent whose window was closed or that ran into a limit. The next session in the same folder is then told who worked there last, on which branch, which files aren't committed, and how many commits nobody handed in. The reasons are lost, and so is anything said only in the chat. A fresh copy on another computer has only what was pushed and what's on the board.
+
+This needs the app's hooks. In Codex, Grok and Copilot you approve those yourself, once, and again when an update changes them. Until then `AGENTS.md` asks for it, and so does `done`, but an agent can overlook that.
+
 ## What the team knows
 
 ```bash

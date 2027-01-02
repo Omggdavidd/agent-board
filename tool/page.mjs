@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { waiting } from './decisions.mjs';
 import { online, pushers, sameAccount, twoAccounts, withLogins } from './github.mjs';
 import { pictureAt, picturesOf } from './pictures.mjs';
 import { MOST, apps, asTask, deadBelow, helpers, links, nameOf, notesOf, people, tokens } from './known.mjs';
@@ -135,6 +136,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
   if (!board) return { ...base, groups: null, accounts: [], findings: [], events: [] };
   const areas = sortedAreas(board).map(({ name, does, checks }) => ({ name, does: does.map(seen), checks: checks.map(seen) }));
   const all = links(board);
+  const undecided = waiting(board).map(({ name, text }) => ({ name, text: clean(text, 300) }));
   const spent = tokens(board);
   const pictures = log?.local ? picturesOf(log) : new Map(); // only on the computer where they were taken
   // The page names three at most. All of them, under each thing, could be more than an answer can hold.
@@ -155,6 +157,7 @@ export function forPage(board, log, problem, at = { repo: repoName(log), now: lo
     settings: board.config,
     ...(areas.length ? { areas } : {}),
     accounts: twoAccounts(board),
+    ...(undecided.length ? { decide: undecided } : {}),
     online: at.online ?? null,
     groups: Object.fromEntries(Object.entries(groups(board, base.now)).map(([name, tasks]) => [name, tasks.map(row)])),
     findings: [...board.findings.values()].reverse().map((f) => {

@@ -14,18 +14,21 @@ import { guarded, localCheck, runAll, sweepChecks, sweepRuns } from './check.mjs
 import { canCompare, clashCommand, lookForClashes } from './clash.mjs';
 import { doubts, issueTasks, isPublic, online, place, pushers, shareable, withLogins } from './github.mjs';
 import { codeBefore, crew, mainOf, renew } from './crew.mjs';
+import { begin, unsaid } from './left.mjs';
 import { fast } from './fast.mjs';
 import { mayRun, withRun, writesAs } from './hunt.mjs';
 import { hook } from './hook.mjs';
 import { forecast, holdsUp } from './forecast.mjs';
-import { onlyOf, ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, same, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
+import { onlyOf, ANYONE, DEFAULTS, FINDING_STATES, LIMITS, REPORTED, Refused, ago, alike, answers, areaFor, checkReport, clean, decide, LOOKS, isAgent, isAreaName, isKind, isMember, isName, isTaskId, issuesOf, kept, label, lessons, proofOf, readLinks, readRuns, runReport, same, shown, sortedAreas, takers, trouble, view, waitsFor } from './rules.mjs';
 import { apps, asTask, deadBelow, empty, map, mistyped, nameOf, notesOf, people, related, restingOn, tokens } from './known.mjs';
 import { blank, filled } from './form.mjs';
 import { next } from './next.mjs';
 import * as app from './screens.mjs';
 import { sweepPictures } from './pictures.mjs';
 import { FEWEST, inGroups, sorted } from './group.mjs';
-import { goals, onMain, readIt } from './goals.mjs';
+import { goals, onMain } from './goals.mjs';
+import { entry as decision, near, show as decisions, start as begun, toApprove, waiting } from './decisions.mjs';
+import { tell as tellOf, toldOf } from './told.mjs';
 import { mistakes, wrong } from './mistakes.mjs';
 import { hasRoom, howTo, readPlan, rounds, withGoal } from './plan.mjs';
 import { isRecent, readers, research } from './research.mjs';
@@ -36,8 +39,8 @@ import { compare } from './compare.mjs';
 import { look as lookAt, told } from './flags.mjs';
 import { mustShow, notRun, prove } from './proof.mjs';
 import { commit, committed, dirty, look, note, noted, picture, proposal, push, uncommitted } from './start.mjs';
-import { THEIRS, TOOL, areaText, asks, block, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
-import { KNOWN, short, whoami } from './who.mjs';
+import { THEIRS, TOOL, areaText, asks, block, brief, change, concerns, few, fewDead, finding, inArea, leftToOthers, mineViews, news, peopleText, quote, runFrom, show, showFinding, status, views } from './text.mjs';
+import { fromAgent, KNOWN, short, whoami } from './who.mjs';
 
 const HELP = `The board says who is on what, what they found, and whether someone else checked it.
 
@@ -168,6 +171,12 @@ Adding
                                     for a bug you found. The command has to fail because of it: it runs in a clean copy of
                                     the main branch, and is kept with the end of what it said. If it passes, nothing is written
   say <task> "…"                    a message on a task, whoever has it
+  brief                             what this project is for, what was decided, and where the work stands
+  decision <name> "what was decided" --about "other words people use for it"
+                                    an agent suggests it, a person decides. --everywhere: it goes for all work here.
+                                    --replaces <name> what it takes the place of, --end "why" when it no longer holds
+  decisions [words]                 what was decided, by whom, and what waits for a person. With a name: all about that one
+  approve [name] [--no]             for a person, in their own terminal: shows each suggestion and asks yes, no or later
   finding <name> "what it is" [--state checked|dead] [--task <task>] [--kind decision]
                                     --from <names> says what it rests on, --leads-to <names> what rests on it. Either one
                                     replaces the list there was, and none clears it. When one turns out to be a dead
@@ -230,6 +239,10 @@ const COMMANDS = {
   mistakes: { args: [], options: { yes: flag }, run: startMistakes },
   research: { args: ['about?'], options: { minutes: text, who: text, notes: text, out: text, yes: flag }, run: startResearch },
   finding: { args: ['name', 'text'], options: { state: text, task: text, kind: text, from: text, 'leads-to': text }, run: addFinding },
+  decision: { args: ['name', 'text?'], options: { about: text, everywhere: flag, replaces: text, end: text }, run: decideIt },
+  decisions: { args: ['words?', 'more?', 'more2?', 'more3?', 'more4?', 'more5?'], run: showDecisions },
+  approve: { args: ['name?'], options: { no: flag }, run: approve },
+  brief: { args: [], run: showBrief },
   findings: { args: ['words?'], options: { kind: text, map: flag }, run: findings },
   people: { args: [], options: { json: flag }, run: showPeople },
   log: { args: [], options: { last: text }, run: showLog },
@@ -588,7 +601,9 @@ async function check(ctx, { task: id }, { run = [], compare: twice = [], env: wa
     const others = view(before.tasks.get(id), ctx.log.now(), before.config).checking.filter((one) => label(one.who).toLowerCase() !== label(ctx.me).toLowerCase());
     if (others.length) say(`Already being checked by ${others.map((one) => JSON.stringify(shown(one.who))).join(', ')}. This is a notice, not a lock; you may go on.`);
     say(onlyShows ? `You can't confirm ${id} now, so nothing is on the board yet. A run that fails lets you send it back.` : `${id} is being checked by ${JSON.stringify(shown(ctx.me))}.`);
-    tell(ctx, show(written, written.tasks.get(id), ctx.log.now()));
+    const about = written.tasks.get(id);
+    sayStart(ctx, written, `${id.replace(/[-_./]/g, ' ')} ${about.title ?? ''} ${about.about ?? ''}`, 'after');
+    tell(ctx, show(written, about, ctx.log.now()));
     if (!work.commit) return say('There is no clean copy: this result names no commit.');
     sinceSentBack(ctx, written, id, work.commit);
     const again = commands.filter((command) => work.ran?.some((run) => run.command === kept(command) && run.code === 0));
@@ -671,6 +686,7 @@ function claim(ctx, { task: id }, options) {
   const meant = !before.tasks.has(id) && mistyped(before, id);
   if (meant) say(`\nNothing else on the board starts with "${id.split('/')[0]}/". If you meant "${meant}/", release this one and claim that: ${TOOL} release ${id} --tried "nothing yet" --next none`);
   const found = [...board.findings.values()].filter((f) => f.task === id);
+  sayStart(ctx, board, `${id.replace(/[-_./]/g, ' ')} ${taken.title ?? ''} ${taken.about ?? ''}`);
   const team = had && label(had) === label(ctx.me) ? [] : related(board, id, taken.title);
   if (team.length) say(`\nWhat the team found before that may be about this.${theirs(ctx)}\n${team.map((f) => `- ${finding(f, 200, board)}`).join('\n')}`);
   const learned = had && label(had) === label(ctx.me) ? [] : lessons(before, id);
@@ -756,6 +772,9 @@ async function done(ctx, args, options) {
   const dead = built?.length ? deadBelow(board, asTask(board, args.task)) : [];
   if (dead.length) say(`Careful: this is built on ${fewDead(dead)}, which the board calls a dead end.`);
   if (board.tasks.get(args.task).state !== 'done') say(`Don't wait for the check.${more ? ` Next: ${suggestion(more, ctx.log.now())}` : ' Go on with your next task.'}`);
+  const tried = board.tasks.get(args.task).notes.some((note) => note.tried);
+  // Said here, as not every app runs the board's hooks. In a crew the next step is a task already.
+  if (isAgent(ctx.me) && !process.env.AGENT_BOARD_CREW && !(options.next && (options.tried || tried))) say(`${options.next ? '' : `Did the person say what comes next? Put it here as a task, in their words: ${TOOL} add <name> --title "…". `}${options.tried || tried ? '' : `Did they or you try a way that failed? Write it down: ${TOOL} say ${args.task} "Tried …". `}Whoever goes on tomorrow, in any app, knows only what's on the board.`);
   await clash.tell(say);
 }
 
@@ -809,7 +828,7 @@ async function planWork(ctx, { file }, { yes, issues, apart }) {
   if (apart && issues === undefined) throw new Refused('--apart goes with --issues: one task for each of them.');
   if (!file && issues === undefined) {
     const main = mainHere(ctx.log);
-    return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n'), onMain(ctx.log, main) === null ? '' : readIt(main)).trimEnd());
+    return say(howTo(TOOL, sortedAreas(current(ctx)).map((area) => `  ${areaText(area)}`).join('\n'), begun(current(ctx), { main, goals: onMain(ctx.log, main) !== null }).text).trimEnd());
   }
   const page = () => {
     try {
@@ -912,6 +931,100 @@ function addFinding(ctx, args, options) {
   if (above.length) say(`These rest on it, so look at them again: ${few(above, 20)}`);
 }
 
+/** What this is for and what was decided: once for each session, and never for what a crew starts, as its orders have it. */
+function sayStart(ctx, board, words = '', gap = 'before') {
+  if (process.env.AGENT_BOARD_CREW || !(ctx.me.agent || ctx.me.unknown)) return;
+  const told = toldOf(ctx.log, ctx.me, ctx.log.now());
+  const main = mainHere(ctx.log);
+  const { text: said, ...heard } = begun(board, { main, goals: !told.length && !!main && onMain(ctx.log, main) !== null, words, told });
+  if (said) say(gap === 'before' ? `\n${said}` : `${said}\n`);
+  tellOf(ctx.log, ctx.me, heard, ctx.log.now());
+}
+
+/** What every agent hears at its start, for an app that says nothing by itself and for whoever wants to read it again. */
+function showBrief(ctx) {
+  const board = current(ctx);
+  const main = mainHere(ctx.log);
+  const { text: said, ...heard } = begun(board, { main, goals: !!main && onMain(ctx.log, main) !== null });
+  tellOf(ctx.log, ctx.me, heard, ctx.log.now());
+  say(brief(board, ctx.me, ctx.log.now(), '', { begin: said, more: [ctx.me.agent ? begin(ctx.log, board, ctx.me, main, ctx.log.now()) : '', toApprove(board)], since: unsaid(ctx.log, board, main, ctx.log.now()) }));
+}
+
+const inTerminal = (ctx) => !!process.stdin.isTTY && !!process.stdout.isTTY && !isAgent(ctx.me) && !ctx.me.unknown && !fromAgent();
+
+async function decideIt(ctx, { name, text: words }, options) {
+  if (options.end !== undefined) {
+    if (words || options.about || options.everywhere || options.replaces) throw new Refused('--end goes with nothing but the name and why.');
+    const before = current(ctx).decisions.get(name);
+    if (before?.state !== 'approved' && before?.pending) {
+      put(ctx, { type: 'decision', name, act: 'decline' });
+      return say(`Taken back: ${name}. Nobody had said yes to it.`);
+    }
+    if (before?.state === 'old') return say(`${name} ended earlier. Nothing changed.`);
+    if (before && !inTerminal(ctx)) throw new Refused(`Only a person ends what was decided, in a terminal of their own. Tell the person you work for why it no longer holds. They run: ${TOOL} decision ${name} --end "why"`);
+    put(ctx, { type: 'decision', name, act: 'end', why: clean(options.end) });
+    return say(`${name} no longer stands. Every agent hears that before its next prompt.${before?.pending ? ' What was suggested in its place is gone too.' : ''}`);
+  }
+  const now = decision(ctx, { name, text: words }, options, current(ctx), inTerminal(ctx));
+  if (now.act === 'approve' && !now.replaces && current(ctx).decisions.get(name)?.state !== 'approved') {
+    const replaces = await takesPlaceOf(near(current(ctx), now));
+    if (replaces === undefined) return;
+    if (replaces) now.replaces = replaces;
+  }
+  const { board } = put(ctx, now);
+  if (now.act === 'approve') return say(`Decided: ${name}. Every agent here is told of it from now on.`);
+  const { state } = board.decisions.get(name);
+  say(`Suggested: ${name}. It doesn't count yet${state === 'approved' ? ', and what stands under that name still does' : ''}. Tell the person you work for, in their words. They say yes in a terminal of their own: ${TOOL} approve ${name}`);
+}
+
+function showDecisions(ctx, args) {
+  const weight = 'What stands was approved by the person named behind it: your work has to fit it. What is suggested, or no longer stands, doesn\'t count.';
+  say(`${ctx.me.agent || ctx.me.unknown ? `${weight}\n\n` : ''}${decisions(current(ctx), ctx.log.now(), Object.values(args).filter(Boolean).join(' '))}`);
+}
+
+/** An old decision beside a new one that says something else is what leads agents wrong, and only a person can tell. */
+async function takesPlaceOf(close) {
+  if (!close.length) return null;
+  say(`These stand already, and may be about the same thing:\n${close.map((one, at) => `  ${at + 1}. ${one.name}: ${one.text}`).join('\n')}`);
+  for (;;) {
+    const answer = (await asked('Does it take the place of one of them? Its number, or Enter for none: '))?.trim();
+    if (answer === undefined) return undefined; // Ctrl-C: nothing is written
+    if (!answer) return null;
+    const one = close[Number(answer) - 1] ?? close.find(({ name }) => name === answer);
+    if (one) return one.name;
+    say(`Type a number from 1 to ${close.length}, or just Enter.`);
+  }
+}
+
+/** One after the other, each with what it says now. Never without a person at a terminal. */
+async function approve(ctx, { name }, { no = false }) {
+  if (!inTerminal(ctx)) throw new Refused(`Only a person approves a decision, in a terminal of their own. Agent: tell the person you work for what waits for them. Is that you? Then open a terminal window outside your AI app, go to this project, and type: ${TOOL} approve`);
+  const open = waiting(current(ctx)).filter((one) => !name || one.name === name);
+  if (!open.length) return say(name ? `Nothing is suggested under the name ${clean(name, 80)}.` : 'Nothing waits for your yes.');
+  for (const one of open) {
+    say(`\n${one.name}: ${one.text}\n  suggested by ${quote(shown(one.who))}${one.everywhere ? ', for all work here' : ''}${one.replaces ? `, in place of ${quote(one.replaces)}` : ''}${one.over ? `\n  now it says: ${quote(one.over.text, LIMITS.decision)}` : ''}`);
+    const answer = no ? 'n' : await asked('Should every agent follow this from now on? y = yes, n = no, Enter = decide later: ');
+    if (answer === null) return;
+    const yes = /^\s*y(es)?\s*$/i.test(answer);
+    if (!yes && !/^\s*no?\s*$/i.test(answer)) { say('It waits. Nothing changed.'); continue; }
+    const gone = one.replaces && current(ctx).decisions.get(one.replaces)?.state !== 'approved';
+    if (yes && gone) say(`${one.replaces} had ended already.`);
+    const replaces = yes && (gone || !one.replaces) && !one.over ? await takesPlaceOf(near(current(ctx), one)) : gone ? null : one.replaces;
+    if (replaces === undefined) return;
+    // Someone may have changed the words while this was on the screen, and that isn't what was said yes to.
+    const unchanged = (board) => { if (board.decisions.get(one.name)?.pending?.text !== one.text) throw new Refused(`${one.name} was changed just now. Look at it again.`); };
+    try {
+      if (yes) put(ctx, { type: 'decision', name: one.name, act: 'approve', text: one.text, about: one.about, ...(one.everywhere ? { everywhere: true } : {}), ...(replaces ? { replaces } : {}) }, unchanged);
+      else put(ctx, { type: 'decision', name: one.name, act: 'decline' }, unchanged);
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      say(error.message); // and on to the next one, which this says nothing about
+      continue;
+    }
+    say(yes ? 'It stands. Every agent here is told of it from now on.' : 'Left out.');
+  }
+}
+
 /** One thing to do next, with the exact line for it. A task's name can hold only small letters, digits and a few marks. */
 const suggestion = ({ task: t, why, at, command }, now, me) => `${t.id}, ${why}${at ? ` (${ago(now - at)})` : ''}: ${TOOL} ${command} ${t.id}${me?.unknown && command !== 'show' ? ' --as <your app>' : ''}`;
 
@@ -968,7 +1081,10 @@ function showTask(ctx, { task: id }) {
   const known = board.findings.get(id);
   if (!found && !known) throw new Refused(`${clean(id, 80)} isn't on the board.`);
   const both = found && known ? '\n\nA finding has this name too:\n' : '';
-  if (found?.state === 'to-check' && label(found.result.who) !== label(ctx.me)) reading(ctx.log, ctx.me, id, board);
+  if (found?.state === 'to-check' && label(found.result.who) !== label(ctx.me)) {
+    reading(ctx.log, ctx.me, id, board);
+    sayStart(ctx, board, `${id.replace(/[-_./]/g, ' ')} ${found.title ?? ''} ${found.about ?? ''}`, 'after');
+  }
   tell(ctx, `${found ? show(board, found, ctx.log.now()) : ''}${both}${known ? showFinding(board, known, ctx.log.now()) : ''}`);
 }
 
@@ -1004,6 +1120,7 @@ function unread(ctx) {
   if (!from || !board.events.some((e) => e.id === from)) {
     const found = [...board.findings.values()].reverse();
     const learned = found.length ? `\n\nFindings (${found.length}), newest first\n${found.map((f) => `  ${finding(f, 400, board)}`).join('\n')}` : '';
+    sayStart(ctx, board, '', 'after');
     return tell(ctx, `Your first look, so here is everything.\n\n${status(board, ctx.log.now())}${learned}`);
   }
   const fresh = news(board, ctx.me, from);
@@ -1282,12 +1399,13 @@ async function start(options) {
   say('----------');
 }
 
-function agreed(question) {
+const agreed = async (question) => { const answer = await asked(question); return answer === null ? null : /^\s*y(es)?\s*$/i.test(answer); };
+function asked(question) {
   const ask = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
     ask.on('close', () => resolve(null)); // Ctrl-C or Ctrl-D
     ask.question(question, (answer) => {
-      resolve(/^\s*y(es)?\s*$/i.test(answer));
+      resolve(answer);
       ask.close();
     });
   });

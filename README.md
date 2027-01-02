@@ -229,6 +229,8 @@ It shows what it will do and asks first. Then each agent gets one task, in a fol
 
 **Everyone doing everything.** `area web --does "Sam" --checks "Kim, Codex"` says who builds and who checks. An agent that isn't Sam's is told so before it starts there. `next` gives each agent what is theirs to do.
 
+**Explaining your project twice.** Work in Claude today and open Codex tomorrow. Each session is pointed to your `GOALS.md`, and told what was decided, who is on what, and what the last one tried and would do next. A crew's agents get the goals and the decisions. Your agents suggest a decision, and only you can approve it: `approve`, in a terminal of your own. When a new one replaces an old one, no agent is told the old one again. [How that works](docs/details.md#what-was-decided).
+
 **The same mistake twice.** `finding` tells everyone something worth knowing, dead ends too, and `--from` says what it rests on. Whoever starts on `api/…` is shown what the team found that seems to be about it, and why earlier results there were sent back. `mistakes` looks for what was sent back for the same reason in two tasks or more, and proposes a check for each, such as a lint rule or a test, so that nobody has to remember it. [How that works](docs/details.md#mistakes-that-come-back). When a finding turns out wrong, everything built on it says so.
 
 **Help nobody hears about.** Someone's notes, finding or caught mistake is in the work you finish? They get credit for it, without anyone typing that. `people` shows who did what. Only work that someone else checked counts, so nobody gets ahead by saying done.

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it, test } from 'node:test';
+import { openLog } from '../tool/git.mjs';
 import { commandsOf, failsIn, joined, lanesOf, styled, verdictOf } from '../tool/fast.mjs';
 import { BOARD, SIGNALS, STAND_IN, bare, exec, git, team } from './helpers.mjs';
 
@@ -171,6 +172,35 @@ it("a package manager's own store is no part of what an agent hands in", { skip 
   const ran = await fast(clone, '--tasks', 'web/one');
   assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
   assert.ok(!filesIn(clone, branchOf(ran)).some((file) => file.includes('.pnpm-store')));
+});
+
+it('what a person decides while it runs reaches whoever starts after that, and the old words no longer do', { skip }, async () => {
+  const { dir, clone } = await set({ bob: 'works' }, { two: ['--about', 'Needs one', '--after', 'web/one'] });
+  const said = path.join(dir, 'said');
+  mkdirSync(said);
+  // Keeps what each was asked, and the first builder waits until the person has decided.
+  writeFileSync(path.join(dir, 'keeps.mjs'), `import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const asked = readFileSync(0, 'utf8');
+writeFileSync(${JSON.stringify(said)} + '/' + Date.now() + '-' + process.pid, asked);
+if (asked.includes('Do one task') && asked.includes('# One')) for (let n = 0; n < 200 && !existsSync(${JSON.stringify(path.join(dir, 'decided'))}); n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+const { stdout, stderr, status } = spawnSync(process.execPath, [${JSON.stringify(path.join(dir, 'agent.mjs'))}, 'works'], { input: asked.replace(/^[^]*?\\n\\n(?=Do one task|Someone else is doing|You decide)/, '').replace(' Work that goes against something that was decided here is not done.', ''), encoding: 'utf8' });
+process.stdout.write(stdout); process.stderr.write(stderr); process.exit(status);`);
+  for (const name of ['ann', 'bob']) git(clone, 'config', `agentboard.crew.${name}`, `node '${path.join(dir, 'keeps.mjs')}'`);
+  const decide = (name, text, more) => openLog({ cwd: clone, ref: 'refs/agent-board/log', remote: 'origin' }).append(() => ({ type: 'decision', who: { person: 'Alex' }, act: 'approve', name, text, ...more }));
+  decide('sqlite', 'Orders are kept in SQLite');
+  const running = fast(clone);
+  const asked = () => readdirSync(said).sort().map((file) => readFileSync(path.join(said, file), 'utf8'));
+  for (let n = 0; n < 300 && !asked().some((text) => text.includes('Do one task')); n += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.match(asked().find((text) => text.includes('Do one task')), /kept in SQLite/);
+  decide('postgres', 'Orders are kept in Postgres', { replaces: 'sqlite' });
+  writeFileSync(path.join(dir, 'decided'), '');
+  const ran = await running;
+  assert.match(ran.out, /2 of 2 done and confirmed/, ran.err + ran.out);
+  const second = asked().filter((text) => text.includes('Do one task') && text.includes('# Two'));
+  assert.equal(second.length, 1);
+  assert.match(second[0], /kept in Postgres/);
+  assert.doesNotMatch(second[0], /kept in SQLite/);
 });
 
 it('a second crew in the same minute has a branch of its own, and one that cannot begin ends at once', { skip }, async () => {

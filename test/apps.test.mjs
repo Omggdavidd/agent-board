@@ -164,8 +164,8 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
       writeFileSync(board, readFileSync(board, 'utf8').replace(/"id": "\w+"/, `"id": "${'0'.repeat(12)}"`)); // so init has something to update
       assert.equal((await exec(alex, ['init'])).code, 0);
       const updated = hooks(read(alex, file));
-      assert.deepEqual(updated[event].at(event === 'PostToolUse' || event === 'sessionStart' ? 0 : -1), item, `${file} ${event} after init`);
-      assert.equal(JSON.stringify(updated).match(/: agent-board;/g).length, 1);
+      assert.deepEqual(updated[event].at(['PostToolUse', 'sessionStart', 'Stop'].includes(event) ? 0 : -1), item, `${file} ${event} after init`);
+      assert.equal(JSON.stringify(updated).match(/: agent-board;/g).length, 2, 'the news, and the stop');
       assert.equal((await exec(alex, ['uninstall', '--yes'])).code, 0);
       assert.deepEqual(hooks(read(alex, file)), { [event]: [item] }, `${file} ${event} after uninstall`);
       rmSync(path.join(alex, file));
@@ -185,7 +185,7 @@ describe('Grok, Antigravity and Copilot', { concurrency: 4 }, () => {
     mkdirSync(path.join(alex, '.github/hooks'), { recursive: true });
     writeFileSync(path.join(alex, FILES.copilot), '{"version":1,"hooks":{"sessionEnd":[{"type":"command","bash":"x"}]}}');
     await exec(alex, ['init']);
-    assert.deepEqual(Object.keys(read(alex, FILES.copilot).hooks), ['sessionEnd', 'sessionStart']);
+    assert.deepEqual(Object.keys(read(alex, FILES.copilot).hooks), ['sessionEnd', 'sessionStart', 'agentStop']);
     await exec(alex, ['uninstall', '--yes']);
     assert.deepEqual(read(alex, FILES.copilot), { version: 1, hooks: { sessionEnd: [{ type: 'command', bash: 'x' }] } });
   });

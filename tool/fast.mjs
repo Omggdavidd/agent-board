@@ -10,7 +10,9 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { allowed, alone, crewOf, here, isIn, kin, mainOf, marked, refused, renew, steers, topOf } from './crew.mjs';
 import { filesOf, flagsIn, told } from './flags.mjs';
+import { decided, start as begun } from './decisions.mjs';
 import { BoardError } from './git.mjs';
+import { onMain } from './goals.mjs';
 import { place } from './github.mjs';
 import { CODE, SORTERS, TESTS, isAside } from './group.mjs';
 import { asIs, bring } from './packages.mjs';
@@ -100,19 +102,22 @@ Don't commit, push or switch branches, and don't write on the agent board: a pro
 Stop as soon as you are done. Your last message is at most three lines.`;
 const wrapped = (name, text, most = 60_000) => `<${name}>\n${text.length > most ? `${text.slice(0, most)}\n[cut here]` : text}\n</${name}>`;
 
-const buildIt = (task) => `Do one task in this repository. Others do other tasks at the same time, in folders of their own, so change only what this one needs.
+/** What every one of them is told first: what the project is for, and what was decided. */
+const houseOf = (task) => (task.house ? `${task.house}\n\n` : '');
+const changed = (words) => (words ? `${words}\n\n` : '');
+const buildIt = (task) => `${houseOf(task)}Do one task in this repository. Others do other tasks at the same time, in folders of their own, so change only what this one needs.
 
 ${wrapped('task', task.words)}
 
 When it's a bug, find the cause and fix it there, not only for what the task names: which other inputs come to the same cause? They have to work too. Add a test that failed before. An example in the task has to run to its end without an error. Where the task says what was decided, do that. What worked before has to work afterwards.
 Someone else checks this next, and what they send back costs everyone minutes. So before you stop, look at your own changes once with their eyes. What do they newly treat differently, and did the task ask for each of those? Undo what it didn't ask for. Do they hold on to anything for longer, such as a connection or memory? Do they now show or send out something that stayed inside before, such as the details of an unexpected error? Does what reads text from outside stay quick on a very long one? Try what you aren't sure of.
 ${ALSO}`;
-const nextOne = (task) => `The next one. Your folder is at the newest state, with your work and that of others in it.
+const nextOne = (task, since) => `${changed(since)}The next one. Your folder is at the newest state, with your work and that of others in it.
 
 ${wrapped('task', task.words)}
 
 The same rules as before: its cause, all of it, a test that failed before, and what worked before still works.`;
-const testIt = (task) => `Someone else is doing the task below right now. You will decide whether what they did is right. Get ready: write your own tests now, from the task and today's code. Don't do the task.
+const testIt = (task) => `${houseOf(task)}Someone else is doing the task below right now. You will decide whether what they did is right. Get ready: write your own tests now, from the task and today's code. Don't do the task.
 
 ${wrapped('task', task.words)}
 
@@ -128,12 +133,12 @@ ${wrapped('changes', diff)}
 
 ${run ? `Your tests, run on it just now: exit code ${run.code ?? 'none, as they took too long'}.\n${wrapped('output', run.text.slice(-6000))}` : 'There is no test of yours to run.'}
 
-Decide. Two questions. Is what the task asked for done, completely? When it has an example, run that as it stands: if it now ends in another error, it isn't done. Work out the cause yourself, and try two or three other inputs that come to the same cause and that the task doesn't name: when one of them still goes wrong in the same way, only part of it is done. And does something that worked before now give another answer, throw, or get refused? Look at the changes with that one in mind: list what they newly treat differently, and if your tests don't cover one of those, try it with a quick run. One to look for: does it now show, send or keep something it didn't before, such as the details of an unexpected error? Where it reads text from outside, try a very long one too: it has to stay quick.
+Decide.${task.house ? ' Work that goes against something that was decided here is not done.' : ''} Two questions. Is what the task asked for done, completely? When it has an example, run that as it stands: if it now ends in another error, it isn't done. Work out the cause yourself, and try two or three other inputs that come to the same cause and that the task doesn't name: when one of them still goes wrong in the same way, only part of it is done. And does something that worked before now give another answer, throw, or get refused? Look at the changes with that one in mind: list what they newly treat differently, and if your tests don't cover one of those, try it with a quick run. One to look for: does it now show, send or keep something it didn't before, such as the details of an unexpected error? Where it reads text from outside, try a very long one too: it has to stay quick.
 A test of yours that asks for more than the task says is wrong, not the work. Something rare, that takes two unusual things together, is no reason to send it back, and neither is taste or style.
 Be done within about two minutes, and give every test that could hang a limit of 5 seconds. ${VERDICT} Before a REJECT, say everything that is wrong, each with the input, what it gives now and what it should give, in few words. Before a CONFIRM, say in one or two lines what you ran and saw.`;
 /** For a hard task two check at once, each with one of the two questions, as one who does both takes the longest of all. */
 const ONLY_FIRST = 'Someone else looks at the second question at the same time. So you answer only the first, with the two or three other inputs, and what your own tests say. Be done within a minute.';
-const whatBroke = (task, diff, base) => `Someone did the task below. Someone else checks whether it is done. You answer one question only: does something that worked before now give another answer, throw, get refused, leak, or hang?
+const whatBroke = (task, diff, base) => `${houseOf(task)}Someone did the task below. Someone else checks whether it is done. You answer one question only: does something that worked before now give another answer, throw, get refused, leak, or hang?
 
 ${wrapped('task', task.words)}
 
@@ -274,6 +279,18 @@ export async function fast(ctx, options, { say, current, putAll, agreed }) {
   };
   const tasks = [...chosen.values()].map((task, at) => ({ id: task.id, title: task.title || task.id, after: (task.after ?? []).filter((one) => chosen.has(one)), words: wordsOf(task), number: at + 1, mark: `zzcheck${at + 1}`, state: 'open', commits: [], sent: 0 }));
   for (const task of tasks) task.holds = tasks.filter((one) => one.after.includes(task.id)).length;
+  const aims = onMain(log, main) !== null;
+  // Looked up for each of them when it starts, as a person may decide something else while this runs.
+  const latest = () => { const tip = log.known(); return tip ? log.read(tip) : board; };
+  const wordsFor = (task) => `${task.id.replace(/[-_./]/g, ' ')} ${task.words}`;
+  for (const task of tasks) Object.defineProperty(task, 'house', { get: () => begun(latest(), { main, goals: aims, words: wordsFor(task) }).text });
+  /** For a session that goes on: what was decided or ended since it last heard, and what fits this task. */
+  const heard = new Map();
+  const sinceThen = (key, words = '') => {
+    const { text, names, over } = decided(latest(), { words, told: heard.get(key) ?? [] });
+    heard.set(key, [...new Set([...(heard.get(key) ?? []), ...names])].filter((one) => !over.includes(one)));
+    return text;
+  };
   // What takes longest goes first. Before anyone has looked, how much there is to read says the most about that.
   tasks.sort((a, b) => b.words.length - a.words.length);
 
@@ -729,7 +746,9 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     if (first) { task.began = since(); claim(lane, task); tell(`${lane.name} starts ${task.id}: ${sentence(task.title, 70)}`); job.ready = prepare(task, lane.seat); job.ready.catch(() => {}); }
     begin(job, lane);
     fresh(lane.dir);
-    const said = await agent(lane, lane.session ? nextOne(task) : buildIt(task), task);
+    if (!lane.session) heard.delete(lane);
+    const anew = sinceThen(lane, wordsFor(task));
+    const said = await agent(lane, lane.session ? nextOne(task, anew) : buildIt(task), task);
     if (job.over || stopping) return;
     if (!said.ok && (!lane.session || empty.has(lane.seat.app))) {
       job.lanes.splice(job.lanes.indexOf(lane), 1);
@@ -779,6 +798,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     let gone = false;
     try {
       const dir = await room(`check-${task.number}`, head());
+      sinceThen(task);
       const said = await turn(who, dir, testIt(task), { name: `check-${task.number}`, task, check: true, effort: 'medium' });
       gone = !said.ok && empty.has(who.app);
       const files = gone ? [] : git(dir, 'ls-files', '--others', '--exclude-standard', '-z').out.split('\0').filter((file) => file.includes(task.mark));
@@ -805,7 +825,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
       must(it.dir, 'checkout', '-q', '-f', '--detach', task.commits.at(-1)); // their new test files aren't in git, and stay
       ran = it.command ? await shell(it.command, it.dir, 120 * SECOND) : null;
       diff = task.commits.map((one) => git(all, 'show', '--format=%s', one).out).join('\n');
-      const start = it.session ? '' : `You decide whether the work of someone else is right. The task:\n\n${wrapped('task', task.words)}\n\n${it.files.length ? `Someone wrote tests for it, in ${it.files.join(', ')}. Count them as yours. ` : ''}${it.before ? `Earlier it was sent back for this:\n${wrapped('before', it.before, 5000)}\n` : ''}\n`;
+      const start = it.session ? (task.mend ? '' : changed(sinceThen(task))) : `${houseOf(task)}You decide whether the work of someone else is right. The task:\n\n${wrapped('task', task.words)}\n\n${it.files.length ? `Someone wrote tests for it, in ${it.files.join(', ')}. Count them as yours. ` : ''}${it.before ? `Earlier it was sent back for this:\n${wrapped('before', it.before, 5000)}\n` : ''}\n`;
       // What plain code finds in it: see flags.mjs.
       const files = filesOf(diff);
       const first = told(flagsIn(files, { read: (file) => blob(task.commits.at(-1), file), readOld: (file) => blob(base, file), expects: true }));

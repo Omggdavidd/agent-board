@@ -765,7 +765,11 @@ it('a group of issues gets the time that so many take, and one that is left out 
   await exec(clone, ['add', 'issue/1-2-3-4-5-6-7', '--title', 'Seven of them'], { env });
   const ran = await exec(clone, ['crew', '--build', 'ann,bob', '--check', 'cleo', '--tasks', 'issue/1-2-3-4-5-6-7,web/one,web/two', '--yes'], { env: { ...env, AGENT_BOARD_CREW_LOOK: '100' } });
   assert.doesNotMatch(ran.out, /goes on from there/);
-  assert.match(ran.out, /(\w+) left #2 out of issue\/1-2-3-4-5-6-7\. It's a task of its own now: issue\/2[^]*\1 finished issue\/1-2-3-4-5-6-7[^]*Cleo confirmed issue\/2 /);
+  assert.match(ran.out, /(\w+) left #2 out of issue\/1-2-3-4-5-6-7\. It's a task of its own now: issue\/2[^]*\1 finished issue\/1-2-3-4-5-6-7/);
+  // Whoever is free first checks it, and that is never the one that built it.
+  const [, by] = /(\w+) finished issue\/2 /.exec(ran.out);
+  const [, checker] = /(\w+) confirmed issue\/2 /.exec(ran.out);
+  assert.notEqual(checker, by);
   assert.match(logs(clone), /ORDERS[^]*Look first which of its issues are closed/);
 });
 

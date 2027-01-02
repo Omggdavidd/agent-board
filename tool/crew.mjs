@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { byWeight, enough, forecast, holdsUp, USUAL, weight } from './forecast.mjs';
 import { BoardError } from './git.mjs';
 import { place, TEAM } from './github.mjs';
+import { decided } from './decisions.mjs';
 import { onMain, readIt } from './goals.mjs';
 import { FINDS, MOST_FINDS, aboutFind, hunts, isFind, lookFor } from './hunt.mjs';
 import { repeats, sentBack } from './mistakes.mjs';
@@ -228,8 +229,8 @@ const HELPERS = `
 const restOf = (id) => (!id.endsWith('-rest') && isTaskId(`${id}-rest`) ? `${id}-rest` : null);
 
 /** Only names the board has checked go in here, never what someone typed: this is meant to be obeyed. */
-export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, pair = false, helpers = false, hint = '', base = null, packed = false, goals = false, eyes = false }) {
-  const aims = goals ? `${readIt(main)}\n` : '';
+export function orders({ job, task, result, why }, { main, tool = TOOL, begun = false, theirs = false, apart = false, pair = false, helpers = false, hint = '', base = null, packed = false, goals = false, house = '', eyes = false }) {
+  const aims = [goals && readIt(main), house].filter(Boolean).map((text) => `${text}\n`).join('');
   const pictures = eyes ? `\n   Does it change what people see? Then ${job === 'check' ? '' : 'once it is committed, '}take pictures of it, before and after: ${tool} shots${job === 'check' ? ` --task ${task.id}` : ''}  Open what changed, at both widths, and say what you saw in ${job === 'check' ? 'your answer' : 'the result'}.` : '';
   const issues = issuesOf(task.id).length;
   if (job === 'check') {
@@ -255,7 +256,7 @@ export function orders({ job, task, result, why }, { main, tool = TOOL, begun = 
 5. Once the board has your answer, stop at once and write nothing more: nobody reads it.
 ${pair ? '\nThere is a lot in this one, so someone else checks it at the same time. Go your own way. When they answer first, what you find still counts: reject all the same. If the board then says that there is nothing left for you to do, stop.\n' : ''}
 Don't change, commit or push anything. Reject only for what is really wrong or missing, not for taste, and hold what your run didn't show against the code before you write it down.${again}
-${aims}${RULES}${hint}`;
+${aims}${house ? 'Work that goes against one of those is not right.\n' : ''}${RULES}${hint}`;
   }
   return `Do one task from this repository's agent board, and then stop. Other agents are working on other tasks at the same time.
 
@@ -738,7 +739,7 @@ They push branches and open pull requests. They are told never to merge.${merges
     const packed = !!fresh && await bring(log, log.root, cwd);
     const eyes = process.platform !== 'win32' && log.git(['cat-file', '-e', `${main}:${SCREENS}`], { allow: true }).ok;
     if (stopping) return { answered: true }; // while that was copied
-    const prompt = job === 'hunt' ? lookFor(found, { main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, packed: packed ? PACKED : '', rules: RULES, minutes: HUNT_MINUTES, hint: member.own ? '' : member.known.hint, goals: onMain(log, main) !== null }) : orders(found, { packed, eyes, goals: onMain(log, main) !== null, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
+    const prompt = job === 'hunt' ? lookFor(found, { main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, packed: packed ? PACKED : '', rules: RULES, minutes: HUNT_MINUTES, hint: member.own ? '' : member.known.hint, goals: onMain(log, main) !== null, decisions: [...board.decisions.values()].some((one) => one.state === 'approved') }) : orders(found, { packed, eyes, house: decided(board, { words: `${task.id.replace(/[-_./]/g, ' ')} ${task.title ?? ''} ${task.about ?? ''}` }).text, goals: onMain(log, main) !== null, main: main.replace(/^refs\/(?:heads|remotes)\//, ''), tool, begun, theirs, apart, pair: job === 'check' ? pairs.has(result.id) : (on(task.id).find((one) => one.job === 'check')?.member.me.worker ?? false), helpers: why !== 'fixes' && !begun && task.size === 'big' && !member.own && !!member.known.helpers, hint: member.own ? '' : member.known.hint, ...(job === 'check' ? codeBefore(log, main, result.commit) : {}) });
     const file = path.join(logs, `${Date.now()}-${member.app}${member.number}.txt`);
     const to = openSync(file, 'wx', 0o600);
     const env = asIs(Object.fromEntries(Object.entries(process.env).filter(([key]) => !MARKS.includes(key) && !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)$/.test(key))));

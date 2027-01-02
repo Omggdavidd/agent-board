@@ -468,7 +468,7 @@ const VERBS = { add: 'added', claim: 'claimed', note: 'left notes on', stuck: 'i
 /** Without "#": on GitHub, "Claude#2" in a commit message links issue 2. */
 const headline = (entry) => {
   const who = label(entry.who).replaceAll('#', ' ');
-  return entry.type === 'finding' ? `${who} found ${entry.name}` : entry.type === 'settings' ? `${who} changed the settings` : entry.type === 'area' ? `${who} ${entry.clear ? 'cleared' : 'set'} area ${entry.area}` : `${who} ${VERBS[entry.type]} ${entry.task}`;
+  return entry.type === 'finding' ? `${who} found ${entry.name}` : entry.type === 'decision' ? `${who} ${{ suggest: 'suggests to decide', approve: 'decided', decline: 'left out the suggestion', end: 'ended the decision' }[entry.act]} ${entry.name}` : entry.type === 'settings' ? `${who} changed the settings` : entry.type === 'area' ? `${who} ${entry.clear ? 'cleared' : 'set'} area ${entry.area}` : `${who} ${VERBS[entry.type]} ${entry.task}`;
 };
 
 const lastLine = (text) => text.trim().split('\n').filter((line) => line.trim()).at(-1)?.trim() ?? '';

@@ -83,17 +83,32 @@ function personName(log, env) {
 
 /** One agent can start another, and the inner one inherits the outer one's variables. The closest parent is the asker. */
 function nearest(found) {
+  for (const command of above()) {
+    const app = found.find((entry) => entry.process.test(command));
+    if (app) return [app];
+  }
+  return found;
+}
+
+/** The programs that started this one, the closest first. */
+function* above() {
   let pid = process.ppid;
   for (let step = 0; step < 15 && pid > 1; step += 1) {
     const line = spawnSync('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).stdout?.trim();
     const match = /^(\d+)\s+(.*)$/.exec(line ?? '');
-    if (!match) break;
-    const app = found.find((entry) => entry.process.test(match[2]));
-    if (app) return [app];
+    if (!match) return;
+    yield match[2];
     pid = Number(match[1]);
   }
-  return found;
 }
+
+/** An agent's own program, by its exact name: a desktop app, such as Claude, has terminals in it that a person types in. */
+const AGENT = /^(claude|codex|opencode|gemini|agy|grok|cursor-agent|copilot|amp|cline|goose|kilo|kiro|qwen|crush|aider)(-[\w.-]+)?$/;
+/**
+ * Whether an agent started this, also where nothing in the environment says so. Only what a person alone may do asks for
+ * it. It stops an agent that gets here by accident, not one that hides where it comes from.
+ */
+export const fromAgent = () => [...above()].some((command) => AGENT.test(command.split('/').at(-1)));
 
 /** What a session of an app sets. The agents started here must not think they are the one that started them. */
 export const MARKS = ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CODEX_THREAD_ID', 'CODEX_CI', 'GEMINI_CLI', 'GEMINI_SESSION_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_CONVERSATION_ID', 'GROK_AGENT', 'GROK_SESSION_ID', 'COPILOT_CLI', 'COPILOT_AGENT_SESSION_ID', 'CURSOR_AGENT', 'OPENCODE', 'OPENCODE_SESSION_ID', 'AI_AGENT', 'AGENT_BOARD_AS'];

@@ -322,7 +322,7 @@ Not again before ${plainly(main)} moves on, as they have looked at ${at(tip())}:
 }
 
 /** What someone who looks for bugs is told. Only plain names from the main branch and the board go in, never words. */
-export function lookFor({ kind, names, left }, { main, tool, packed = '', rules, minutes, hint = '', goals = false }) {
+export function lookFor({ kind, names, left }, { main, tool, packed = '', rules, minutes, hint = '', goals = false, decisions = false }) {
   const part = { screens: `the ${names.length === 1 ? 'screen' : 'screens'} ${names.join(', ')}. Open one with: ${tool} look <name>`, areas: `what the team calls ${names.join(', ')}`, folders: names[0] === ALL ? ALL : `what people use of what is in ${names.join(', ')}` }[kind];
   return `Look for bugs in this project, and then stop. Nothing else waits for you. Use it as the people do that it's made for, and find what goes wrong for them.
 
@@ -336,7 +336,7 @@ export function lookFor({ kind, names, left }, { main, tool, packed = '', rules,
 6. Stop after ${minutes} minutes, or ${left === 1 ? 'one find' : `${left} finds`}. One that many people run into is worth more than several that nobody meets. Nothing found is a good answer too: then just stop.
 
 Fix nothing, take no task, and don't commit or push anything.
-${goals ? `${readIt(main)}\n` : ''}${rules}${hint}`;
+${goals ? `${readIt(main)}\n` : ''}${decisions ? `What a person decided about this project is no bug: ${tool} decisions\n` : ''}${rules}${hint}`;
 }
 
 /** For who builds it: where the words come from, and what to do when it is none. */
