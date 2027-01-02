@@ -66,21 +66,24 @@ node .agent-board/board.mjs page
 
 Open the address it prints. The page updates by itself; Ctrl-C in the terminal stops it.
 
-![One project: its areas, what needs someone, what waits for a check and what is being worked on](board.png)
+![Your own page: what needs you on top, a line to each of your agents, the task each has, and the wall of finished work](today.png)
 
-Read it from the top down:
+Start at the top:
 
 | Part | What it tells you | What you may want to do |
 | --- | --- | --- |
-| **Needs someone** | An agent is stuck, or hasn't been heard from in a while | Answer the question, or have another agent take it |
-| **Waiting for a check** | It's finished, but nobody else has tried it | Ask a different agent to check it |
-| **Being worked on** | Who is on it, and how long it stays theirs if they go silent | Nothing |
-| **Open** | Free for anyone, with the reason if it was sent back | Hand it to an agent |
-| **Done** | Someone else checked it | Merge it |
-| **Findings** | What the team learned, dead ends too | Read it before you plan |
-| **People** and **Tokens** | Who did, checked and caught what, and what it took | |
+| **What needs you** | A question from an agent, a pull request that waits for you, or work that nobody checked | Answer it, or have an agent take it |
+| **Your agents** | Who builds, who checks and who is free | Nothing |
+| **Up next** | What could start now | Give it to an agent that's free |
+| **Today's wall** | What is finished and checked, with who built it and who checked it | Click a task for its proof |
+| **Work** | Your GitHub issues, sorted by what's ready to start | Tick a few and copy the words for your agent |
+| **Stats** | What your agents used in the last thirty days | |
 
-Click a task for its whole story. Prefer the terminal? `status` is the same in text, and `show <task>` is one task.
+[What each page shows, and what it keeps](details.md#your-own-page). Prefer the terminal? `status` is the same in text, and `show <task>` is one task.
+
+Your team has a shorter page. It's also at `/simple` after the address of your own:
+
+![One project: its areas, what needs someone, what waits for a check and what is being worked on](board.png)
 
 On GitHub, your team doesn't have to install anything to look: `node .agent-board/board.mjs online` gives the address of a page they can open, on a phone too.
 

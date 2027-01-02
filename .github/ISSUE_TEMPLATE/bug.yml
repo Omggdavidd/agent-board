@@ -1,0 +1,30 @@
+name: Something doesn't work
+description: A command that fails, a page that looks wrong, or words that don't make sense
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Take out keys and anything private first.
+  - type: textarea
+    id: ran
+    attributes:
+      label: What did you run, and what happened?
+      description: The command and what it printed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does doctor say?
+      description: "The output of: node .agent-board/board.mjs doctor"
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: Your computer and agent apps
+      placeholder: macOS, Node 24, git 2.51, Claude Code and Codex
