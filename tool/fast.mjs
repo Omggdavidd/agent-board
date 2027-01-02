@@ -267,6 +267,8 @@ export function carry(from, to, file) {
     return true;
   } catch { return false; }
 }
+/** For git that runs outside the fence: none of the project's hooks, and no program that watches its files. */
+const UNHOOKED = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.ignoreSubmodules=dirty'];
 const fixes = (id) => /^issue\/(\d+)$/.exec(id)?.[1];
 
 export async function fast(ctx, options, { say, current, putAll, agreed }) {
@@ -463,7 +465,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   async function room(name, at, { ours = false } = {}) {
     const dir = path.join(folder, name);
     if (existsSync(dir)) { must(dir, 'checkout', '-q', '-f', '--detach', at); return dir; }
-    await (adding = adding.then(() => run('git', ['-C', log.root, 'worktree', 'add', '--detach', '-q', dir, at])));
+    await (adding = adding.then(() => run('git', ['-C', log.root, ...UNHOOKED, 'worktree', 'add', '--detach', '-q', dir, at])));
     if (!existsSync(dir)) throw new BoardError(`git couldn't make ${dir}.`);
     if (await bring(log, log.root, dir) || !found.install) return dir;
     if (!ours && installed && await installed && await bring(log, await installed, dir)) return dir;
@@ -523,6 +525,8 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
   const lately = must(log.root, 'log', '-30', '--no-merges', '--format=%s', base).split('\n');
   let style = lately.length >= 5 && lately.filter((one) => STYLED.test(one)).length >= lately.length * 0.6;
   /** All an agent changed, but for the store that pnpm makes in the folder when it may write nowhere else. */
+  /** Where the project's hooks are. Not through git() above, which turns them off. */
+  const hooksOf = async (dir) => path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim());
   const stage = (dir) => {
     // The same for one that is in the project already: `add` would look into it. Which commit it's at is enough.
     const inner = git(dir, 'ls-files', '-s', '-z').out.split('\0').filter((row) => row.startsWith('160000 ')).map((row) => row.split('\t')[1]);
@@ -536,7 +540,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     stage(dir);
     if (git(dir, 'diff', '--cached', '--quiet').ok) return { nothing: true };
     // With the checks this project has for a commit, as anyone else's would be.
-    const hooks = path.resolve(dir, (await run('git', ['-C', dir, 'rev-parse', '--git-path', 'hooks'])).text.trim()); // not through git() here, which turns them off
+    const hooks = await hooksOf(dir);
     const checked = (name) => !unhooked && existsSync(path.join(hooks, name));
     const commitAs = async (message) => {
       if (!checked('pre-commit') && !checked('commit-msg')) return commitHere(dir, message);
@@ -572,7 +576,7 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     return { commit: head() };
   });
   /** The commit itself, without the project's checks: those ran before, inside the fence. */
-  const commitHere = (dir, message) => run('git', ['-C', dir, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'commit', '-q', '-F', '-'], { input: message });
+  const commitHere = (dir, message) => run('git', ['-C', dir, ...UNHOOKED, 'commit', '-q', '-F', '-'], { input: message });
   /**
    * A commit with the project's own checks. They are files that agents can change, so they get a repository of their own to
    * commit to, where the real one can't be reached. What came out of that, files and message, then becomes the real commit.
@@ -1063,16 +1067,19 @@ It takes at most ${hours} ${hours === 1 ? 'hour' : 'hours'}, on your own subscri
     const lines = done.map((task) => `- ${task.title} (${fixes(task.id) ? `fixes #${fixes(task.id)}` : task.id}). Built by ${task.by.seat.name}, checked by ${task.checkedBy}${task.sent ? `, sent back ${task.sent === 1 ? 'once' : `${task.sent} times`} first` : ''}.`);
     const notDone = tasks.filter((task) => task.state !== 'done').map((task) => `- ${task.title} (${task.id}): ${task.why ?? (task.gone ? 'someone else has it' : 'not finished')}${task.kept ? `. It is on ${task.kept}, on this computer` : ''}`);
     const took = minutes(since());
-    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', beyond.length ? `**Not run:** ${beyond.map((part) => (parts.includes(part) ? `\`${part}\`` : part)).join(', ')}. It needs the internet or files outside the project, and code by agents doesn't get those before you have seen it. Look whether the checks of this pull request run it.` : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
+    // A hook for a push is a file agents can change too, and it would run with this person's login.
+    const unpushed = done.length && shared && existsSync(path.join(await hooksOf(log.root), 'pre-push'));
+    if (unpushed) tell("The checks this project runs before a push aren't run, as agents could have changed them.");
+    const body = [`${done.length} ${done.length === 1 ? 'task' : 'tasks'}, each built by one agent and confirmed by another that wrote its own tests first.`, lines.join('\n'), suite && done.length ? `The whole test run (\`${suite}\`) ${last?.code === 0 ? 'passes on all of it together.' : '**fails** on all of it together.'}` : 'No whole test run was done.', failing.length ? `Left out, as it fails on the main branch already: ${failing.map((part) => `\`${part}\``).join(', ')}.` : '', beyond.length ? `**Not run:** ${beyond.map((part) => (parts.includes(part) ? `\`${part}\`` : part)).join(', ')}. It needs the internet or files outside the project, and code by agents doesn't get those before you have seen it. Look whether the checks of this pull request run it.` : '', unpushed ? "The project's checks before a push (`pre-push`) weren't run, as agents could have changed them." : '', loud.length ? `**Look at this first.** Nobody confirmed this, and it couldn't be taken out again, as other work was built on it: ${loud.map((task) => task.id).join(', ')}.` : '', notDone.length ? `Not in here:\n${notDone.join('\n')}` : ''].filter(Boolean).join('\n\n');
     let where = `the branch ${branch}, on this computer`;
     if (done.length && !stopping && shared) {
-      const pushed = await run('git', ['-C', all, 'push', '-q', '-u', log.remote, `HEAD:refs/heads/${branch}`], { ms: 15 * 60 * SECOND });
+      const pushed = await run('git', ['-C', all, ...UNHOOKED, 'push', '-q', '-u', log.remote, `HEAD:refs/heads/${branch}`], { ms: 15 * 60 * SECOND });
       if (pushed.code !== 0) tell(`The branch couldn't be pushed: ${sentence(pushed.text, 300)}`);
       else {
         where = `the branch ${branch}`;
         if (atHub) {
           const title = done.length === 1 ? done[0].title : `${done.length} tasks: ${sentence(done.map((task) => task.title).join(', '), 120)}`;
-          const made = await run('gh', ['pr', 'create', '--repo', place(log).path, '--head', branch, '--base', main.split('/').slice(3).join('/'), '--title', title, '--body-file', '-', ...(passes && !loud.length ? [] : ['--draft'])], { cwd: all, input: body, ms: 60 * SECOND, more: { GH_PROMPT_DISABLED: '1' } });
+          const made = await run('gh', ['pr', 'create', '--repo', place(log).path, '--head', branch, '--base', main.split('/').slice(3).join('/'), '--title', title, '--body-file', '-', ...(passes && !loud.length ? [] : ['--draft'])], { cwd: log.root, input: body, ms: 60 * SECOND, more: { GH_PROMPT_DISABLED: '1' } });
           const link = /https:\/\/\S+\/pull\/\d+/.exec(made.text)?.[0];
           if (link) where = link;
           else tell(`The pull request couldn't be opened: ${sentence(made.text, 300)}`);

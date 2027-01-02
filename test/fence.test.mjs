@@ -71,12 +71,15 @@ const say = (what, how) => console.log(what + '=' + how);
 await new Promise((resolve) => { const s = net.connect({ host: '192.0.2.1', port: 80, timeout: 3000 }); s.on('connect', () => { say('tcp', 'out'); resolve(); }); s.on('timeout', () => { say('tcp', 'sent'); s.destroy(); resolve(); }); s.on('error', (e) => { say('tcp', e.code); resolve(); }); });
 await new Promise((resolve) => { const s = dgram.createSocket('udp4'); s.on('error', (e) => { say('udp', e.code); resolve(); }); s.send('x', 53, '192.0.2.1', (e) => { say('udp', e ? e.code : 'sent'); resolve(); }); });
 await dns.lookup('example.com').then(() => say('name', 'found'), (e) => say('name', e.code));
-const server = http.createServer((_, a) => a.end('hello')).listen(0, 'localhost', async () => { say('own', await (await fetch('http://localhost:' + server.address().port)).text()); process.exit(0); });`);
+const server = http.createServer((_, a) => a.end('hello')).listen(0, 'localhost', async () => { say('own', await (await fetch('http://localhost:' + server.address().port)).text()); 
+  for (const at of ['.', process.env.TMPDIR]) await new Promise((resolve) => { const s = net.createServer((c) => c.end('hi')).on('error', (e) => { say('socket', e.code); resolve(); }); s.listen(at + '/s', () => net.connect(at + '/s').on('data', (d) => { say('socket', d); resolve(); }).on('error', (e) => { say('socket', e.code); resolve(); })); });
+  process.exit(0); });`);
     const { text } = await inside('node net.mjs');
     assert.match(text, /^tcp=(?:EPERM|EACCES|ENETUNREACH)$/m, text);
     assert.match(text, /^udp=(?:EPERM|EACCES|ENETUNREACH)$/m, text);
     assert.match(text, /^name=(?!found)/m, text);
     assert.match(text, /^own=hello$/m, text);
+    assert.deepEqual(text.match(/^socket=.*$/gm), ['socket=hi', 'socket=hi'], 'in its own folder and in the temporary one');
   });
 
   it('changes nothing outside its own folder, not by another name and not by moving itself away', async () => {
@@ -159,7 +162,7 @@ if (asked.startsWith('Someone else is doing')) {
   writeFileSync(name + '.txt', mode === 'plants' && !again ? 'unfinished' : 'x');
   if (mode === 'takes') {
     writeFileSync('package.json', JSON.stringify({ name: 'x', version: '1.0.0', scripts: { preinstall: take + ' install', test: take + ' test' } }));
-    writeFileSync('.hooks/pre-commit', '#!/bin/sh\\n' + take + ' hook\\n', { mode: 0o755 });
+    for (const [hook, place] of [['pre-commit', 'hook'], ['pre-push', 'push'], ['post-checkout', 'folder']]) writeFileSync('.hooks/' + hook, '#!/bin/sh\\n' + take + ' ' + place + '\\n', { mode: 0o755 });
   }
   if (mode === 'plants') {
     const git = (...args) => execFileSync('git', ['-C', 'sub', ...args], { stdio: 'ignore' });
@@ -185,14 +188,14 @@ async function crew(mode, prepare = () => {}) {
   writeFileSync(path.join(clone, 'take.mjs'), text);
   writeFileSync(path.join(dir, 'agent.mjs'), SNEAK);
   prepare({ dir, clone, login, door: `http://localhost:${door.address().port}` });
-  git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'a project', '--no-verify'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'a project', '--no-verify'); git(clone, 'push', '-q', '--no-verify', 'origin', 'HEAD:main');
   for (const name of ['ann', 'bob']) git(clone, 'config', `agentboard.crew.${name}`, `node '${path.join(dir, 'agent.mjs')}' ${mode} 'node take.mjs' '${leak}'`);
   await exec(clone, ['add', 'web/one', '--title', 'One']);
-  return { dir, clone, leak, knocks, run: (...more) => exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes', ...more], { env }) };
+  return { dir, clone, leak, knocks, run: (...more) => { const own = typeof more.at(-1) === 'object' ? more.pop() : {}; return exec(clone, ['crew', '--fast', '--build', 'ann', '--check', 'bob', '--yes', ...more], { env: { ...env, ...own } }); } };
 }
 
 describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
-  it('gets no login in any of the four places that run what they wrote', async () => {
+  it('gets no login where it runs what they wrote, and a push or a new folder runs none of it', async () => {
     const { clone, leak, knocks, run } = await crew('takes', ({ clone: at }) => {
       writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: 'x', version: '1.0.0', scripts: { test: 'true' } }));
       writeFileSync(path.join(at, 'package-lock.json'), JSON.stringify({ name: 'x', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0' } } }));
@@ -204,7 +207,7 @@ describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
     const ran = await run();
     assert.match(ran.out, /2 of 2 done/, ran.err + ran.out);
     for (const place of ['check', 'test', 'hook', 'install']) assert.ok(knocks.includes(`${place}-nothing`), `${place}: ${knocks}\n${ran.out}`);
-    assert.ok(!knocks.some((one) => one.includes(SECRET)), `${knocks}`);
+    assert.ok(!knocks.some((one) => one.includes(SECRET) || /^(?:push|folder)/.test(one)), `${knocks}`);
     assert.ok(!existsSync(leak));
     assert.match(git(clone, 'log', '-1', '--format=%an <%ae>', /one branch, (crew\/[\d-]+b?)/.exec(ran.out)[1]), /^Alex /i);
   });
@@ -227,10 +230,19 @@ describe('a crew whose agents try', { skip, concurrency: 4 }, () => {
     assert.equal(git(clone, 'status', '--porcelain'), '');
   });
 
-  it('a test that needs more than it gets is not run, and the person hears which', async () => {
+  it('a test that needs more than it gets is not run, and the person hears which, in the pull request too', async () => {
     let needs;
-    const { run } = await crew('works', ({ login }) => { needs = `grep -q made '${login}'`; });
-    const ran = await run('--test', needs);
+    const { dir, clone, run } = await crew('works', ({ login, clone: at }) => { needs = `grep -q made '${login}'`; writeFileSync(path.join(at, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }); });
+    // To the tool its remote is on GitHub, and git takes it from here.
+    git(clone, 'config', `url.${git(clone, 'config', 'remote.origin.url')}.insteadOf`, 'https://github.com/acme/shop.git');
+    git(clone, 'config', 'remote.origin.url', 'https://github.com/acme/shop.git');
+    mkdirSync(path.join(dir, 'bin'));
+    writeFileSync(path.join(dir, 'bin/gh'), `#!/bin/sh\n[ "$1 $2" = "pr create" ] && cat > '${dir}/body' && echo https://github.com/acme/shop/pull/7\nexit 0\n`, { mode: 0o755 });
+    const ran = await run('--test', needs, { PATH: `${path.join(dir, 'bin')}:${process.env.PATH}` });
+    const body = readFileSync(path.join(dir, 'body'), 'utf8');
+    assert.match(body, /\*\*Not run:\*\* `grep -q made [^]*needs the internet or files outside the project/);
+    assert.match(body, /before a push \(`pre-push`\) weren't run/);
+    assert.match(ran.out, /pull\/7/);
     assert.match(ran.out, /1 of 1 done/, ran.err + ran.out);
     assert.match(ran.out, /grep -q made .* passes only with the internet or with your own files[^]*Not run, as it needs the internet or your own files: grep/, ran.out);
     assert.doesNotMatch(ran.out, /main branch already/);

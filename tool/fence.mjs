@@ -45,6 +45,7 @@ function readable({ shared, env, home, more }) {
 /**
  * The rules for a Mac. All is refused but what stands here. A path is given beside them and never stands in them, as a
  * folder's name could hold a quote. What is asked for by name only tells that it's there, so programs can find their way.
+ * The one name it may use itself is how a browser for tests talks to its own helpers. It isn't the one of your own browser.
  */
 function macRules({ reads, writes, hidden, still, net }) {
   const given = [];
@@ -57,6 +58,7 @@ function macRules({ reads, writes, hidden, still, net }) {
 (allow file-read-metadata)
 (allow sysctl-read) (deny sysctl-read (sysctl-name-prefix "kern.proc"))
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.FSEvents"))
+(allow mach-register mach-lookup (global-name-regex #"^(org\\.chromium\\.Chromium|com\\.google\\.chrome\\.for\\.testing)\\.MachPortRendezvousServer\\.[0-9]+$"))
 (allow ipc-posix-sem) (allow ipc-posix-shm*) (allow pseudo-tty)
 (allow file-ioctl (regex #"^/dev/(ttys[0-9]+|ptmx|tty)$"))
 (allow file-read-data ${[...ups].map((one) => at('literal', one)).join(' ')})
@@ -66,8 +68,8 @@ function macRules({ reads, writes, hidden, still, net }) {
 (deny file-read-data (regex #"/etc/npmrc$") (regex #"^/(opt/homebrew|usr/local)/var/") ${hidden.map((one) => at('subpath', one)).join(' ')})
 ${still.length ? `(deny file-write* ${still.map((one) => at('subpath', one)).join(' ')})` : ''}
 (deny file-write-unlink ${writes.map((one) => at('literal', one)).join(' ')})
-(allow network-bind (local ip "*:*") (local unix-socket ${own})) (allow network-inbound (local ip "*:*") (local unix-socket ${own}))
-(allow network-outbound (remote ip "localhost:*") (remote unix-socket ${own}))
+(allow network-bind network-inbound (local ip "*:*")) (allow network-outbound (remote ip "localhost:*"))
+${writes.map((one) => at('subpath', one)).map((one) => `(allow network-bind network-inbound (local unix-socket ${one})) (allow network-outbound (remote unix-socket ${one}))`).join('\n')}
 ${net ? '(allow network-outbound (remote ip "*:*") (literal "/private/var/run/mDNSResponder")) (allow mach-lookup (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd"))' : ''}
 (deny process-exec* (literal "/bin/launchctl"))`; // it could wake a program this person has, or keep one from starting
   return [...given, '-p', rules];

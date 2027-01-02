@@ -402,6 +402,16 @@ node .agent-board/board.mjs crew --fast
 
 **Which tests it runs:** the project's own `typecheck`, `lint` and `test` scripts, or `pytest`, `go test`, `cargo test` or `make test`. If one of them fails on your main branch, it runs your `build` script first and tries again, as some tests need what it makes. What still fails is left out, and it says so. A linter that only trips over the board's own files runs without them. Your own commands: `--test "pnpm test:unit"`.
 
+<a id="fence"></a>**What agents wrote runs inside a fence.** The agents themselves work under the rules of their own apps. But this program runs their code too: the tests a checker wrote, your project's tests on their changes, an install after they changed it, and your hooks on their commits. Your computer's own sandbox holds all of that (`sandbox-exec` on a Mac, `bubblewrap` on Linux):
+- It can read its own folder, the project's git folder, the system and the tools you installed. Not your other files, and not your logins. Keys and tokens are left out of its environment, and its home folder is empty.
+- It can write only in its own folder and in a temporary one.
+- It reaches no other computer. Only an install may, as it has to, and then without a login.
+- Programs that run on this computer and listen here, such as a local database, can still be reached. So can packages and other files of your tools, which are only read.
+- Where no fence can be made, `--fast` doesn't start and says why. On Linux, install `bubblewrap` first. The Linux half hasn't been run on a real project yet.
+- **A test or hook that passes only outside the fence isn't run,** for example one that needs the internet. The terminal and the pull request say which, so let the checks of your pull request run it. To find that out, your own code as it was before anyone began is tried once outside.
+
+A fence makes it much harder to do harm, and it isn't a promise. The normal crew and `check --run` don't have it: there each agent runs its tests inside its own app, and `--run` is a command you chose.
+
 **Good to know**
 - A task that comes after another one starts as soon as that one is confirmed, from its code, without waiting for a merge.
 - When someone changes a test that was there before, the checker is told, as that can hide a break.
@@ -409,7 +419,7 @@ node .agent-board/board.mjs crew --fast
 - When an app reaches its limit in the middle, another app that is here takes over its part. With none left, another session of the same app checks, and it says so.
 - The agents can't push. Only the program does, once, at the end.
 - A change to files that tell agents what to do, such as `AGENTS.md` or `.claude/`, never goes in by itself. It's kept on a branch for you.
-- The hooks your project runs on a commit run here too.
+- The hooks your project runs on a commit (`pre-commit` and `commit-msg`) run here too, inside the fence below.
 - It takes your subscriptions' limits faster, as up to 9 build and 11 check at the same time. `--sessions 4` is gentler.
 - Claude starts here without the servers you connected to it, as each start would load all of them again. Codex starts with your own settings.
 - Apps other than Claude Code and Codex can take part when you name them. They start anew for each step, so they're slower here.
